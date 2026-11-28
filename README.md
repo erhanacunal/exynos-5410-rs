@@ -114,11 +114,24 @@ uart_boot: DRAM 0xa0000000..0xbfd00000
   cores are PMU cores 0-3.
 - The top 3 MiB of DRAM, 0xBFD00000-0xC0000000, are not in the ATAGS: the MMU leaves them unmapped.
 
+`smp_test`:
+
+```
+=== smp_test: cluster 0, CortexA15 ===
+MMU on, ACTLR 0x00000040
+core 1: PMU #1 status 0x90000 before
+core 1 online: CortexA15, MPIDR 0x80000001, SCTLR 0x00c5187f
+core 1 started in 269 us
+...
+4 cores, counter 4000000 of 4000000: OK
+```
+
+- The Non-secure world may set `ACTLR.SMP`, so `mmu::enable` and coherency work.
+- Cores 1-3 are powered off when the image starts (PMU status 0x90000). The vendor kernel's
+  sequence starts each in about 260 µs: PMU power, the entry address at SYSRAM_NS + 0x1C,
+  `sev`; no SMC, and no `SWRESET` on cluster 0. The four A15s then share memory coherently.
+
 ## Open questions
 
-What `cpu_test` and `smp_test` print next:
-
-- whether the secure firmware lets the Non-secure world set `ACTLR.SMP` (`NSACR`), which
-  `mmu::enable` and `smp` need;
-- whether the MCT and the generic timer run (`MCT:`, `CNTFRQ`), and the CPU clock;
-- whether cores 1-3 come out of the firmware's pen at `__exynos_secondary_entry`.
+What `cpu_test` prints next: whether the MCT and the generic timer run (`MCT:`, `CNTFRQ`), the
+CPU clock, the cache geometry, and the memory speed with and without the caches.

@@ -59,7 +59,9 @@ mod mmio;
 /// State of the CPU when the bootloader jumped to `_start`.
 ///
 /// Started as a Linux kernel: `r0` = 0, `r1` = machine type, `r2` = address of the ATAGS
-/// ([`atags`]). From `uart_boot`, the same three registers as `uart_boot` itself was given.
+/// ([`atags`]). Measured from SBOOT: 0, [`soc::MACHINE_TYPE`], 0x40000100, with the image at
+/// 0x40008000 in SVC mode. From `uart_boot`, the same three registers as `uart_boot` itself
+/// was given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootArgs {
     /// Value of `r0`.

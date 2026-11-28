@@ -57,6 +57,12 @@ pub const DRAM_BASE: usize = 0x4000_0000;
 /// DRAM of the GT-I9500: 2 GiB. The bootloader's ATAGS give the ranges Linux may use
 /// ([`atags`](crate::atags)); the rest belongs to the secure world or the bootloader.
 pub const DRAM_SIZE: usize = 0x8000_0000;
+/// End of the DRAM the Non-secure world may use. Measured: SBOOT's ATAGS give four banks,
+/// `0x40000000..0xBFD00000`; the top 3 MiB are not Linux's (the secure world's, presumably),
+/// so [`mmu`](crate::mmu) leaves them unmapped.
+pub const DRAM_NS_END: usize = 0xBFD0_0000;
+/// The machine type SBOOT passes in `r1`. Measured: 0x270F (9999).
+pub const MACHINE_TYPE: u32 = 0x270F;
 /// The bootloader's framebuffer, still scanned out by the display controller when the image
 /// starts: `s3cfb.bootloaderfb=0x67000000` on the stock command line. Writing there shows.
 pub const BOOTLOADER_FB: usize = 0x6700_0000;

@@ -10,7 +10,8 @@
 //! |---|---|---|
 //! | `0x0000_0000..0x0010_0000` | fault | catches null pointers (iROM is there) |
 //! | `0x0010_0000..DRAM` | Device, execute-never | SYSRAM and peripherals; never speculated |
-//! | DRAM, 2 GiB | Normal, write-back write-allocate, Shareable | [`soc::DRAM_BASE`] |
+//! | DRAM, `0x4000_0000..0xBFD0_0000` | Normal, write-back write-allocate, Shareable | [`soc::DRAM_BASE`] to [`soc::DRAM_NS_END`] |
+//! | `0xBFD0_0000..0xC000_0000` | fault | not in the ATAGS: the secure world's; never speculated into |
 //! | `0xC000_0000`, 1 GiB | Normal, non-cacheable, execute-never | [`DRAM_UNCACHED`]: the start of DRAM again |
 //!
 //! # Caches on the Exynos 5410
@@ -70,7 +71,8 @@ const NORMAL_WBWA: u32 = SECT | SECT_AP_FULL | SECT_TEX1 | SECT_C | SECT_B | SEC
 /// TEX 1, C 0, B 0: Normal, non-cacheable.
 const NORMAL_UNCACHED: u32 = SECT | SECT_AP_FULL | SECT_TEX1 | SECT_S | SECT_XN;
 
-const _: () = assert!(soc::DRAM_BASE.is_multiple_of(SECTION_SIZE) && soc::DRAM_SIZE.is_multiple_of(SECTION_SIZE));
+const _: () = assert!(soc::DRAM_BASE.is_multiple_of(SECTION_SIZE) && soc::DRAM_NS_END.is_multiple_of(SECTION_SIZE));
+const _: () = assert!(soc::DRAM_NS_END <= soc::DRAM_BASE + soc::DRAM_SIZE);
 
 const SCTLR_M: u32 = 1 << 0;
 const SCTLR_C: u32 = 1 << 2;
@@ -82,7 +84,7 @@ struct TranslationTable([u32; TABLE_ENTRIES]);
 const fn build_table() -> TranslationTable {
     let mut entries = [0; TABLE_ENTRIES];
     let dram_start = soc::DRAM_BASE / SECTION_SIZE;
-    let dram_end = dram_start + soc::DRAM_SIZE / SECTION_SIZE;
+    let dram_end = soc::DRAM_NS_END / SECTION_SIZE;
     let mut index = 1;
     while index < dram_end {
         let attributes = if index < dram_start { DEVICE } else { NORMAL_WBWA };

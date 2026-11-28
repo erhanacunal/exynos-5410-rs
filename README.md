@@ -24,8 +24,9 @@ cite its files.
 - `tools/`: `uartboot.py` (sender), `mkbootimg.py` (boot image laid out as the stock one),
   `odintar.py` (Odin `.tar.md5`)
 
-**Status: nothing here has run on the phone yet.** The code follows the vendor kernel; the
-first runs of `cpu_test` answer what it cannot tell (see [Open questions](#open-questions)).
+**Status:** `uart_boot` runs on the phone from the BOOT partition. The rest follows the vendor
+kernel and is checked by `cpu_test` and `smp_test` (see [Measured](#measured) and
+[Open questions](#open-questions)).
 
 ## Build
 
@@ -94,15 +95,30 @@ boot state again.
 stock command line reserves `0x46000000` (`sec_log`), and SBOOT's framebuffer, still on the
 panel, is at `0x67000000`.
 
+## Measured
+
+`uart_boot`'s banner on a GT-I9500 (bootloader I9500XXUHOH6):
+
+```
+uart_boot: Exynos 5410 rev 0x23, cluster 0 core 0 CortexA15, entered in Supervisor mode at 0x40008000
+uart_boot: r0 0x0 r1 0x270f r2 0x40000100
+uart_boot: DRAM 0x40000000..0x60000000
+uart_boot: DRAM 0x60000000..0x80000000
+uart_boot: DRAM 0x80000000..0xa0000000
+uart_boot: DRAM 0xa0000000..0xbfd00000
+```
+
+- SBOOT puts the kernel at exactly 0x40008000 and starts it in SVC mode; a boot image without
+  a ramdisk is accepted.
+- The chip is revision 2.3; the boot cluster, MPIDR cluster 0, is the Cortex-A15 one, so its
+  cores are PMU cores 0-3.
+- The top 3 MiB of DRAM, 0xBFD00000-0xC0000000, are not in the ATAGS: the MMU leaves them unmapped.
+
 ## Open questions
 
-What the vendor kernel does not say, and `cpu_test` (or `uart_boot`'s banner) prints:
+What `cpu_test` and `smp_test` print next:
 
-- where SBOOT puts the kernel (`started at`), and in which mode (`entry CPSR`);
-- which cluster it starts (A15 or A7), and the chip revision, which decides how the PMU numbers
-  the cores (`pmu::core_index`);
 - whether the secure firmware lets the Non-secure world set `ACTLR.SMP` (`NSACR`), which
   `mmu::enable` and `smp` need;
-- the DRAM ranges in the ATAGS: the MMU maps all 2 GiB as Normal memory, which should be
-  narrowed if the secure world keeps part of it;
-- whether the MCT and the generic timer run (`MCT:`, `CNTFRQ`).
+- whether the MCT and the generic timer run (`MCT:`, `CNTFRQ`), and the CPU clock;
+- whether cores 1-3 come out of the firmware's pen at `__exynos_secondary_entry`.

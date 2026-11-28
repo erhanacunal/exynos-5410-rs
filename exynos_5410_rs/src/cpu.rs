@@ -6,9 +6,9 @@
 //! The Exynos 5410 has two clusters of four cores, each with its own L2 cache: Cortex-A15
 //! ("EAGLE" in the vendor kernel) and Cortex-A7 ("KFC"). `MPIDR` gives the cluster in
 //! affinity level 1 and the core in level 0. The vendor kernel runs one cluster at a time
-//! (`CONFIG_BL_SWITCHER`); in it, cluster 1 is the A15 one
-//! (`mach-exynos/cpuidle.c:1013` `exynos_enable_idle_clock_down`: `if (cluster) /* For A15
-//! core */`). [`core_type`] reads the part number instead of relying on that.
+//! (`CONFIG_BL_SWITCHER`). Measured on a GT-I9500 (chip revision 2.3): SBOOT starts core 0 of
+//! MPIDR cluster 0, a Cortex-A15, so the A7s are cluster 1. ([`core_type`] reads the part
+//! number rather than rely on that.)
 
 use core::arch::asm;
 

@@ -8,4 +8,5 @@ pub mod hsi2c;
 pub mod mct;
 pub mod pmu;
 pub mod s2mps11;
+pub mod s6e8fa0;
 pub mod uart;

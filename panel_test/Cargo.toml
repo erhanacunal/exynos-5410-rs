@@ -1,0 +1,9 @@
+[package]
+name = "panel_test"
+version = "0.1.0"
+edition = "2024"
+description = "Brings the DSI link and the panel up again with our own code"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }

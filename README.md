@@ -16,8 +16,9 @@ cite its files.
   - `smc`: calls into the secure monitor
   - `atags`: the bootloader's ATAGS (DRAM ranges, command line)
   - `chipid`, `drivers::{uart, mct, gic, gpio, pmu}` (PMU: restart, restart into download mode, power off)
-  - `drivers::{fimd, dsim}`: the display controller and DSI master as the bootloader leaves them,
-    and drawing into the window it scans out
+  - `drivers::{fimd, dsim, s6e8fa0}`: the display controller (state, drawing into the window
+    it scans out), the DSI master (bring-up in video mode, DCS writes) and the S6E8FA0 panel
+    (reset, power-on and power-off commands)
   - `drivers::{hsi2c, s2mps11}`: the HS-I2C master (polled) and the S2MPS11 PMIC on HS-I2C1
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
@@ -25,6 +26,7 @@ cite its files.
 - `smp_test/`: starts cores 1-3 and checks an atomic counter shared by all four
 - `display_test/`: reports the display state, measures the refresh rate, draws colour bars and
   a moving square into the bootloader's framebuffer
+- `panel_test/`: brings the DSI link and the panel up again with this crate's code
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART
@@ -176,5 +178,7 @@ core 1 started in 269 us
 
 ## Open questions
 
+- Whether our own DSI and panel bring-up (`panel_test`) gives the picture back. The panel's
+  brightness setup (gamma from its MTP data) is not done yet.
 - Our own display bring-up (panel power and reset, DSIM PLL and lanes, the S6E8FA0 "I" panel's
   commands, FIMD and mDNIe), so that the image no longer depends on SBOOT's setup.

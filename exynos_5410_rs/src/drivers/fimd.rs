@@ -133,6 +133,18 @@ pub fn dsi_enabled() -> bool {
     vidcon0() & VIDCON0_DSI_EN != 0
 }
 
+/// Stops the scan-out at the end of the current frame (clears `ENVID_F`), and waits two
+/// frames for it to finish.
+pub fn stop() {
+    crate::mmio::modify(soc::FIMD1_BASE + VIDCON0, 1, 0);
+    crate::drivers::mct::Mct::new().delay_ms(40);
+}
+
+/// Starts the scan-out (`ENVID` and `ENVID_F`) with the registers as they are.
+pub fn start() {
+    crate::mmio::modify(soc::FIMD1_BASE + VIDCON0, 0, VIDCON0_ENVID);
+}
+
 /// The timing the controller runs with. The registers hold each value minus one.
 pub fn timing() -> Timing {
     let [t0, t1, t2] = vidtcon();

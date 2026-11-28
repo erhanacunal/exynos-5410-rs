@@ -14,7 +14,10 @@
 //! - `6`, `7`: the panel off and on again without a reset, with the full or the minimal
 //!   (sleep out, display on) commands; `8`: a reset and the minimal commands.
 //!
-//! Measured: 2 shows the picture, 1, 3, 4 and 5 leave the screen dark. The panel's DCS power
+//! `9`: as 8 with the HS clock off during the reset; `0`: as 9 with the commands in LP mode.
+//!
+//! Measured: 2, 6 and 7 show the picture; 1, 3, 4, 5 and 8 leave the screen dark. After a
+//! reset (8) the panel reads back fine until sleep out, then answers with SoT errors. The panel's DCS power
 //! mode (0x0A) is printed around each step.
 //!
 //! Each reports frame activity before and after, the refresh rate, and redraws the bars and a
@@ -29,7 +32,7 @@ use exynos_5410_rs::drivers::fimd::{self, Framebuffer, Window};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::s6e8fa0::{self, Brightness};
-use exynos_5410_rs::{BootArgs, console, mmu, println};
+use exynos_5410_rs::{BootArgs, console, mmu, print, println};
 
 exynos_5410_rs::entry!(main);
 
@@ -112,6 +115,10 @@ enum Step {
     OffMinimal,
     /// Panel reset, then only sleep out and display on; link untouched.
     ResetMinimal,
+    /// HS clock off (clock lane to LP-11) during the reset, back on, minimal commands.
+    ResetClockOff,
+    /// As `ResetClockOff`, with the commands after the reset sent in low-power mode.
+    ResetClockOffLp,
 }
 
 fn mode(label: &str) {
@@ -120,7 +127,15 @@ fn mode(label: &str) {
             "{}: power mode {:#04x} (booster {}, sleep out {}, normal {}, display on {})",
             label, m, m >> 7 & 1, m >> 4 & 1, m >> 3 & 1, m >> 2 & 1
         ),
-        Err(error) => println!("{}: power mode read failed: {:?}", label, error),
+        Err(error) => {
+            print!("{}: power mode read failed: {:?}", label, error);
+            if let dsim::Error::ReadError(word) = error {
+                for name in Dsim::error_names(word) {
+                    print!(" [{}]", name);
+                }
+            }
+            println!();
+        }
     }
 }
 
@@ -133,21 +148,41 @@ fn run_panel(mct: &Mct, step: Step) {
         mode("after off");
     }
     fimd::stop();
-    if step == Step::ResetMinimal {
+    let clock_off = matches!(step, Step::ResetClockOff | Step::ResetClockOffLp);
+    if clock_off {
+        dsim.set_hs_clock(false);
+        println!("HS clock off, STATUS {:#010x}", dsim::read(0));
+    }
+    if matches!(step, Step::ResetMinimal | Step::ResetClockOff | Step::ResetClockOffLp) {
         s6e8fa0::reset();
         println!("panel reset");
+    }
+    if step == Step::ResetClockOffLp {
+        dsim.set_command_lp(true);
+        println!("commands in LP mode");
+    }
+    if clock_off {
+        dsim.set_hs_clock(true);
+        println!("HS clock on, STATUS {:#010x}", dsim::read(0));
+    }
+    if step != Step::OffOn && step != Step::OffMinimal {
         mode("after reset");
     }
     let result = if step == Step::OffOn { s6e8fa0::power_on(&dsim, None) } else { s6e8fa0::minimal_on(&dsim) };
     println!("panel on: {:?}", result);
     mode("after on, FIMD stopped");
+    if step == Step::ResetClockOffLp {
+        dsim.set_command_lp(false);
+        println!("commands in HS again");
+        mode("after on, HS");
+    }
     fimd::start();
     mct.delay_ms(100);
     mode("after on, FIMD running");
 }
 
 fn run(mct: &Mct, step: Step) {
-    if matches!(step, Step::OffOn | Step::OffMinimal | Step::ResetMinimal) {
+    if matches!(step, Step::OffOn | Step::OffMinimal | Step::ResetMinimal | Step::ResetClockOff | Step::ResetClockOffLp) {
         run_panel(mct, step);
         return;
     }
@@ -244,12 +279,14 @@ fn done(mct: &Mct, fb: Option<Framebuffer>) -> ! {
     println!("  6 panel off, then the full power-on commands (no reset, link as it is)");
     println!("  7 panel off, then only sleep out + display on (no reset, link as it is)");
     println!("  8 panel reset, then only sleep out + display on (link as it is)");
+    println!("  9 as 8, with the HS clock off (clock lane LP-11) during the reset");
+    println!("  0 as 9, and the commands after the reset in low-power mode");
     println!("  m panel power mode");
     println!("  b panel off, r restart, d download mode");
     let uart = console::uart();
     loop {
         match uart.read_byte() {
-            key @ (b'1'..=b'8') => {
+            key @ (b'0'..=b'9') => {
                 let step = match key {
                     b'1' => Step::PanelOnly,
                     b'2' => Step::LinkOnly,
@@ -258,7 +295,9 @@ fn done(mct: &Mct, fb: Option<Framebuffer>) -> ! {
                     b'5' => Step::FullDefault,
                     b'6' => Step::OffOn,
                     b'7' => Step::OffMinimal,
-                    _ => Step::ResetMinimal,
+                    b'8' => Step::ResetMinimal,
+                    b'9' => Step::ResetClockOff,
+                    _ => Step::ResetClockOffLp,
                 };
                 run(mct, step);
                 if let Some(fb) = fb {

@@ -331,6 +331,30 @@ impl Dsim {
         Ok(())
     }
 
+    /// Requests the continuous high-speed clock on the clock lane (`CLKCTRL.TX_REQUEST_HSCLK`),
+    /// or lets the lane go back to LP-11, waiting 1 ms.
+    pub fn set_hs_clock(&self, on: bool) {
+        modify(CLKCTRL, TX_REQUEST_HSCLK, if on { TX_REQUEST_HSCLK } else { 0 });
+        Mct::new().delay_ms(1);
+    }
+
+    /// Sends commands in low-power mode (`ESCMODE.CMD_LPDT`) or high speed.
+    pub fn set_command_lp(&self, lp: bool) {
+        modify(ESCMODE, CMD_LPDT_LP, if lp { CMD_LPDT_LP } else { 0 });
+    }
+
+    /// Decodes the error bits of an acknowledge-and-error report word (bits 8-23 of the
+    /// `RXFIFO` word; the DSI specification's order).
+    pub fn error_names(word: u32) -> impl Iterator<Item = &'static str> {
+        const NAMES: [&str; 16] = [
+            "SoT", "SoT sync", "EoT sync", "escape entry", "LP transmit sync", "HS receive timeout", "false control",
+            "contention", "ECC single", "ECC multi", "checksum", "unknown type", "invalid VC", "invalid length", "reserved",
+            "protocol violation",
+        ];
+        let bits = (word >> 8) & 0xFFFF;
+        (0..16).filter(move |b| bits >> b & 1 != 0).map(|b| NAMES[b])
+    }
+
     fn wait_header_fifo(&self) -> Result<(), Error> {
         let mct = Mct::new();
         let begin = mct.micros();

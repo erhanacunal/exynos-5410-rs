@@ -10,7 +10,12 @@
 //!   panel left on;
 //! - `3`: both, without brightness registers (dark: measured);
 //! - `4`: both, writing back the gamma, AOR and ELVSS read from the panel before the reset;
-//! - `5`: both, with the kernel's reference gamma.
+//! - `5`: both, with the kernel's reference gamma;
+//! - `6`, `7`: the panel off and on again without a reset, with the full or the minimal
+//!   (sleep out, display on) commands; `8`: a reset and the minimal commands.
+//!
+//! Measured: 2 shows the picture, 1, 3, 4 and 5 leave the screen dark. The panel's DCS power
+//! mode (0x0A) is printed around each step.
 //!
 //! Each reports frame activity before and after, the refresh rate, and redraws the bars and a
 //! moving square. A dark screen after `1` points at the panel's setup (brightness and gamma
@@ -101,11 +106,54 @@ enum Step {
     FullReadBack,
     /// Both, with the kernel's reference gamma.
     FullDefault,
+    /// Panel off and on again with the full power-on commands; no reset, link untouched.
+    OffOn,
+    /// Panel off, then only sleep out and display on; no reset, link untouched.
+    OffMinimal,
+    /// Panel reset, then only sleep out and display on; link untouched.
+    ResetMinimal,
+}
+
+fn mode(label: &str) {
+    match s6e8fa0::power_mode(&Dsim::new()) {
+        Ok(m) => println!(
+            "{}: power mode {:#04x} (booster {}, sleep out {}, normal {}, display on {})",
+            label, m, m >> 7 & 1, m >> 4 & 1, m >> 3 & 1, m >> 2 & 1
+        ),
+        Err(error) => println!("{}: power mode read failed: {:?}", label, error),
+    }
+}
+
+/// Steps 6-8: the panel alone, the link as it is.
+fn run_panel(mct: &Mct, step: Step) {
+    let dsim = Dsim::new();
+    mode("before");
+    if step != Step::ResetMinimal {
+        println!("panel off: {:?}", s6e8fa0::power_off(&dsim));
+        mode("after off");
+    }
+    fimd::stop();
+    if step == Step::ResetMinimal {
+        s6e8fa0::reset();
+        println!("panel reset");
+        mode("after reset");
+    }
+    let result = if step == Step::OffOn { s6e8fa0::power_on(&dsim, None) } else { s6e8fa0::minimal_on(&dsim) };
+    println!("panel on: {:?}", result);
+    mode("after on, FIMD stopped");
+    fimd::start();
+    mct.delay_ms(100);
+    mode("after on, FIMD running");
 }
 
 fn run(mct: &Mct, step: Step) {
+    if matches!(step, Step::OffOn | Step::OffMinimal | Step::ResetMinimal) {
+        run_panel(mct, step);
+        return;
+    }
     let dsim = Dsim::new();
     activity("before");
+    mode("before");
     let brightness = match step {
         Step::FullReadBack => match Brightness::read(&dsim) {
             Ok(b) => {
@@ -142,9 +190,11 @@ fn run(mct: &Mct, step: Step) {
     if step != Step::LinkOnly {
         println!("panel power on: {:?}", s6e8fa0::power_on(&dsim, brightness.as_ref()));
     }
+    mode("after on, FIMD stopped");
     fimd::start();
     mct.delay_ms(100);
     activity("after");
+    mode("after on, FIMD running");
     refresh(mct);
 }
 
@@ -180,6 +230,7 @@ fn main(_args: BootArgs) -> ! {
 
     activity("as the bootloader left it");
     read_panel();
+    mode("as the bootloader left it");
     done(&mct, Some(fb))
 }
 
@@ -190,17 +241,24 @@ fn done(mct: &Mct, fb: Option<Framebuffer>) -> ! {
     println!("  3 both, no brightness registers");
     println!("  4 both, writing back the brightness registers read before the reset");
     println!("  5 both, with the kernel's reference gamma");
+    println!("  6 panel off, then the full power-on commands (no reset, link as it is)");
+    println!("  7 panel off, then only sleep out + display on (no reset, link as it is)");
+    println!("  8 panel reset, then only sleep out + display on (link as it is)");
+    println!("  m panel power mode");
     println!("  b panel off, r restart, d download mode");
     let uart = console::uart();
     loop {
         match uart.read_byte() {
-            key @ (b'1'..=b'5') => {
+            key @ (b'1'..=b'8') => {
                 let step = match key {
                     b'1' => Step::PanelOnly,
                     b'2' => Step::LinkOnly,
                     b'3' => Step::Full,
                     b'4' => Step::FullReadBack,
-                    _ => Step::FullDefault,
+                    b'5' => Step::FullDefault,
+                    b'6' => Step::OffOn,
+                    b'7' => Step::OffMinimal,
+                    _ => Step::ResetMinimal,
                 };
                 run(mct, step);
                 if let Some(fb) = fb {
@@ -208,6 +266,7 @@ fn done(mct: &Mct, fb: Option<Framebuffer>) -> ! {
                     square(&fb);
                 }
             }
+            b'm' => mode("now"),
             b'b' => {
                 println!("panel off: {:?}", s6e8fa0::power_off(&Dsim::new()));
                 fimd::stop();

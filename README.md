@@ -180,8 +180,10 @@ core 1 started in 269 us
 
 - `panel_test`: our own DSI bring-up gives the picture back with the panel left as SBOOT set
   it (key 2). A panel reset followed by the power-on commands leaves the screen dark (keys 1
-  and 3): the panel needs its brightness registers (gamma, AOR, ELVSS). Keys 4 (values read
-  back from the panel before the reset) and 5 (the kernel's reference gamma) try that; the
-  kernel's per-panel gamma from MTP is not done yet.
+  and 3): why is open. Writing the brightness registers
+  back does not help (keys 4, 5): SBOOT leaves the kernel's reference gamma in the panel
+  (read back over DSI: V255 0x100, the rest 0x80), AOR `09 00 00 00 00 03 f4`, ELVSS `0a 00`.
+  The panel answers reads: ID `40 80 47` (= `lcdtype` 0x408047). Keys 6-8 narrow down which
+  of the panel steps leaves it dark, with its DCS power mode read around each.
 - Our own display bring-up (panel power and reset, DSIM PLL and lanes, the S6E8FA0 "I" panel's
   commands, FIMD and mDNIe), so that the image no longer depends on SBOOT's setup.

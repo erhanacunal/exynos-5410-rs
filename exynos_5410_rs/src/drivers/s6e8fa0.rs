@@ -134,6 +134,25 @@ pub fn power_on(dsim: &Dsim, brightness: Option<&Brightness>) -> Result<(), dsim
     Ok(())
 }
 
+/// The panel's DCS power mode (`get_power_mode`, 0x0A): bit 7 booster on, bit 4 sleep out,
+/// bit 3 normal mode, bit 2 display on.
+pub fn power_mode(dsim: &Dsim) -> Result<u8, dsim::Error> {
+    let mut value = [0];
+    dsim.dcs_read_standard(0x0A, &mut value)?;
+    Ok(value[0])
+}
+
+/// The least the DCS standard asks for: sleep out, 120 ms, display on (the test key first, as
+/// the panel driver sends it).
+pub fn minimal_on(dsim: &Dsim) -> Result<(), dsim::Error> {
+    let mct = Mct::new();
+    dsim.dcs_write(TEST_KEY_ON_F0)?;
+    dsim.dcs_write(SLEEP_OUT)?;
+    mct.delay_ms(120);
+    dsim.dcs_write(DISPLAY_ON)?;
+    Ok(())
+}
+
 /// `s6e8fa0_ldi_disable`: display off, 35 ms, sleep in, 125 ms.
 pub fn power_off(dsim: &Dsim) -> Result<(), dsim::Error> {
     let mct = Mct::new();

@@ -410,13 +410,26 @@ impl Dsim {
     /// (0x37), then a generic read with one parameter (0x14) for one byte, two-parameter
     /// (0x24) for two, a DCS read (0x06) for more. Returns the number of bytes received.
     pub fn dcs_read(&self, register: u8, buffer: &mut [u8]) -> Result<usize, Error> {
-        let count = buffer.len().min(0xFF) as u8;
-        let request = match count {
+        let request = match buffer.len() {
             0 => return Ok(0),
             1 => 0x14,
             2 => 0x24,
             _ => 0x06,
         };
+        self.read_request(request, register, buffer)
+    }
+
+    /// [`dcs_read`](Self::dcs_read) with a DCS read request (0x06) whatever the length: for
+    /// the standard DCS registers, such as `0x0A` (power mode).
+    pub fn dcs_read_standard(&self, register: u8, buffer: &mut [u8]) -> Result<usize, Error> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        self.read_request(0x06, register, buffer)
+    }
+
+    fn read_request(&self, request: u8, register: u8, buffer: &mut [u8]) -> Result<usize, Error> {
+        let count = buffer.len().min(0xFF) as u8;
         self.drain_rx();
         self.short_packet(0x37, count, 0)?;
         write(INTSRC, RX_DAT_DONE);

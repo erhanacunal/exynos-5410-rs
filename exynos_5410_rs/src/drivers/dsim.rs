@@ -330,6 +330,17 @@ impl Dsim {
         Ok(())
     }
 
+    /// Whether video frames pass: clears `INTSRC.FRAME_DONE` (bit 24) and reports whether it
+    /// is set again after `wait_us`, and in how many of `samples` reads of `STATUS` the data
+    /// lanes were all in the stop state (idle).
+    pub fn link_activity(&self, wait_us: u64, samples: u32) -> (bool, u32) {
+        write(INTSRC, 1 << 24);
+        Mct::new().delay_us(wait_us);
+        let frame_done = read(INTSRC) & (1 << 24) != 0;
+        let idle = (0..samples).filter(|_| read(STATUS) & STOP_STATE_DAT == STOP_STATE_DAT).count() as u32;
+        (frame_done, idle)
+    }
+
     /// Sends a DCS write: `bytes[0]` the command, the rest its parameters. As the panel driver
     /// does (`s6e8fa0_write`): one byte a short write without parameter (type 0x05), two a
     /// short write with one (0x15), more a long write (0x39).

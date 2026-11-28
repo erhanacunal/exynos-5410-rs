@@ -1,15 +1,18 @@
 //! Brings the DSI master and the panel up again with this crate's code, leaving the PMIC's
 //! supplies and FIMD's setup as the bootloader left them.
 //!
-//! 1. Draws colour bars into the bootloader's framebuffer, as `display_test` does.
-//! 2. Prints the DSIM registers the bring-up will program next to the bootloader's.
-//! 3. Stops FIMD, turns the panel off over the existing link, then [`Dsim::init`] from a
-//!    software reset, with the panel's reset pulse in the middle, and the panel's power-on
-//!    commands. FIMD starts again.
-//! 4. Measures the refresh rate and moves a square, to show the picture comes back through
-//!    the new link.
+//! Draws colour bars into the bootloader's framebuffer, prints the DSIM registers the bring-up
+//! programs next to the bootloader's, and whether video frames pass the DSI master. Then, one
+//! per key, from SBOOT's display each time (restart in between):
 //!
-//! Keys afterwards: `u` bring-up again, `b` panel off, `r` restart, `d` download mode.
+//! - `1`: the panel only (reset pulse, power-on commands), the DSI master as SBOOT left it;
+//! - `2`: the DSI master only ([`Dsim::init`] from a software reset, the path FIFO reset), the
+//!   panel left on;
+//! - `3`: both.
+//!
+//! Each reports frame activity before and after, the refresh rate, and redraws the bars and a
+//! moving square. A dark screen after `1` points at the panel's setup (brightness and gamma
+//! are not sent yet); after `2`, at the link.
 
 #![no_std]
 #![no_main]
@@ -62,26 +65,52 @@ fn refresh(mct: &Mct) {
     println!("refresh {} frames in 1 s", frames);
 }
 
-fn bring_up(mct: &Mct) {
-    let dsim = Dsim::new();
-    println!("panel off over the current link: {:?}", s6e8fa0::power_off(&dsim));
-    fimd::stop();
-    println!("FIMD stopped, VIDCON0 {:#010x}", fimd::vidcon0());
+fn activity(label: &str) {
+    let (frame_done, idle) = Dsim::new().link_activity(50_000, 10_000);
+    println!(
+        "{}: FRAME_DONE {}, data lanes idle in {} of 10000 reads, STATUS {:#010x}, DISP1BLK_CFG {:#010x}",
+        label, frame_done, idle, dsim::read(0), fimd::path().0
+    );
+}
 
-    let begin = mct.micros();
-    let result = dsim.init(&dsim::GT_I9500_TIMING, s6e8fa0::reset);
-    println!("Dsim::init: {:?} in {} us", result, mct.micros() - begin);
-    if result.is_err() {
-        dump("DSIM after the failed init:");
-        return;
+/// What a step redoes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Panel reset and power-on commands only; the DSI master as it is.
+    PanelOnly,
+    /// The DSI master only, with the path FIFO reset; the panel left on as it is.
+    LinkOnly,
+    /// Both, with the path FIFO reset.
+    Full,
+}
+
+fn run(mct: &Mct, step: Step) {
+    let dsim = Dsim::new();
+    activity("before");
+    if step != Step::LinkOnly {
+        println!("panel off: {:?}", s6e8fa0::power_off(&dsim));
     }
-    mct.delay_ms(18);
-    let begin = mct.micros();
-    let result = s6e8fa0::power_on(&dsim);
-    println!("panel power on: {:?} in {} ms", result, (mct.micros() - begin) / 1000);
+    fimd::stop();
+    if step == Step::PanelOnly {
+        s6e8fa0::reset();
+        println!("panel reset");
+    } else {
+        let begin = mct.micros();
+        let result = if step == Step::Full { dsim.init(&dsim::GT_I9500_TIMING, s6e8fa0::reset) } else { dsim.init(&dsim::GT_I9500_TIMING, || {}) };
+        println!("Dsim::init: {:?} in {} us", result, mct.micros() - begin);
+        if result.is_err() {
+            dump("DSIM after the failed init:");
+            return;
+        }
+        fimd::reset_path_fifo();
+        mct.delay_ms(18);
+    }
+    if step != Step::LinkOnly {
+        println!("panel power on: {:?}", s6e8fa0::power_on(&dsim));
+    }
     fimd::start();
-    println!("FIMD started, VIDCON0 {:#010x}", fimd::vidcon0());
-    dump("DSIM after our bring-up:");
+    mct.delay_ms(100);
+    activity("after");
     refresh(mct);
 }
 
@@ -115,20 +144,26 @@ fn main(_args: BootArgs) -> ! {
         println!("  {:10} {:#010x}", name, value);
     }
 
-    println!("bring-up in 3 s: the screen should go dark, then show the bars again");
-    mct.delay_ms(3000);
-    bring_up(&mct);
-    square(&fb);
+    activity("as the bootloader left it");
     done(&mct, Some(fb))
 }
 
 fn done(mct: &Mct, fb: Option<Framebuffer>) -> ! {
-    println!("panel_test done. Keys: u bring-up again, b panel off, r restart, d download mode.");
+    println!("Keys (restart with r between them, each starts from SBOOT's display):");
+    println!("  1 panel only: panel reset + power-on commands, DSI master untouched");
+    println!("  2 link only: DSI master from reset + path FIFO reset, panel untouched");
+    println!("  3 both");
+    println!("  b panel off, r restart, d download mode");
     let uart = console::uart();
     loop {
         match uart.read_byte() {
-            b'u' => {
-                bring_up(mct);
+            key @ (b'1' | b'2' | b'3') => {
+                let step = match key {
+                    b'1' => Step::PanelOnly,
+                    b'2' => Step::LinkOnly,
+                    _ => Step::Full,
+                };
+                run(mct, step);
                 if let Some(fb) = fb {
                     bars(&fb);
                     square(&fb);

@@ -360,6 +360,15 @@ pub fn clock_gate() -> u32 {
     mmio::read(soc::CMU_BASE + 0x1_0928)
 }
 
+/// Pulses `DISP1BLK_CFG.FIFORST_DISP1` (bit 23) low and high again: resets the FIFO between
+/// FIMD1 (through mDNIe) and the DSI master, which the vendor kernel sets when it sets up the
+/// path (`exynos_fimd_gpio_setup_24bpp`).
+pub fn reset_path_fifo() {
+    crate::mmio::modify(soc::DISP1BLK_CFG, 1 << 23, 0);
+    crate::drivers::mct::Mct::new().delay_us(10);
+    crate::mmio::modify(soc::DISP1BLK_CFG, 0, 1 << 23);
+}
+
 /// `DISP1BLK_CFG`, and whether FIMD1 goes straight to the DSI master (bit 15, `FIMDBYPASS`)
 /// rather than through mDNIe (bit 14).
 pub fn path() -> (u32, bool) {

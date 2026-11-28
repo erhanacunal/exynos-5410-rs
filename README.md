@@ -146,7 +146,18 @@ core 1 started in 269 us
 - The command line gives `lcdtype=4227143` (0x408047): panel ID 7, the S6E8FA0 "I" panel of the
   vendor kernel (`s6e8fa0_I_mipi_lcd.c`).
 
+`display_test`: the bars and the moving square show on the panel.
+
+- SBOOT leaves the display running in video mode, 1080x1920 at 59.94 Hz (pixel clock about
+  133 MHz, the vendor kernel's 134 MHz `sclk_fimd`), timing as in the board file: h bp 16 fp 40
+  sw 10, v bp 3 fp 12 sw 1.
+- The path is FIMD1 -> mDNIe -> DSIM1 (`DISP1BLK_CFG` 0x00804001).
+- One window, win2: 32-bit A888 (`WINCON2` 0x00008035), the full screen, buffer at 0x67000000,
+  stride 4320 bytes (no padding).
+- Drawing the full screen with the caches on and cleaning it takes 5 ms; a 200-pixel square
+  moved one step per frame for 212 frames without missing one.
+
 ## Open questions
 
-What `display_test` prints next: how FIMD1 and DSIM1 are set up (window, format, timing, video
-or command mode), whether the path goes through mDNIe, and the refresh rate.
+- Our own display bring-up (panel power and reset, DSIM PLL and lanes, the S6E8FA0 "I" panel's
+  commands, FIMD and mDNIe), so that the image no longer depends on SBOOT's setup.

@@ -4,6 +4,8 @@ pub mod dsim;
 pub mod fimd;
 pub mod gic;
 pub mod gpio;
+pub mod hsi2c;
 pub mod mct;
 pub mod pmu;
+pub mod s2mps11;
 pub mod uart;

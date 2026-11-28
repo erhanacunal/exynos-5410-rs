@@ -1,0 +1,129 @@
+//! The Samsung S2MPS11 PMIC: its registers, and the state of its LDO regulators.
+//!
+//! On HS-I2C1 at 0x66 ([`soc::PMIC_I2C`], [`soc::PMIC_ADDRESS`]). Register indices:
+//! `include/linux/mfd/samsung/s2mps11.h` (`enum s2mps11_reg`, consecutive from 0); LDO
+//! encoding: `drivers/regulator/s2mps11.c`.
+//!
+//! An LDO's control register holds the voltage selector in bits 0-5 and the operating mode in
+//! bits 6-7 (`s2mps11_opmode_reg`): 3 on, 2 low-power, 1 on while the AP's `PWREN` is high
+//! ("standby" in the kernel's terms), 0 off.
+//!
+//! The panel's supplies (`board-universal5410-pmic-sec.c`): LDO7 is `vcc_1.8v_lcd`, LDO32
+//! `vcc_2.8v_lcd`.
+
+use crate::drivers::hsi2c::{self, Hsi2c};
+use crate::soc;
+
+/// `S2MPS11_REG_ID`: chip ID and revision.
+pub const REG_ID: u8 = 0x00;
+/// `S2MPS11_REG_INT1M`, first interrupt mask register.
+pub const REG_INT1M: u8 = 0x04;
+/// `S2MPS11_REG_ST1`: status (power key, charger, RTC alarms).
+pub const REG_ST1: u8 = 0x07;
+/// `S2MPS11_REG_OFFSRC`: the cause of the last power-off.
+pub const REG_OFFSRC: u8 = 0x09;
+/// `S2MPS11_REG_PWRONSRC`: the cause of the last power-on.
+pub const REG_PWRONSRC: u8 = 0x0A;
+/// `S2MPS11_REG_CTRL1`.
+pub const REG_CTRL1: u8 = 0x0C;
+/// `S2MPS11_REG_L1CTRL`; LDO n's control register is `REG_L1CTRL + n - 1`.
+pub const REG_L1CTRL: u8 = 0x3D;
+/// Number of LDOs.
+pub const LDOS: u8 = 38;
+
+/// LDO of the panel's 1.8 V (`vcc_1.8v_lcd`).
+pub const LDO_LCD_1V8: u8 = 7;
+/// LDO of the panel's 2.8 V (`vcc_2.8v_lcd`), set to 3.0 V by the vendor kernel.
+pub const LDO_LCD_2V8: u8 = 32;
+
+/// The LDOs with 25 mV steps from 0.8 V (`ldo_voltage_val2`); the others step by 50 mV.
+const FINE_LDOS: [u8; 7] = [1, 6, 11, 22, 23, 27, 35];
+
+/// How an LDO runs, bits 6-7 of its control register.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Off.
+    Off,
+    /// On while the AP's `PWREN` is high.
+    OnWithPwren,
+    /// On, low-power.
+    LowPower,
+    /// On.
+    On,
+}
+
+/// The state of one LDO.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ldo {
+    /// LDO number, 1 to 38.
+    pub number: u8,
+    /// Its control register as read.
+    pub raw: u8,
+    /// Its mode.
+    pub mode: Mode,
+    /// The voltage it is set to, in millivolts.
+    pub millivolts: u32,
+}
+
+/// The PMIC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct S2mps11 {
+    bus: Hsi2c,
+}
+
+impl Default for S2mps11 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl S2mps11 {
+    /// The GT-I9500's PMIC, on [`soc::PMIC_I2C`].
+    pub const fn new() -> Self {
+        Self { bus: Hsi2c::new(soc::PMIC_I2C) }
+    }
+
+    /// The bus it is on.
+    pub const fn bus(&self) -> Hsi2c {
+        self.bus
+    }
+
+    /// Reads register `reg`.
+    pub fn read(&self, reg: u8) -> Result<u8, hsi2c::Error> {
+        let mut value = [0];
+        self.bus.write_read(soc::PMIC_ADDRESS, &[reg], &mut value)?;
+        Ok(value[0])
+    }
+
+    /// Reads `buffer.len()` consecutive registers from `reg`.
+    pub fn read_many(&self, reg: u8, buffer: &mut [u8]) -> Result<(), hsi2c::Error> {
+        self.bus.write_read(soc::PMIC_ADDRESS, &[reg], buffer)
+    }
+
+    /// Writes register `reg`. A wrong value can switch off a supply the SoC runs on.
+    pub fn write(&self, reg: u8, value: u8) -> Result<(), hsi2c::Error> {
+        self.bus.write(soc::PMIC_ADDRESS, &[reg, value])
+    }
+
+    /// Decodes LDO `number`'s control register value `raw`.
+    pub fn decode_ldo(number: u8, raw: u8) -> Ldo {
+        let (step, max) = if FINE_LDOS.contains(&number) { (25, 2375) } else { (50, 3950) };
+        let mode = match raw >> 6 {
+            0 => Mode::Off,
+            1 => Mode::OnWithPwren,
+            2 => Mode::LowPower,
+            _ => Mode::On,
+        };
+        Ldo { number, raw, mode, millivolts: (800 + u32::from(raw & 0x3F) * step).min(max) }
+    }
+
+    /// The state of LDO `number`, 1 to [`LDOS`].
+    ///
+    /// # Panics
+    ///
+    /// If `number` is out of range.
+    pub fn ldo(&self, number: u8) -> Result<Ldo, hsi2c::Error> {
+        assert!((1..=LDOS).contains(&number));
+        Ok(Self::decode_ldo(number, self.read(REG_L1CTRL + number - 1)?))
+    }
+}

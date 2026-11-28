@@ -21,6 +21,17 @@ pub const GPX2: Bank = Bank::at(soc::GPX0_BASE + 0x40);
 /// See [`GPX0`].
 pub const GPX3: Bank = Bank::at(soc::GPX0_BASE + 0x60);
 
+/// GPB3, in the "right top" block at +0xC0: HS-I2C1's SDA and SCL on pins 2 and 3
+/// (`mach-exynos/setup-hs-i2c1.c`). Bank offsets: the order of `exynos5410_gpios_RT` in
+/// `drivers/gpio/gpio-samsung.c`, 0x20 apart.
+pub const GPB3: Bank = Bank::at(soc::GPIO_RT_BASE + 0xC0);
+/// GPF1, "right top" +0x200: pin 6 enables the panel's MIPI 1.8 V (`GPIO_MIPI_18V_EN`).
+pub const GPF1: Bank = Bank::at(soc::GPIO_RT_BASE + 0x200);
+/// GPG0, "right top" +0x220: pin 6 is `GPIO_OLED_ID`.
+pub const GPG0: Bank = Bank::at(soc::GPIO_RT_BASE + 0x220);
+/// GPJ1, "left bottom" +0x20 (`exynos5410_gpios_LB`): pin 0 is the panel's reset, `GPIO_MLCD_RST`.
+pub const GPJ1: Bank = Bank::at(soc::GPIO_LB_BASE + 0x20);
+
 /// The GT-I9500's keys, from the vendor kernel's `mach-exynos/board-universal5410-input.c:
 /// 922-948`: pressed reads low.
 pub mod keys {
@@ -114,5 +125,18 @@ impl Pin {
     /// The 4-bit function the pin is set to (0 input, 1 output, others peripherals).
     pub fn function(&self) -> u32 {
         (mmio::read(self.con()) >> (u32::from(self.n) * 4)) & 0xF
+    }
+
+    /// Sets the pin to the 4-bit function `function` (0 input, 1 output, others peripherals).
+    pub fn set_function(&self, function: u32, pull: Pull) {
+        let shift = u32::from(self.n) * 4;
+        mmio::modify(self.con(), 0xF << shift, (function & 0xF) << shift);
+        let shift = u32::from(self.n) * 2;
+        mmio::modify(self.pud(), 3 << shift, (pull as u32) << shift);
+    }
+
+    /// The pull bits (`PUD`) of the pin: 0 none, 1 down, 3 up.
+    pub fn pull_bits(&self) -> u32 {
+        (mmio::read(self.pud()) >> (u32::from(self.n) * 2)) & 3
     }
 }

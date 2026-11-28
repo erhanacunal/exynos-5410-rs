@@ -41,6 +41,18 @@ pub const DSIM1_BASE: usize = 0x1450_0000;
 /// `plat-samsung/include/plat/regs-mdnie.h:16` `S3C_MDNIE_PHY_BASE`.
 pub const MDNIE_BASE: usize = 0x1452_0000;
 
+/// HS-I2C channels 0 to 3: `map.h:328` `EXYNOS5410_PA_HSIIC(x)`, 0x10000 apart.
+pub const HSI2C_BASES: [usize; 4] = [0x12CA_0000, 0x12CB_0000, 0x12CC_0000, 0x12CD_0000];
+/// Input clock of the HS-I2C channels: `aclk_66` (`mach-exynos/clock-exynos5410.c:2361-2382`).
+/// The rate is the name's; [`Hsi2c::set_speed`](crate::drivers::hsi2c::Hsi2c::set_speed) is
+/// only needed when the bootloader left no timing.
+pub const HSI2C_CLOCK_HZ: u32 = 66_000_000;
+/// The S2MPS11 PMIC: HS-I2C1, 7-bit address 0x66 (`board-universal5410-pmic-sec.c:859`,
+/// `0xCC >> 1`; `board-universal5410-power.c:174-186`, bus 5 = `exynos5-hs-i2c.1`).
+pub const PMIC_I2C: usize = 1;
+/// See [`PMIC_I2C`].
+pub const PMIC_ADDRESS: u8 = 0x66;
+
 /// UART0 to UART3: `map.h:553-556` `EXYNOS5_PA_UART0`..`3`, 0x10000 apart (`map.h:22`).
 pub const UART_BASES: [usize; 4] = [0x12C0_0000, 0x12C1_0000, 0x12C2_0000, 0x12C3_0000];
 /// UART2, the console: `CONFIG_S3C_LOWLEVEL_UART_PORT=2` and `console=ttySAC2,115200n8` in the

@@ -18,12 +18,15 @@ cite its files.
   - `chipid`, `drivers::{uart, mct, gic, gpio, pmu}` (PMU: restart, restart into download mode, power off)
   - `drivers::{fimd, dsim}`: the display controller and DSI master as the bootloader leaves them,
     and drawing into the window it scans out
+  - `drivers::{hsi2c, s2mps11}`: the HS-I2C master (polled) and the S2MPS11 PMIC on HS-I2C1
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
   ATAGS, PMU core states, keys), then turns the MMU on and measures memory
 - `smp_test/`: starts cores 1-3 and checks an atomic counter shared by all four
 - `display_test/`: reports the display state, measures the refresh rate, draws colour bars and
   a moving square into the bootloader's framebuffer
+- `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
+  every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART
 - `tools/`: `uartboot.py` (sender), `mkbootimg.py` (boot image laid out as the stock one),
   `odintar.py` (Odin `.tar.md5`)
@@ -161,5 +164,7 @@ core 1 started in 269 us
 
 ## Open questions
 
+- Whether the PMIC answers on HS-I2C1 at 0x66 with the bootloader's bus setup, and the state
+  of the panel's LDO7 and LDO32 (`pmic_test`).
 - Our own display bring-up (panel power and reset, DSIM PLL and lanes, the S6E8FA0 "I" panel's
   commands, FIMD and mDNIe), so that the image no longer depends on SBOOT's setup.

@@ -1,0 +1,9 @@
+[package]
+name = "pmic_test"
+version = "0.1.0"
+edition = "2024"
+description = "Reads the S2MPS11 PMIC over HS-I2C1, without writing to it"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }

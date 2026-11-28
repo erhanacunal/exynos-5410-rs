@@ -1,0 +1,114 @@
+//! Power management unit: restart (also into the phone's download mode), power off, and the
+//! per-core power controls [`smp`](crate::smp) uses.
+//!
+//! Offsets: vendor kernel `mach-exynos/include/mach/regs-pmu.h`; the restart protocol of
+//! Samsung's bootloader: `mach-exynos/sec-reboot.c`.
+
+use crate::{console, cpu, mmio, soc};
+
+/// `regs-pmu.h:30` `EXYNOS_SWRESET`: writing 1 resets the chip (`common.c:459`
+/// `exynos5_restart`).
+const SWRESET: usize = soc::PMU_BASE + 0x0400;
+/// `regs-pmu.h:76-83` `EXYNOS_INFORM0`..`7`: kept across a software reset.
+const INFORM0: usize = soc::PMU_BASE + 0x0800;
+/// `regs-pmu.h:86` `EXYNOS_PMU_SPARE2`.
+const PMU_SPARE2: usize = soc::PMU_BASE + 0x0908;
+/// `regs-pmu.h:141-143` `EXYNOS_PS_HOLD_CONTROL`: bit 8 drives PS_HOLD high, which keeps the
+/// PMIC on.
+const PS_HOLD_CONTROL: usize = soc::PMU_BASE + 0x330C;
+const PS_HOLD_OUTPUT_HIGH: u32 = 1 << 8;
+
+/// `sec-reboot.c:69`: in INFORM2, "Don't enter lpm mode" (the charging screen) after the reset.
+const INFORM2_NO_LPM: u32 = 0x1234_5678;
+/// `sec-reboot.c:52` `REBOOT_MODE_PREFIX`, in INFORM3 with the mode in the low bits.
+const REBOOT_MODE_PREFIX: u32 = 0x1234_5670;
+
+/// Where the bootloader goes after [`restart`]: `sec-reboot.c:53-60`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum BootMode {
+    /// A normal boot of the BOOT partition.
+    Normal = 0,
+    /// Download mode ("Odin mode"), where Odin or Heimdall can write the partitions.
+    Download = 1,
+    /// Upload mode (the RAM dump of a crash).
+    Upload = 2,
+    /// The RECOVERY partition.
+    Recovery = 4,
+}
+
+/// The INFORM register `n` (0 to 7).
+pub fn inform(n: usize) -> u32 {
+    assert!(n < 8);
+    mmio::read(INFORM0 + 4 * n)
+}
+
+/// Restarts the chip into `mode`, as the vendor kernel's `sec_reboot` and `exynos5_restart`
+/// do. The console is flushed first.
+pub fn restart(mode: BootMode) -> ! {
+    console::flush();
+    cpu::disable_irq();
+    mmio::write(INFORM0 + 4 * 2, INFORM2_NO_LPM);
+    mmio::write(INFORM0 + 4 * 3, REBOOT_MODE_PREFIX | mode as u32);
+    mmio::write(SWRESET, 1);
+    cpu::halt()
+}
+
+/// Powers the phone off by releasing PS_HOLD, as `sec-reboot.c:39` does. With a charger
+/// plugged in, the bootloader may start again into its charging screen.
+pub fn power_off() -> ! {
+    console::flush();
+    cpu::disable_irq();
+    mmio::write(INFORM0 + 4 * 2, 0);
+    mmio::modify(PS_HOLD_CONTROL, PS_HOLD_OUTPUT_HIGH, 0);
+    cpu::halt()
+}
+
+/// `regs-pmu.h:108-110`: `EXYNOS_ARM_CORE_CONFIGURATION(n)` = PMU + 0x2000 + 0x80 * n, its
+/// status 4 bytes above. Eight of them: two clusters of four.
+pub(crate) const fn core_config(index: usize) -> usize {
+    soc::PMU_BASE + 0x2000 + 0x80 * index
+}
+
+/// `regs-pmu.h:110` `EXYNOS_CORE_LOCAL_PWR_EN`.
+pub(crate) const CORE_LOCAL_PWR_EN: u32 = 3;
+
+/// The PMU's index (0 to 7) of core `cpu` of cluster `cluster`.
+///
+/// From `platsmp.c:282-295` and `bL_control.c:91-106`: from chip revision 1.0 on, the cores of
+/// MPIDR cluster 0 are PMU cores 0-3 and those of cluster 1 PMU cores 4-7; before it, the other
+/// way round.
+pub fn core_index(cluster: usize, cpu: usize, chip_revision: u8) -> usize {
+    let second_half = if chip_revision >= crate::chipid::REV_1_0 { cluster != 0 } else { cluster == 0 };
+    cpu + if second_half { 4 } else { 0 }
+}
+
+/// The raw configuration register of PMU core `index`: [`CORE_LOCAL_PWR_EN`] while it is meant
+/// to have power.
+pub fn core_power_config(index: usize) -> u32 {
+    assert!(index < 8);
+    mmio::read(core_config(index))
+}
+
+/// The raw status register of PMU core `index`; bits 1:0 both set when it is powered.
+pub fn core_power_status(index: usize) -> u32 {
+    assert!(index < 8);
+    mmio::read(core_config(index) + 4)
+}
+
+/// Asks the PMU to power PMU core `index` up.
+pub(crate) fn core_power_on(index: usize) {
+    mmio::write(core_config(index), CORE_LOCAL_PWR_EN);
+}
+
+/// `EXYNOS_PMU_SPARE2`, which the secure firmware sets when a core of cluster 1 may be reset
+/// (`platsmp.c:149-150`).
+pub(crate) fn spare2() -> u32 {
+    mmio::read(PMU_SPARE2)
+}
+
+/// Writes `EXYNOS_SWRESET` with the bits of `platsmp.c:152-154` for core `cpu`: its core and
+/// debug resets.
+pub(crate) fn reset_core(cpu: usize) {
+    mmio::write(SWRESET, ((1 << 20) | (1 << 8)) << cpu);
+}

@@ -1,0 +1,13 @@
+[package]
+name = "exynos_5410_rs"
+version = "0.1.0"
+edition = "2024"
+description = "Bare-metal runtime and drivers for the Samsung Exynos 5410 (Galaxy S4 GT-I9500), started from the phone's bootloader"
+license = "MIT"
+
+[features]
+default = ["panic-handler"]
+# Print file:line and the message on the console, then halt.
+panic-handler = []
+
+[dependencies]

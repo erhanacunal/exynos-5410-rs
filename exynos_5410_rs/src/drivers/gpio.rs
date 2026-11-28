@@ -1,0 +1,118 @@
+//! GPIO pins of the Samsung 4-bit banks: `CON` (4 bits per pin), `DAT`, `PUD` (2 bits per pin),
+//! `DRV`, at +0x0, +0x4, +0x8, +0xC of each bank (vendor kernel `plat-samsung`, `gpio-cfg`).
+//!
+//! Only the GPX banks, the always-on wake-up banks with the phone's keys, are named here
+//! ([`GPX0`]..[`GPX3`]); [`Bank::at`] reaches any other one by its address.
+
+use crate::{mmio, soc};
+
+/// One bank of up to eight pins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bank {
+    base: usize,
+}
+
+/// GPX0..GPX3: `drivers/gpio/gpio-samsung.c:3865-3872`, from 0x13400C00, 0x20 apart.
+pub const GPX0: Bank = Bank::at(soc::GPX0_BASE);
+/// See [`GPX0`].
+pub const GPX1: Bank = Bank::at(soc::GPX0_BASE + 0x20);
+/// See [`GPX0`].
+pub const GPX2: Bank = Bank::at(soc::GPX0_BASE + 0x40);
+/// See [`GPX0`].
+pub const GPX3: Bank = Bank::at(soc::GPX0_BASE + 0x60);
+
+/// The GT-I9500's keys, from the vendor kernel's `mach-exynos/board-universal5410-input.c:
+/// 922-948`: pressed reads low.
+pub mod keys {
+    use super::{GPX0, GPX2, Pin};
+
+    /// Power key, `KEY_POWER`, GPX2(2).
+    pub const POWER: Pin = GPX2.pin(2);
+    /// Volume up, `KEY_VOLUMEUP`, GPX0(2).
+    pub const VOLUME_UP: Pin = GPX0.pin(2);
+    /// Volume down, `KEY_VOLUMEDOWN`, GPX0(3).
+    pub const VOLUME_DOWN: Pin = GPX0.pin(3);
+    /// Home key, `KEY_HOMEPAGE`, GPX0(5).
+    pub const HOME: Pin = GPX0.pin(5);
+}
+
+impl Bank {
+    /// The bank whose registers start at `base`.
+    pub const fn at(base: usize) -> Self {
+        Self { base }
+    }
+
+    /// Pin `n` of this bank.
+    ///
+    /// # Panics
+    ///
+    /// If `n` is above 7.
+    pub const fn pin(self, n: u8) -> Pin {
+        assert!(n < 8);
+        Pin { bank: self, n }
+    }
+}
+
+/// Pull resistor setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Pull {
+    /// None.
+    None = 0,
+    /// Pull-down.
+    Down = 1,
+    /// Pull-up.
+    Up = 3,
+}
+
+/// One pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pin {
+    bank: Bank,
+    n: u8,
+}
+
+impl Pin {
+    fn con(&self) -> usize {
+        self.bank.base
+    }
+
+    fn dat(&self) -> usize {
+        self.bank.base + 0x4
+    }
+
+    fn pud(&self) -> usize {
+        self.bank.base + 0x8
+    }
+
+    /// Makes the pin an input with the given pull.
+    pub fn set_input(&self, pull: Pull) {
+        let shift = u32::from(self.n) * 4;
+        mmio::modify(self.con(), 0xF << shift, 0);
+        let shift = u32::from(self.n) * 2;
+        mmio::modify(self.pud(), 3 << shift, (pull as u32) << shift);
+    }
+
+    /// Makes the pin an output driving `high`.
+    pub fn set_output(&self, high: bool) {
+        self.write(high);
+        let shift = u32::from(self.n) * 4;
+        mmio::modify(self.con(), 0xF << shift, 1 << shift);
+    }
+
+    /// Drives the pin, if it is an output.
+    pub fn write(&self, high: bool) {
+        let bit = 1 << self.n;
+        mmio::modify(self.dat(), bit, if high { bit } else { 0 });
+    }
+
+    /// The level of the pin.
+    pub fn read(&self) -> bool {
+        mmio::read(self.dat()) & (1 << self.n) != 0
+    }
+
+    /// The 4-bit function the pin is set to (0 input, 1 output, others peripherals).
+    pub fn function(&self) -> u32 {
+        (mmio::read(self.con()) >> (u32::from(self.n) * 4)) & 0xF
+    }
+}

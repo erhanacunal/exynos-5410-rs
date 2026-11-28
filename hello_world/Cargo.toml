@@ -1,0 +1,9 @@
+[package]
+name = "hello_world"
+version = "0.1.0"
+edition = "2024"
+description = "Console test for exynos_5410_rs"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }

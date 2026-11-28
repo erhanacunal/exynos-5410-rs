@@ -1,0 +1,563 @@
+@ Reset path, vector table, cache maintenance by set/way and exception stubs. ARM state.
+@
+@ Included with `global_asm!(..., options(raw))`, so braces are plain assembly.
+@
+@ The Galaxy S4's bootloader (Samsung SBOOT, no source) starts the kernel of the boot
+@ partition as a Linux zImage: Non-secure, MMU and D-cache off, r1 = machine type, r2 = ATAGS
+@ (the vendor kernel, android_kernel_samsung_exynos5410, has no device tree for this board).
+@ The vendor kernel's head.S has no HYP mode support, so SVC is what SBOOT is expected to
+@ use; HYP is still handled below, because a Cortex-A15 may enter there.
+
+.syntax unified
+.arm
+.arch armv7-a
+.arch_extension virt
+.arch_extension sec
+.fpu neon-vfpv4
+
+.equ MODE_USR, 0x10
+.equ MODE_FIQ, 0x11
+.equ MODE_IRQ, 0x12
+.equ MODE_SVC, 0x13
+.equ MODE_ABT, 0x17
+.equ MODE_HYP, 0x1a
+.equ MODE_UND, 0x1b
+.equ MODE_MASK, 0x1f
+.equ PSR_F, 1 << 6
+.equ PSR_I, 1 << 7
+.equ PSR_A, 1 << 8
+
+@ Keep in sync with the ASSERTs in link.x. 0x40 is also the size of a uImage header.
+.equ RELOCATE_DOWN_MIN_OFFSET, 0x40
+.equ RELOCATE_UP_MIN_OFFSET, 0x1000
+
+.equ SCTLR_M, 1 << 0
+.equ SCTLR_A, 1 << 1
+.equ SCTLR_C, 1 << 2
+.equ SCTLR_Z, 1 << 11
+.equ SCTLR_I, 1 << 12
+.equ SCTLR_V, 1 << 13
+.equ SCTLR_TRE, 1 << 28
+.equ SCTLR_AFE, 1 << 29
+.equ SCTLR_TE, 1 << 30
+
+@ ACTLR.SMP, bit 6 on both the Cortex-A15 and the Cortex-A7 (their TRMs, 4.3.29 / 4.3.31).
+@ Unlike the Cortex-A9 there is no FW bit: bit 0 of the A15's ACTLR means something else.
+.equ ACTLR_SMP, 1 << 6
+
+@ Domain 0 client, the same value as mmu.rs.
+.equ DACR_DOMAIN0_CLIENT, 1
+
+@ UART2 UTXH (soc.rs UART2_BASE + 0x20), for the bring-up markers of secondary cores.
+.equ MARKER_UTXH, 0x12C20020
+
+.equ CPACR_CP10_CP11_FULL, 0xf << 20
+.equ CPACR_ASEDIS_D32DIS, 0x3 << 30
+.equ FPEXC_EN, 1 << 30
+
+@ From HYP, drops to SVC with IRQ, FIQ and asynchronous aborts masked, continuing after
+@ the macro. In any other mode it only masks them and switches to SVC. Clobbers r0.
+@ `cps` must not be used to leave HYP (ARMv7-A ARM B9.1.2), hence the ERET.
+.macro ENTER_SVC
+    mrs     r0, cpsr
+    and     r0, r0, #MODE_MASK
+    cmp     r0, #MODE_HYP
+    bne     1f
+    mrs     r0, cpsr
+    bic     r0, r0, #MODE_MASK
+    orr     r0, r0, #(MODE_SVC | PSR_I | PSR_F)
+    orr     r0, r0, #PSR_A
+    msr     spsr_hyp, r0
+    adr     r0, 2f
+    msr     elr_hyp, r0
+    eret
+1:  cpsid   aif, #MODE_SVC
+2:
+.endm
+
+@ MMU-off copy of the common CPU state setup.
+.macro QUIESCE_CPU
+    @ SCTLR.V=0 makes the CPU honour VBAR, TE=0 takes exceptions in ARM state.
+    @ SCTLR.A=1 because unaligned accesses to the Strongly-ordered memory an MMU-off
+    @ core sees are UNPREDICTABLE; now they fault precisely.
+    mrc     p15, 0, r0, c1, c0, 0           @ SCTLR
+    bic     r0, r0, #(SCTLR_M | SCTLR_C)
+    bic     r0, r0, #(SCTLR_Z | SCTLR_I | SCTLR_V)
+    bic     r0, r0, #SCTLR_TE
+    orr     r0, r0, #SCTLR_A
+    mcr     p15, 0, r0, c1, c0, 0
+    isb
+    mov     r0, #0
+    mcr     p15, 0, r0, c7, c5, 0           @ ICIALLU
+    mcr     p15, 0, r0, c7, c5, 6           @ BPIALL
+    mcr     p15, 0, r0, c8, c7, 0           @ TLBIALL
+    dsb
+    isb
+.endm
+
+@ VFP/NEON on before any Rust runs: the hard-float ABI may use it anywhere, including
+@ d16-d31, so ASEDIS and D32DIS must end up clear too. Reading CPACR back catches a Secure
+@ world whose NSACR denies Non-secure access (the phone runs a TrustZone monitor,
+@ CONFIG_ARM_TRUSTZONE=y); touching FPEXC then would trap, and the UND stub itself needs
+@ the VFP. Branches to \fail on failure.
+.macro ENABLE_VFP fail
+    mrc     p15, 0, r0, c1, c0, 2           @ CPACR
+    orr     r0, r0, #CPACR_CP10_CP11_FULL
+    bic     r0, r0, #CPACR_ASEDIS_D32DIS
+    mcr     p15, 0, r0, c1, c0, 2
+    isb
+    mrc     p15, 0, r0, c1, c0, 2
+    tst     r0, #CPACR_ASEDIS_D32DIS
+    bne     \fail
+    and     r0, r0, #CPACR_CP10_CP11_FULL
+    cmp     r0, #CPACR_CP10_CP11_FULL
+    bne     \fail
+    mov     r0, #FPEXC_EN
+    vmsr    fpexc, r0
+    mov     r0, #0
+    vmsr    fpscr, r0
+.endm
+
+@ Last words of a secondary core that has to halt: its number, then \letter, straight to
+@ the UART data register. Needs the core number in r10; clobbers r0 and r1.
+.macro BOOT_MARKER letter
+    movw    r0, #:lower16:MARKER_UTXH
+    movt    r0, #:upper16:MARKER_UTXH
+    add     r1, r10, #'0'
+    strb    r1, [r0]
+    mov     r1, #\letter
+    strb    r1, [r0]
+.endm
+
+@ One maintenance operation by set and way (`crm` 6 invalidate, 10 clean, 14 clean and
+@ invalidate) on every line of every data or unified cache level up to the Level of Coherency:
+@ the loop of v7_flush_dcache_all, vendor kernel arch/arm/mm/cache-v7.S. On the Exynos 5410
+@ that is the core's L1 and its cluster's L2. Uses no memory, so it works with the caches in
+@ any state. Clobbers r0-r5, r7, r9-r11 and the flags: the callers save what they need.
+.macro DCACHE_ALL_LEVELS name, crm
+.global \name
+.type \name, %function
+\name:
+    dmb
+    mrc     p15, 1, r0, c0, c0, 1           @ CLIDR
+    ands    r3, r0, #0x7000000              @ LoC
+    mov     r3, r3, lsr #23                 @ LoC * 2
+    beq     4f
+    mov     r10, #0                         @ level * 2
+1:  add     r2, r10, r10, lsr #1            @ level * 3
+    mov     r1, r0, lsr r2
+    and     r1, r1, #7                      @ cache type at this level
+    cmp     r1, #2
+    blt     3f                              @ none, or instruction only
+    mcr     p15, 2, r10, c0, c0, 0          @ CSSELR
+    isb
+    mrc     p15, 1, r1, c0, c0, 0           @ CCSIDR
+    and     r2, r1, #7
+    add     r2, r2, #4                      @ set shift: log2(line bytes)
+    movw    r4, #0x3ff
+    ands    r4, r4, r1, lsr #3              @ highest way
+    clz     r5, r4                          @ way shift
+    movw    r7, #0x7fff
+    ands    r7, r7, r1, lsr #13             @ highest set
+2:  mov     r9, r4
+5:  orr     r11, r10, r9, lsl r5
+    orr     r11, r11, r7, lsl r2
+    mcr     p15, 0, r11, c7, c\crm, 2
+    subs    r9, r9, #1
+    bge     5b
+    subs    r7, r7, #1
+    bge     2b
+3:  add     r10, r10, #2
+    cmp     r3, r10
+    bgt     1b
+4:  mov     r10, #0
+    mcr     p15, 2, r10, c0, c0, 0          @ CSSELR back to L1 data
+    dsb
+    isb
+    bx      lr
+.size \name, . - \name
+.endm
+
+@ The same on this core's L1 data cache only, which is all a core may touch while another
+@ core of its cluster uses the shared L2. Uses no memory. Clobbers r0-r5, r12 and the flags.
+.macro DCACHE_L1 name, crm
+.global \name
+.type \name, %function
+\name:
+    dmb
+    mov     r0, #0
+    mcr     p15, 2, r0, c0, c0, 0           @ CSSELR: L1 data
+    isb
+    mrc     p15, 1, r0, c0, c0, 0           @ CCSIDR
+    and     r1, r0, #7
+    add     r1, r1, #4                      @ r1 = set shift
+    ubfx    r2, r0, #3, #10                 @ r2 = way, counting down
+    ubfx    r3, r0, #13, #15                @ r3 = highest set
+    clz     r4, r2                          @ r4 = way shift
+1:  mov     r5, r3
+2:  lsl     r12, r2, r4
+    orr     r12, r12, r5, lsl r1
+    mcr     p15, 0, r12, c7, c\crm, 2
+    subs    r5, r5, #1
+    bpl     2b
+    subs    r2, r2, #1
+    bpl     1b
+    dsb
+    isb
+    bx      lr
+.size \name, . - \name
+.endm
+
+.pushsection .text.boot, "ax", %progbits
+
+.global _start
+.type _start, %function
+_start:
+    @ zImage header: the layout of the vendor kernel's arch/arm/boot/compressed/head.S
+    @ (`start:`, 8 x `mov r0, r0`, a branch, then the magic, start, end and endianness
+    @ words). The stock BOOT.img's kernel has the same.
+    .rept 8
+    mov     r0, r0
+    .endr
+    b       __exynos_boot                   @ 0x20
+    .word   0x016f2818                      @ 0x24 zImage magic
+    .word   0                               @ 0x28 start: position independent
+    .word   __image_size                    @ 0x2c end: bytes in the image
+    .word   0x04030201                      @ 0x30 little-endian marker
+
+__exynos_boot:
+    @ 1. Keep the bootloader's r0-r2 and the CPSR it gave us in callee-saved registers:
+    @    there is no stack yet.
+    mov     r4, r0
+    mov     r5, r1
+    mov     r6, r2
+    mrs     r8, cpsr
+
+    @ 2. SVC mode, interrupts masked, out of HYP if we were there.
+    ENTER_SVC
+
+    @ 3. Only core 0 of the cluster continues. The bootloader runs one core, so this is a
+    @    safety net: other cores are started by `smp::start_cpu` at __exynos_secondary_entry.
+    mrc     p15, 0, r0, c0, c0, 5           @ MPIDR
+    ands    r0, r0, #0xff                   @ Aff0: the core within its cluster
+    bne     __exynos_park_secondary
+
+    @ 4. MMU and caches off. The Linux boot protocol has the bootloader leave the MMU and
+    @    the D-cache off with no dirty lines, so nothing is cleaned here.
+    QUIESCE_CPU
+
+    @ Run from the link address. Only branches and PC-relative code have run so far.
+    adr     r7, _start
+    movw    r1, #:lower16:_start
+    movt    r1, #:upper16:_start
+    cmp     r7, r1
+    beq     __exynos_relocated
+    bhi     __exynos_relocate_down
+
+    @ Loaded below the link address: copy upwards, last word first. The copy writes
+    @ `offset` bytes above what it reads, so it never overwrites a word it has yet to read,
+    @ and with offset >= RELOCATE_UP_MIN_OFFSET it never reaches this loop, which link.x
+    @ keeps within the first RELOCATE_UP_MIN_OFFSET bytes.
+    sub     r0, r1, r7                      @ r0 = offset
+    cmp     r0, #RELOCATE_UP_MIN_OFFSET
+    blo     __exynos_halt
+    tst     r7, #3
+    bne     __exynos_halt
+    movw    r2, #:lower16:__image_size
+    movt    r2, #:upper16:__image_size
+    add     r0, r7, r2                      @ end of the source
+    add     r1, r1, r2                      @ end of the destination
+1:  ldr     r3, [r0, #-4]!
+    str     r3, [r1, #-4]!
+    subs    r2, r2, #4
+    bhi     1b
+    dsb
+    mov     r0, #0
+    mcr     p15, 0, r0, c7, c5, 0           @ ICIALLU
+    mcr     p15, 0, r0, c7, c5, 6           @ BPIALL
+    isb
+    movw    r0, #:lower16:__exynos_relocated
+    movt    r0, #:upper16:__exynos_relocated
+    bx      r0
+.global __exynos_relocate_up_end
+__exynos_relocate_up_end:
+
+__exynos_relocated:
+    @ 5. Vector table. Nothing below is expected to fault before the stacks exist.
+    movw    r0, #:lower16:__exynos_vectors
+    movt    r0, #:upper16:__exynos_vectors
+    mcr     p15, 0, r0, c12, c0, 0          @ VBAR
+    isb
+
+    @ 6. One stack per mode, finishing in SVC where the application runs.
+    cps     #MODE_FIQ
+    movw    sp, #:lower16:__fiq_stack_top
+    movt    sp, #:upper16:__fiq_stack_top
+    cps     #MODE_IRQ
+    movw    sp, #:lower16:__irq_stack_top
+    movt    sp, #:upper16:__irq_stack_top
+    cps     #MODE_ABT
+    movw    sp, #:lower16:__abt_stack_top
+    movt    sp, #:upper16:__abt_stack_top
+    cps     #MODE_UND
+    movw    sp, #:lower16:__und_stack_top
+    movt    sp, #:upper16:__und_stack_top
+    cps     #MODE_SVC
+    movw    sp, #:lower16:__svc_stack_top
+    movt    sp, #:upper16:__svc_stack_top
+
+    @ 7. Zero .bss, then keep the entry CPSR there (cpu::entry_cpsr).
+    movw    r0, #:lower16:__bss_start
+    movt    r0, #:upper16:__bss_start
+    movw    r1, #:lower16:__bss_end
+    movt    r1, #:upper16:__bss_end
+    mov     r2, #0
+1:  cmp     r0, r1
+    strlo   r2, [r0], #4
+    blo     1b
+    movw    r0, #:lower16:__exynos_entry_cpsr
+    movt    r0, #:upper16:__exynos_entry_cpsr
+    str     r8, [r0]
+
+    @ 8. VFP/NEON, see the macro.
+    ENABLE_VFP __exynos_halt
+
+    @ 9. Hand over to the function generated by `entry!`; it never returns.
+    mov     r0, r4
+    mov     r1, r5
+    mov     r2, r6
+    mov     r3, r7                          @ address the image was started from
+    bl      __exynos_main
+    b       __exynos_halt
+.size _start, . - _start
+
+@ Where the secure firmware sends a core that `smp::start_cpu` powered up (Non-secure, MMU
+@ off). This core must not touch normal memory until its MMU is on: core 0 runs with caches
+@ on, and may hold a stale line for anything written directly to DRAM. So the stack
+@ registers are only loaded here, and first used after __exynos_mmu_on.
+.global __exynos_secondary_entry
+.type __exynos_secondary_entry, %function
+__exynos_secondary_entry:
+    ENTER_SVC
+    QUIESCE_CPU
+
+    mrc     p15, 0, r0, c0, c0, 5           @ MPIDR
+    and     r10, r0, #0xff                  @ core within the cluster
+    cmp     r10, #0
+    beq     __exynos_halt
+    cmp     r10, #4
+    bhs     __exynos_halt
+
+    movw    r0, #:lower16:__exynos_vectors
+    movt    r0, #:upper16:__exynos_vectors
+    mcr     p15, 0, r0, c12, c0, 0          @ VBAR
+    isb
+
+    movw    r0, #:lower16:__stacks_per_cpu
+    movt    r0, #:upper16:__stacks_per_cpu
+    mul     r2, r0, r10                     @ this core's offset from core 0's block
+    cps     #MODE_FIQ
+    movw    sp, #:lower16:__fiq_stack_top
+    movt    sp, #:upper16:__fiq_stack_top
+    add     sp, sp, r2
+    cps     #MODE_IRQ
+    movw    sp, #:lower16:__irq_stack_top
+    movt    sp, #:upper16:__irq_stack_top
+    add     sp, sp, r2
+    cps     #MODE_ABT
+    movw    sp, #:lower16:__abt_stack_top
+    movt    sp, #:upper16:__abt_stack_top
+    add     sp, sp, r2
+    cps     #MODE_UND
+    movw    sp, #:lower16:__und_stack_top
+    movt    sp, #:upper16:__und_stack_top
+    add     sp, sp, r2
+    cps     #MODE_SVC
+    movw    sp, #:lower16:__svc_stack_top
+    movt    sp, #:upper16:__svc_stack_top
+    add     sp, sp, r2
+
+    ENABLE_VFP __exynos_secondary_no_vfp
+
+    @ Its own L1 is worthless (the L2 is shared and in use: left alone).
+    bl      __exynos_dcache_inv_l1
+    bl      __exynos_mmu_on
+    cmp     r0, #0
+    bne     __exynos_secondary_no_smp
+
+    mov     r0, r10
+    bl      __exynos_secondary_rust
+    b       __exynos_halt
+.size __exynos_secondary_entry, . - __exynos_secondary_entry
+
+__exynos_secondary_no_vfp:
+    BOOT_MARKER 'V'
+    b       __exynos_halt
+
+__exynos_secondary_no_smp:
+    BOOT_MARKER 'S'
+    b       __exynos_halt
+
+@ Turns on this core's MMU and caches over the shared table, from any core, with the data
+@ caches already invalidated by the caller. Returns r0 = 0, or r0 = 1 without touching the
+@ MMU if ACTLR.SMP cannot be set. Uses no stack. Clobbers r0-r2.
+.global __exynos_mmu_on
+.type __exynos_mmu_on, %function
+__exynos_mmu_on:
+    @ Join coherency before the caches come on. Written only if it changes, as the vendor
+    @ kernel's proc-v7.S __v7_setup does: NSACR.NS_SMP decides whether Non-secure may write
+    @ it at all, and the firmware may have set it already.
+    mrc     p15, 0, r0, c1, c0, 1           @ ACTLR
+    orr     r1, r0, #ACTLR_SMP
+    cmp     r1, r0
+    mcrne   p15, 0, r1, c1, c0, 1
+    isb
+    mrc     p15, 0, r0, c1, c0, 1
+    tst     r0, #ACTLR_SMP
+    moveq   r0, #1
+    bxeq    lr
+
+    @ TTBCR 0 = short descriptors, TTBR0 for all addresses; domain 0 client; TTBR0
+    @ attributes 0 = non-cacheable walks, the table is never written.
+    movw    r1, #:lower16:__exynos_mmu_table_addr
+    movt    r1, #:upper16:__exynos_mmu_table_addr
+    ldr     r1, [r1]
+    mov     r0, #0
+    mov     r2, #DACR_DOMAIN0_CLIENT
+    mcr     p15, 0, r0, c2, c0, 2           @ TTBCR
+    mcr     p15, 0, r2, c3, c0, 0           @ DACR
+    mcr     p15, 0, r1, c2, c0, 0           @ TTBR0
+    mcr     p15, 0, r0, c13, c0, 1          @ CONTEXTIDR
+    mcr     p15, 0, r0, c7, c5, 0           @ ICIALLU
+    mcr     p15, 0, r0, c7, c5, 6           @ BPIALL
+    mcr     p15, 0, r0, c8, c7, 0           @ TLBIALL
+    dsb
+    isb
+    mrc     p15, 0, r1, c1, c0, 0           @ SCTLR
+    bic     r1, r1, #(SCTLR_TRE | SCTLR_AFE)
+    orr     r1, r1, #(SCTLR_M | SCTLR_C)
+    orr     r1, r1, #(SCTLR_Z | SCTLR_I)
+    mcr     p15, 0, r1, c1, c0, 0
+    isb
+    mov     r0, #0
+    bx      lr
+.size __exynos_mmu_on, . - __exynos_mmu_on
+
+DCACHE_ALL_LEVELS __exynos_dcache_inv_all, 6
+DCACHE_ALL_LEVELS __exynos_dcache_clean_all, 10
+DCACHE_ALL_LEVELS __exynos_dcache_flush_all, 14
+DCACHE_L1 __exynos_dcache_inv_l1, 6
+DCACHE_L1 __exynos_dcache_flush_l1, 14
+
+.type __exynos_park_secondary, %function
+__exynos_park_secondary:
+    wfe
+    b       __exynos_park_secondary
+.size __exynos_park_secondary, . - __exynos_park_secondary
+
+.global __exynos_halt
+.type __exynos_halt, %function
+__exynos_halt:
+    wfi
+    b       __exynos_halt
+.size __exynos_halt, . - __exynos_halt
+
+.popsection
+
+@ Copies the image down to its link address, then continues there. Placed last in the
+@ image by link.x: with a downward copy the destination stops `start - link` bytes below
+@ the end of the source, so a large enough offset leaves this tail intact.
+.pushsection .relocate_code, "ax", %progbits
+
+.type __exynos_relocate_down, %function
+__exynos_relocate_down:
+    sub     r0, r7, r1                      @ r7 = source, r1 = destination
+    cmp     r0, #RELOCATE_DOWN_MIN_OFFSET
+    blo     __exynos_halt                   @ the copy would overwrite its own loop
+    tst     r7, #3
+    bne     __exynos_halt
+    movw    r2, #:lower16:__image_size
+    movt    r2, #:upper16:__image_size
+    mov     r0, r7
+.global __exynos_relocate_tail
+__exynos_relocate_tail:
+    ldr     r3, [r0], #4
+    str     r3, [r1], #4
+    subs    r2, r2, #4
+    bhi     __exynos_relocate_tail
+    dsb
+    mov     r0, #0
+    mcr     p15, 0, r0, c7, c5, 0           @ ICIALLU
+    mcr     p15, 0, r0, c7, c5, 6           @ BPIALL
+    isb
+    movw    r0, #:lower16:__exynos_relocated
+    movt    r0, #:upper16:__exynos_relocated
+    bx      r0
+.size __exynos_relocate_down, . - __exynos_relocate_down
+
+.popsection
+
+.pushsection .text.vectors, "ax", %progbits
+
+.p2align 5
+.global __exynos_vectors
+.type __exynos_vectors, %object
+__exynos_vectors:
+    b       _start                          @ 0x00 reset
+    b       __exynos_exc_undef              @ 0x04 undefined instruction
+    b       __exynos_exc_svc                @ 0x08 supervisor call
+    b       __exynos_exc_prefetch_abort     @ 0x0c prefetch abort
+    b       __exynos_exc_data_abort         @ 0x10 data abort
+    b       .                               @ 0x14 reserved
+    b       __exynos_exc_irq                @ 0x18 IRQ
+    b       __exynos_exc_fiq                @ 0x1c FIQ
+.size __exynos_vectors, . - __exynos_vectors
+
+@ Builds the `ExceptionFrame` (see exceptions.rs), calls `\handler(&mut frame)` and resumes
+@ at frame.return_addr with frame.spsr. `\adjust` turns the banked LR into that address.
+.macro EXCEPTION_STUB label, adjust, mode, handler
+.type \label, %function
+\label:
+    sub     lr, lr, #\adjust
+    srsdb   sp!, #\mode                     @ push return_addr, spsr
+    push    {r0-r12, lr}
+    vmrs    r0, fpscr
+    push    {r0}
+    vpush   {d16-d31}                       @ AAPCS caller-saved, used by generated code
+    vpush   {d0-d7}
+    mov     r0, sp                          @ argument: frame pointer
+    mov     r4, sp                          @ callee-saved copy of the frame pointer
+    bic     sp, sp, #7                      @ AAPCS: 8-byte aligned at the call
+    bl      \handler
+    mov     sp, r4
+    vpop    {d0-d7}
+    vpop    {d16-d31}
+    pop     {r0}
+    vmsr    fpscr, r0
+    pop     {r0-r12, lr}
+    clrex                                   @ the interrupted LDREX must not succeed
+    rfeia   sp!
+.size \label, . - \label
+.endm
+
+@ Banked LR offsets (ARMv7-A ARM, exception return table):
+@   UND, SVC: LR already holds the next instruction.
+@   prefetch abort: LR-4 is the faulting instruction.
+@   data abort: LR-8 is the faulting instruction.
+@   IRQ, FIQ: LR-4 is the instruction to resume.
+EXCEPTION_STUB __exynos_exc_undef,          0, MODE_UND, handle_undef
+EXCEPTION_STUB __exynos_exc_svc,            0, MODE_SVC, handle_svc
+EXCEPTION_STUB __exynos_exc_prefetch_abort, 4, MODE_ABT, handle_prefetch_abort
+EXCEPTION_STUB __exynos_exc_data_abort,     8, MODE_ABT, handle_data_abort
+EXCEPTION_STUB __exynos_exc_irq,            4, MODE_IRQ, handle_irq
+EXCEPTION_STUB __exynos_exc_fiq,            4, MODE_FIQ, handle_fiq
+
+.popsection
+
+@ The CPSR the bootloader started the image in, stored by _start after .bss is zeroed.
+.pushsection .bss.exynos_entry_cpsr, "aw", %nobits
+.p2align 2
+.global __exynos_entry_cpsr
+__exynos_entry_cpsr:
+    .space 4
+.popsection

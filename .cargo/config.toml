@@ -1,0 +1,9 @@
+# The workspace is cross-only, so every cargo invocation from here targets the SoC.
+[build]
+target = "armv7a-none-eabihf"
+
+# link.x comes from exynos_5410_rs, memory.x from the application. Both clusters (Cortex-A15
+# and Cortex-A7) implement the same ARMv7VE instruction set with VFPv4-D32 and NEON, so code
+# tuned for the A15 also runs on the A7.
+[target.armv7a-none-eabihf]
+rustflags = ["-Clink-arg=-Tlink.x", "-Ctarget-cpu=cortex-a15"]

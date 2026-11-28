@@ -1,0 +1,80 @@
+//! Exynos 5410 physical base addresses and fixed facts, kept in one place.
+//!
+//! Paths are relative to the vendor kernel, `android_kernel_samsung_exynos5410/arch/arm/`;
+//! `map.h` is `mach-exynos/include/mach/map.h`, `irqs.h` its neighbour.
+
+use crate::drivers::uart::UartId;
+
+/// Chip ID block: product ID and revision. `map.h:67` `EXYNOS_PA_CHIPID`.
+pub const CHIPID_BASE: usize = 0x1000_0000;
+/// Clock management unit. `map.h:78` `EXYNOS5_PA_CMU`; `mach-exynos/common.c` maps 192 KiB.
+pub const CMU_BASE: usize = 0x1001_0000;
+/// Power management unit. `map.h:75` `EXYNOS5_PA_PMU`.
+pub const PMU_BASE: usize = 0x1004_0000;
+/// Multi-core timer. `map.h:81` `EXYNOS5_PA_SYSTIMER`, driven by `mach-exynos/mct.c`.
+pub const MCT_BASE: usize = 0x101C_0000;
+/// Watchdog. `map.h:84` `EXYNOS5_PA_WATCHDOG`.
+pub const WDT_BASE: usize = 0x101D_0000;
+/// Interrupt combiner. `map.h:99` `EXYNOS5_PA_COMBINER`.
+pub const COMBINER_BASE: usize = 0x1044_0000;
+/// GIC distributor (GIC-400). `map.h:104` `EXYNOS5_PA_GIC_DIST`.
+pub const GIC_DIST_BASE: usize = 0x1048_1000;
+/// GIC CPU interface. `map.h:103` `EXYNOS5_PA_GIC_CPU`. Banked per core: `common.c`
+/// `exynos5_init_irq` calls `gic_init` without a per-CPU offset, unlike the Exynos 4412.
+pub const GIC_CPU_BASE: usize = 0x1048_2000;
+/// CCI-400, the interconnect that keeps the two clusters coherent. `map.h:166` `EXYNOS5_PA_CCI`.
+pub const CCI_BASE: usize = 0x10D2_0000;
+
+/// UART0 to UART3: `map.h:553-556` `EXYNOS5_PA_UART0`..`3`, 0x10000 apart (`map.h:22`).
+pub const UART_BASES: [usize; 4] = [0x12C0_0000, 0x12C1_0000, 0x12C2_0000, 0x12C3_0000];
+/// UART2, the console: `CONFIG_S3C_LOWLEVEL_UART_PORT=2` and `console=ttySAC2,115200n8` in the
+/// stock boot image's command line.
+pub const UART2_BASE: usize = UART_BASES[2];
+/// GIC interrupt ID of UART0; UART1-3 follow. `irqs.h:233-236` `EXYNOS5_IRQ_UART0` = SPI 51.
+pub const UART0_IRQ: u16 = 32 + 51;
+
+/// GPIO block "right top", which holds the GPX banks. `map.h:234` `EXYNOS5410_PA_GPIO_RT`.
+pub const GPIO_RT_BASE: usize = 0x1340_0000;
+/// GPIO block "left bottom". `map.h:233` `EXYNOS5410_PA_GPIO_LB`.
+pub const GPIO_LB_BASE: usize = 0x1400_0000;
+/// GPIO block of the C2C pins. `map.h:235` `EXYNOS5410_PA_GPIO_C2C`.
+pub const GPIO_C2C_BASE: usize = 0x10D1_0000;
+/// GPIO block of the audio subsystem. `map.h:236` `EXYNOS5410_PA_GPIO_AUDIO`.
+pub const GPIO_AUDIO_BASE: usize = 0x0386_0000;
+/// GPX0, the first of the four wake-up banks, 0x20 apart: `drivers/gpio/gpio-samsung.c:3865`,
+/// `gpx_base = gpio_base2 + 0xC00`.
+pub const GPX0_BASE: usize = GPIO_RT_BASE + 0xC00;
+
+/// Internal SRAM. `map.h:30` `EXYNOS5_PA_SYSRAM`.
+pub const SYSRAM_BASE: usize = 0x0202_0000;
+/// The Non-secure page of SYSRAM, shared with the secure firmware: the boot address of
+/// secondary cores is at +0x1C (`mach-exynos/platsmp.c:288`, the TrustZone case).
+/// `map.h:32` `EXYNOS5410_PA_SYSRAM_NS`.
+pub const SYSRAM_NS_BASE: usize = 0x0207_3000;
+
+/// First byte of DRAM: `Makefile.boot` `zreladdr-y = 0x40008000`, `params_phys-y = 0x40000100`.
+pub const DRAM_BASE: usize = 0x4000_0000;
+/// DRAM of the GT-I9500: 2 GiB. The bootloader's ATAGS give the ranges Linux may use
+/// ([`atags`](crate::atags)); the rest belongs to the secure world or the bootloader.
+pub const DRAM_SIZE: usize = 0x8000_0000;
+/// The bootloader's framebuffer, still scanned out by the display controller when the image
+/// starts: `s3cfb.bootloaderfb=0x67000000` on the stock command line. Writing there shows.
+pub const BOOTLOADER_FB: usize = 0x6700_0000;
+
+/// Input clock of the PLLs and of the MCT: `mach-universal5410.c:465-466`, 24 MHz on both
+/// `xusbxti` and `xxti`; `mct.c:493` clocks the MCT from `xtal`.
+pub const FIN_HZ: u32 = 24_000_000;
+/// Rate of the MCT global counter.
+pub const MCT_CLOCK_HZ: u32 = FIN_HZ;
+/// GIC interrupt ID of the MCT local timer of core 0; cores 1-3 follow. `irqs.h:315-318`
+/// `EXYNOS5_IRQ_MCT_L0`..`L3` = SPI 120-123; `mct.c:515-517` uses SPIs on this SoC.
+pub const MCT_LOCAL0_IRQ: u16 = 32 + 120;
+/// GIC interrupt ID of the watchdog. `irqs.h:222` `EXYNOS5_IRQ_WDT` = SPI 42.
+pub const WDT_IRQ: u16 = 32 + 42;
+
+/// Cores per cluster, and the cores this crate runs on: those of the boot cluster.
+/// `platsmp.c:255` `ncores = 4`. `link.x` reserves this many stack blocks.
+pub const CPU_COUNT: usize = 4;
+
+/// UART used by [`console`](crate::console) unless the application selects another.
+pub const DEFAULT_CONSOLE_UART: UartId = UartId::Uart2;

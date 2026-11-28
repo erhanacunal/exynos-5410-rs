@@ -1,0 +1,9 @@
+[package]
+name = "cpu_test"
+version = "0.1.0"
+edition = "2024"
+description = "Reports the CPU, caches, timers and boot state; turns the MMU on and measures"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }

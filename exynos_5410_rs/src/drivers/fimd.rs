@@ -269,7 +269,8 @@ impl Window {
     }
 }
 
-/// A 32-bit-per-pixel buffer in DRAM that a window scans out: `0x00RRGGBB` per pixel.
+/// A 32-bit-per-pixel buffer in DRAM that a window scans out: `0x00RRGGBB` per pixel
+/// (checked on the phone with `display_test`'s colour bars).
 ///
 /// Writes go through the caches when the MMU is on: [`flush`](Self::flush) writes them out to
 /// DRAM, where the controller reads.

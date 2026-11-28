@@ -154,6 +154,8 @@ core 1 started in 269 us
 - The path is FIMD1 -> mDNIe -> DSIM1 (`DISP1BLK_CFG` 0x00804001).
 - One window, win2: 32-bit A888 (`WINCON2` 0x00008035), the full screen, buffer at 0x67000000,
   stride 4320 bytes (no padding).
+- Pixels are `0x00RRGGBB`: the bars show in the expected order (white, yellow, cyan, green,
+  magenta, red, blue, black).
 - Drawing the full screen with the caches on and cleaning it takes 5 ms; a 200-pixel square
   moved one step per frame for 212 frames without missing one.
 

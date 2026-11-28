@@ -118,8 +118,14 @@ const STOP_STATE_CNT_SHIFT: u32 = 21;
 const PLL_EN: u32 = 1 << 23;
 // INTSRC
 const SFR_PL_FIFO_EMPTY: u32 = 1 << 29;
+const RX_DAT_DONE: u32 = 1 << 18;
 // FIFOCTRL
 const SFR_HEADER_EMPTY: u32 = 1 << 22;
+/// What `RXFIFO` reads once the receive FIFO is drained (`DSIM_RX_FIFO_READ_DONE`).
+const RX_FIFO_READ_DONE: u32 = 0x3080_0002;
+/// Receive FIFO depth in words (`DSIM_MAX_RX_FIFO`).
+const RX_FIFO_WORDS: usize = 64;
+const RXFIFO: usize = 0x3C;
 
 /// The four data lanes and the clock lane (`DSIM_LANE_CLOCK` bit 0, `DATA0`-`3` bits 1-4).
 const LANES: u32 = 0x1F;
@@ -180,6 +186,12 @@ pub enum Error {
     WriteTimeout(u32, u32),
     /// A long packet over the 16-bit length field.
     TooLong,
+    /// A read got no answer (`INTSRC`).
+    ReadTimeout(u32),
+    /// The panel answered a read with an acknowledge-and-error report (the `RXFIFO` word).
+    ReadError(u32),
+    /// No usable answer in the receive FIFO (the last `RXFIFO` word).
+    ReadBadAnswer(u32),
 }
 
 /// The values [`Dsim::init`] programs, worked out without touching the hardware, for comparing
@@ -315,7 +327,7 @@ impl Dsim {
         modify(CLKCTRL, 0, TX_REQUEST_HSCLK);
 
         write(INTSRC, 0xFFFF_FFFF);
-        modify(INTMSK, SFR_PL_FIFO_EMPTY | (1 << 18), 0);
+        modify(INTMSK, SFR_PL_FIFO_EMPTY | RX_DAT_DONE, 0);
         Ok(())
     }
 
@@ -378,5 +390,82 @@ impl Dsim {
                 self.wait_header_fifo()
             }
         }
+    }
+
+    fn short_packet(&self, data_type: u8, b0: u8, b1: u8) -> Result<(), Error> {
+        write(PKTHDR, (u32::from(b1) << 16) | (u32::from(b0) << 8) | u32::from(data_type));
+        self.wait_header_fifo()
+    }
+
+    fn drain_rx(&self) {
+        for _ in 0..RX_FIFO_WORDS {
+            if read(RXFIFO) == RX_FIFO_READ_DONE {
+                break;
+            }
+        }
+    }
+
+    /// Reads `buffer.len()` bytes of the panel's register `register`, as `s5p_mipi_dsi_rd_data`
+    /// with the panel driver's packet types (`s6e8fa0_read`): set the maximum return size
+    /// (0x37), then a generic read with one parameter (0x14) for one byte, two-parameter
+    /// (0x24) for two, a DCS read (0x06) for more. Returns the number of bytes received.
+    pub fn dcs_read(&self, register: u8, buffer: &mut [u8]) -> Result<usize, Error> {
+        let count = buffer.len().min(0xFF) as u8;
+        let request = match count {
+            0 => return Ok(0),
+            1 => 0x14,
+            2 => 0x24,
+            _ => 0x06,
+        };
+        self.drain_rx();
+        self.short_packet(0x37, count, 0)?;
+        write(INTSRC, RX_DAT_DONE);
+        self.short_packet(request, register, 0)?;
+        let mct = Mct::new();
+        let begin = mct.micros();
+        while read(INTSRC) & RX_DAT_DONE == 0 {
+            if mct.micros() - begin > 50_000 {
+                return Err(Error::ReadTimeout(read(INTSRC)));
+            }
+        }
+        write(INTSRC, RX_DAT_DONE);
+
+        let mut last = 0;
+        for _ in 0..RX_FIFO_WORDS {
+            let word = read(RXFIFO);
+            last = word;
+            let received = match word & 0xFF {
+                0x02 => {
+                    self.drain_rx();
+                    return Err(Error::ReadError(word));
+                }
+                0x11 | 0x21 | 0x12 | 0x22 => {
+                    let n = if matches!(word & 0xFF, 0x11 | 0x21) { 1 } else { 2 };
+                    let n = n.min(buffer.len());
+                    for (i, byte) in buffer.iter_mut().take(n).enumerate() {
+                        *byte = (word >> (8 + 8 * i)) as u8;
+                    }
+                    n
+                }
+                0x1A | 0x1C => {
+                    let size = ((word >> 8) & 0xFFFF) as usize;
+                    let mut i = 0;
+                    while i < size {
+                        let data = read(RXFIFO);
+                        for j in 0..4 {
+                            if let Some(byte) = buffer.get_mut(i + j).filter(|_| i + j < size) {
+                                *byte = (data >> (8 * j)) as u8;
+                            }
+                        }
+                        i += 4;
+                    }
+                    size.min(buffer.len())
+                }
+                _ => continue,
+            };
+            self.drain_rx();
+            return Ok(received);
+        }
+        Err(Error::ReadBadAnswer(last))
     }
 }

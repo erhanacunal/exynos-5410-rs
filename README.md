@@ -178,7 +178,10 @@ core 1 started in 269 us
 
 ## Open questions
 
-- Whether our own DSI and panel bring-up (`panel_test`) gives the picture back. The panel's
-  brightness setup (gamma from its MTP data) is not done yet.
+- `panel_test`: our own DSI bring-up gives the picture back with the panel left as SBOOT set
+  it (key 2). A panel reset followed by the power-on commands leaves the screen dark (keys 1
+  and 3): the panel needs its brightness registers (gamma, AOR, ELVSS). Keys 4 (values read
+  back from the panel before the reset) and 5 (the kernel's reference gamma) try that; the
+  kernel's per-panel gamma from MTP is not done yet.
 - Our own display bring-up (panel power and reset, DSIM PLL and lanes, the S6E8FA0 "I" panel's
   commands, FIMD and mDNIe), so that the image no longer depends on SBOOT's setup.

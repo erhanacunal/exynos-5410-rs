@@ -6,9 +6,12 @@
 //! `_ldi_disable`) and `s6e8fa0_I_param.h`. The sequences are sent as the kernel sends them,
 //! trailing zero bytes included.
 //!
-//! Not done yet: the kernel's brightness setup (`update_brightness`: gamma from the panel's
-//! MTP data, AID, ELVSS, ACL), which needs reads from the panel. Until then the panel runs
-//! with the gamma it loads at reset.
+//! Brightness: after a reset the panel shows nothing until it gets its brightness registers
+//! (measured: the reset and power-on commands alone leave it dark). The vendor kernel computes
+//! the gamma for each brightness from the panel's MTP calibration (`update_brightness`,
+//! `dynamic_aid`), not done here yet. [`Brightness::read`] takes the values the bootloader set
+//! from the panel before a reset; [`Brightness::DEFAULT`] is the kernel's uncalibrated
+//! reference (`gamma_default`, 300 nit, MTP offsets 0).
 
 use crate::drivers::dsim::{self, Dsim};
 use crate::drivers::gpio;
@@ -36,6 +39,64 @@ const PSRE_MODE_SET3: &[u8] = &[
 ];
 const TOUCHKEY_ON: &[u8] = &[0xFF, 0x07, 0x01];
 
+/// The panel's ID register (`LDI_ID_REG`), 3 bytes.
+pub const REG_ID: u8 = 0x04;
+/// MTP calibration (`LDI_MTP_REG`), 39 bytes with the HBM values.
+pub const REG_MTP: u8 = 0xC8;
+/// Gamma table, 33 parameters.
+pub const REG_GAMMA: u8 = 0xCA;
+/// AOR (AID) control, 7 parameters.
+pub const REG_AOR: u8 = 0xB2;
+/// ELVSS, 2 parameters.
+pub const REG_ELVSS: u8 = 0xB6;
+
+const ACL_OFF: &[u8] = &[0x55, 0x00, 0x00];
+
+/// The brightness registers: gamma (`0xCA`), AOR (`0xB2`), ELVSS (`0xB6`), command byte first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Brightness {
+    /// `0xCA` and its 33 parameters: V255 R, G, B as 9-bit values in two bytes each, then
+    /// V203 down to V3 and VT, one byte per colour (`init_gamma_table`).
+    pub gamma: [u8; 34],
+    /// `0xB2` and 7 parameters.
+    pub aor: [u8; 8],
+    /// `0xB6` and 2 parameters.
+    pub elvss: [u8; 3],
+}
+
+impl Brightness {
+    /// The kernel's reference gamma (`gamma_default_0`: V255 0x100, V203-V3 0x80, VT 0),
+    /// `SEQ_AOR_CONTROL` and `SEQ_ELVSS_CONDITION_SET`.
+    pub const DEFAULT: Self = Self {
+        gamma: [
+            0xCA, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+            0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00, 0x00,
+        ],
+        aor: [0xB2, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06],
+        elvss: [0xB6, 0x2C, 0x00],
+    };
+
+    /// Reads the registers from the panel as they are now: as the bootloader set them, before
+    /// any reset.
+    pub fn read(dsim: &Dsim) -> Result<Self, dsim::Error> {
+        let mut value = Self::DEFAULT;
+        dsim.dcs_read(REG_GAMMA, &mut value.gamma[1..])?;
+        dsim.dcs_read(REG_AOR, &mut value.aor[1..])?;
+        dsim.dcs_read(REG_ELVSS, &mut value.elvss[1..])?;
+        Ok(value)
+    }
+
+    /// Sends them as `update_brightness` does: gamma, AOR, gamma update, ACL off, ELVSS.
+    pub fn write(&self, dsim: &Dsim) -> Result<(), dsim::Error> {
+        dsim.dcs_write(&self.gamma)?;
+        dsim.dcs_write(&self.aor)?;
+        dsim.dcs_write(GAMMA_UPDATE)?;
+        dsim.dcs_write(ACL_OFF)?;
+        dsim.dcs_write(&self.elvss)?;
+        Ok(())
+    }
+}
+
 /// Pulses the panel's reset, `GPIO_MLCD_RST` = GPJ1(0), as `reset_lcd`: high 5 ms, low 5 ms,
 /// high, then 12 ms.
 pub fn reset() {
@@ -49,9 +110,10 @@ pub fn reset() {
     mct.delay_us(12_000);
 }
 
-/// `s6e8fa0_ldi_init` without `update_brightness`, then `s6e8fa0_ldi_enable`: sleep out,
-/// LTPS timing, gamma update, PSRE off, touch keys' light on, display on.
-pub fn power_on(dsim: &Dsim) -> Result<(), dsim::Error> {
+/// `s6e8fa0_ldi_init`, then `s6e8fa0_ldi_enable`: sleep out, LTPS timing, gamma update, PSRE
+/// off, the brightness registers if given (`update_brightness`), touch keys' light on,
+/// display on.
+pub fn power_on(dsim: &Dsim, brightness: Option<&Brightness>) -> Result<(), dsim::Error> {
     let mct = Mct::new();
     dsim.dcs_write(TEST_KEY_ON_F0)?;
     dsim.dcs_write(SLEEP_OUT)?;
@@ -62,6 +124,9 @@ pub fn power_on(dsim: &Dsim) -> Result<(), dsim::Error> {
     mct.delay_ms(100);
     for seq in [PSRE_MODE_OFF, PSRE_MODE_SET2, PSRE_MODE_SET3] {
         dsim.dcs_write(seq)?;
+    }
+    if let Some(brightness) = brightness {
+        brightness.write(dsim)?;
     }
     for seq in [TEST_KEY_ON_FC, TOUCHKEY_ON, TEST_KEY_OFF_FC, DISPLAY_ON] {
         dsim.dcs_write(seq)?;

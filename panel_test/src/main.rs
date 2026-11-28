@@ -8,7 +8,9 @@
 //! - `1`: the panel only (reset pulse, power-on commands), the DSI master as SBOOT left it;
 //! - `2`: the DSI master only ([`Dsim::init`] from a software reset, the path FIFO reset), the
 //!   panel left on;
-//! - `3`: both.
+//! - `3`: both, without brightness registers (dark: measured);
+//! - `4`: both, writing back the gamma, AOR and ELVSS read from the panel before the reset;
+//! - `5`: both, with the kernel's reference gamma.
 //!
 //! Each reports frame activity before and after, the refresh rate, and redraws the bars and a
 //! moving square. A dark screen after `1` points at the panel's setup (brightness and gamma
@@ -21,7 +23,7 @@ use exynos_5410_rs::drivers::dsim::{self, Dsim};
 use exynos_5410_rs::drivers::fimd::{self, Framebuffer, Window};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
-use exynos_5410_rs::drivers::s6e8fa0;
+use exynos_5410_rs::drivers::s6e8fa0::{self, Brightness};
 use exynos_5410_rs::{BootArgs, console, mmu, println};
 
 exynos_5410_rs::entry!(main);
@@ -65,6 +67,19 @@ fn refresh(mct: &Mct) {
     println!("refresh {} frames in 1 s", frames);
 }
 
+/// Reads the panel's ID, MTP and brightness registers over the bootloader's link.
+fn read_panel() {
+    let dsim = Dsim::new();
+    let mut id = [0u8; 3];
+    println!("panel ID: {:?} {:02x?}", dsim.dcs_read(s6e8fa0::REG_ID, &mut id), id);
+    let mut mtp = [0u8; 39];
+    println!("MTP: {:?} {:02x?}", dsim.dcs_read(s6e8fa0::REG_MTP, &mut mtp), mtp);
+    match Brightness::read(&dsim) {
+        Ok(b) => println!("brightness now: gamma {:02x?} AOR {:02x?} ELVSS {:02x?}", b.gamma, b.aor, b.elvss),
+        Err(error) => println!("brightness registers: {:?}", error),
+    }
+}
+
 fn activity(label: &str) {
     let (frame_done, idle) = Dsim::new().link_activity(50_000, 10_000);
     println!(
@@ -82,11 +97,30 @@ enum Step {
     LinkOnly,
     /// Both, with the path FIFO reset.
     Full,
+    /// Both, writing back the brightness registers read before the reset.
+    FullReadBack,
+    /// Both, with the kernel's reference gamma.
+    FullDefault,
 }
 
 fn run(mct: &Mct, step: Step) {
     let dsim = Dsim::new();
     activity("before");
+    let brightness = match step {
+        Step::FullReadBack => match Brightness::read(&dsim) {
+            Ok(b) => {
+                println!("read back: gamma {:02x?}", b.gamma);
+                println!("           AOR {:02x?} ELVSS {:02x?}", b.aor, b.elvss);
+                Some(b)
+            }
+            Err(error) => {
+                println!("reading the brightness registers failed: {:?}; using the default", error);
+                Some(Brightness::DEFAULT)
+            }
+        },
+        Step::FullDefault => Some(Brightness::DEFAULT),
+        _ => None,
+    };
     if step != Step::LinkOnly {
         println!("panel off: {:?}", s6e8fa0::power_off(&dsim));
     }
@@ -96,7 +130,7 @@ fn run(mct: &Mct, step: Step) {
         println!("panel reset");
     } else {
         let begin = mct.micros();
-        let result = if step == Step::Full { dsim.init(&dsim::GT_I9500_TIMING, s6e8fa0::reset) } else { dsim.init(&dsim::GT_I9500_TIMING, || {}) };
+        let result = if step == Step::LinkOnly { dsim.init(&dsim::GT_I9500_TIMING, || {}) } else { dsim.init(&dsim::GT_I9500_TIMING, s6e8fa0::reset) };
         println!("Dsim::init: {:?} in {} us", result, mct.micros() - begin);
         if result.is_err() {
             dump("DSIM after the failed init:");
@@ -106,7 +140,7 @@ fn run(mct: &Mct, step: Step) {
         mct.delay_ms(18);
     }
     if step != Step::LinkOnly {
-        println!("panel power on: {:?}", s6e8fa0::power_on(&dsim));
+        println!("panel power on: {:?}", s6e8fa0::power_on(&dsim, brightness.as_ref()));
     }
     fimd::start();
     mct.delay_ms(100);
@@ -145,6 +179,7 @@ fn main(_args: BootArgs) -> ! {
     }
 
     activity("as the bootloader left it");
+    read_panel();
     done(&mct, Some(fb))
 }
 
@@ -152,16 +187,20 @@ fn done(mct: &Mct, fb: Option<Framebuffer>) -> ! {
     println!("Keys (restart with r between them, each starts from SBOOT's display):");
     println!("  1 panel only: panel reset + power-on commands, DSI master untouched");
     println!("  2 link only: DSI master from reset + path FIFO reset, panel untouched");
-    println!("  3 both");
+    println!("  3 both, no brightness registers");
+    println!("  4 both, writing back the brightness registers read before the reset");
+    println!("  5 both, with the kernel's reference gamma");
     println!("  b panel off, r restart, d download mode");
     let uart = console::uart();
     loop {
         match uart.read_byte() {
-            key @ (b'1' | b'2' | b'3') => {
+            key @ (b'1'..=b'5') => {
                 let step = match key {
                     b'1' => Step::PanelOnly,
                     b'2' => Step::LinkOnly,
-                    _ => Step::Full,
+                    b'3' => Step::Full,
+                    b'4' => Step::FullReadBack,
+                    _ => Step::FullDefault,
                 };
                 run(mct, step);
                 if let Some(fb) = fb {

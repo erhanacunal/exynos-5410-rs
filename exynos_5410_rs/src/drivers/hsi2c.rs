@@ -5,13 +5,15 @@
 //! transaction: the controller sends START, the address and the bytes from or into its FIFO,
 //! and STOP if asked; without STOP the next message starts with a repeated START.
 //!
-//! Pins and clock: the bootloader already talks to the PMIC on HS-I2C1, and the vendor kernel
-//! does not set its pins (`hs_i2c1_data.cfg_gpio = NULL`); [`Hsi2c::init`] leaves both as found
-//! unless asked to set them up.
+//! Measured: the bootloader leaves HS-I2C1 unused, at its reset values, with its pins as GPIO
+//! inputs. [`Hsi2c::init`] therefore does what `exynos5_i2c_init` does: pins (channel 1), clock
+//! gate, master mode, and the timing computed from the measured `aclk_66`.
+
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::drivers::gpio::{self, Pull};
 use crate::drivers::mct::Mct;
-use crate::{mmio, soc};
+use crate::{clock, mmio, soc};
 
 const CTL: usize = 0x00;
 const FIFO_CTL: usize = 0x04;
@@ -54,6 +56,12 @@ const CLKGATE_IP_PERIC: usize = soc::CMU_BASE + 0x1_0950;
 /// How long one message may take, in microseconds: the kernel's `nak_timeout` is a jiffy
 /// count of the same order.
 const TIMEOUT_US: u64 = 20_000;
+
+/// Bus speed [`Hsi2c::reset`] sets up again when [`Hsi2c::init`] was never called.
+pub const DEFAULT_SPEED_HZ: u32 = 400_000;
+
+/// The speed each channel was last set up for, for [`Hsi2c::reset`].
+static SPEED_HZ: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
 /// A failed transfer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,36 +133,25 @@ impl Hsi2c {
         mmio::read(CLKGATE_IP_PERIC) & (1 << (10 + self.index)) != 0
     }
 
-    /// Whether fast-mode timing is programmed (the bootloader's, or [`set_speed`](Self::set_speed)'s).
-    pub fn has_timing(&self) -> bool {
-        self.read_reg(TIMING_FS2) != 0
-    }
-
-    /// Opens the clock gate and makes the channel an I2C master, as `exynos5_i2c_init` does,
-    /// keeping the timing registers. If no timing is programmed, sets 400 kHz from
-    /// [`soc::HSI2C_CLOCK_HZ`].
-    pub fn init(&self) {
+    /// Sets the pins (channel 1: GPA2(2) and GPA2(3), function 3, pull-up, as
+    /// `exynos5_hs_i2c1_cfg_gpio` does on the 5410), opens the clock gate, makes the channel an
+    /// I2C master and programs fast-mode timing for `speed` Hz from [`clock::aclk_66_hz`], as
+    /// `exynos5_i2c_init` does. The vendor kernel runs the PMIC's bus at 400 kHz.
+    ///
+    /// # Panics
+    ///
+    /// On a channel other than 1, whose pins this crate does not know yet.
+    pub fn init(&self, speed: u32) {
+        assert!(self.index == 1, "only HS-I2C1's pins are known");
+        for n in [2, 3] {
+            gpio::GPA2.pin(n).set_function(3, Pull::Up);
+        }
         mmio::modify(CLKGATE_IP_PERIC, 0, 1 << (10 + self.index));
         self.write_reg(CTL, CTL_FUNC_MODE_I2C | CTL_MASTER);
         self.write_reg(TRAILING_CTL, TRAILING_COUNT);
         self.write_reg(INT_ENABLE, 0);
-        if !self.has_timing() {
-            self.set_speed(soc::HSI2C_CLOCK_HZ, 400_000);
-        }
-    }
-
-    /// Sets HS-I2C1's pins, GPB3(2) and GPB3(3), to the I2C function with pull-ups, as
-    /// `exynos5_hs_i2c1_cfg_gpio` would. Only for channel 1, and only needed if they were left
-    /// in another function.
-    ///
-    /// # Panics
-    ///
-    /// On another channel.
-    pub fn setup_pins(&self) {
-        assert!(self.index == 1, "only HS-I2C1's pins are known");
-        for n in [2, 3] {
-            gpio::GPB3.pin(n).set_function(4, Pull::Up);
-        }
+        self.set_speed(clock::aclk_66_hz(), speed);
+        SPEED_HZ[self.index].store(speed, Ordering::Relaxed);
     }
 
     /// Programs the fast-mode timing for `speed` Hz from an input clock of `clock` Hz, with
@@ -179,16 +176,13 @@ impl Hsi2c {
         self.write_reg(TIMING_SLA, scl / 2);
     }
 
-    /// Resets the controller (`CTL.SW_RESET`) and makes it a master again, keeping the timing.
+    /// Resets the controller (`CTL.SW_RESET`) and sets it up again, as `exynos5_i2c_reset`.
     pub fn reset(&self) {
-        let timing = [TIMING_FS1, TIMING_FS2, TIMING_FS3, TIMING_SLA].map(|r| self.read_reg(r));
         let ctl = self.read_reg(CTL);
         self.write_reg(CTL, ctl | CTL_SW_RESET);
         self.write_reg(CTL, ctl & !CTL_SW_RESET);
-        for (r, v) in [TIMING_FS1, TIMING_FS2, TIMING_FS3, TIMING_SLA].into_iter().zip(timing) {
-            self.write_reg(r, v);
-        }
-        self.init();
+        let speed = SPEED_HZ[self.index].load(Ordering::Relaxed);
+        self.init(if speed == 0 { DEFAULT_SPEED_HZ } else { speed });
     }
 
     /// Starts one auto-mode message of `len` bytes to or from `address`.

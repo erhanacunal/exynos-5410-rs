@@ -21,10 +21,11 @@ pub const GPX2: Bank = Bank::at(soc::GPX0_BASE + 0x40);
 /// See [`GPX0`].
 pub const GPX3: Bank = Bank::at(soc::GPX0_BASE + 0x60);
 
-/// GPB3, in the "right top" block at +0xC0: HS-I2C1's SDA and SCL on pins 2 and 3
-/// (`mach-exynos/setup-hs-i2c1.c`). Bank offsets: the order of `exynos5410_gpios_RT` in
-/// `drivers/gpio/gpio-samsung.c`, 0x20 apart.
-pub const GPB3: Bank = Bank::at(soc::GPIO_RT_BASE + 0xC0);
+/// GPA2, in the "right top" block at +0x40: HS-I2C1's SDA and SCL on pins 2 and 3, the PMIC's
+/// bus (`GPIO_AP_PMIC_SDA`/`SCL`, `mach-exynos/include/mach/gpio-exynos5410-3g-rev00.h:35`;
+/// function 3, `mach-exynos/setup-hs-i2c1.c`). Bank offsets: the order of
+/// `exynos5410_gpios_RT` in `drivers/gpio/gpio-samsung.c`, 0x20 apart.
+pub const GPA2: Bank = Bank::at(soc::GPIO_RT_BASE + 0x40);
 /// GPF1, "right top" +0x200: pin 6 enables the panel's MIPI 1.8 V (`GPIO_MIPI_18V_EN`).
 pub const GPF1: Bank = Bank::at(soc::GPIO_RT_BASE + 0x200);
 /// GPG0, "right top" +0x220: pin 6 is `GPIO_OLED_ID`.

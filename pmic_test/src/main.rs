@@ -1,5 +1,5 @@
 //! Reads the S2MPS11 PMIC over HS-I2C1, and writes nothing to it: the controller's state as
-//! the bootloader leaves it, the PMIC's ID, status and power-on source, and every LDO's mode
+//! the bootloader leaves it, the clocks, the controller after `init`, the PMIC's ID, status and power-on source, and every LDO's mode
 //! and voltage, the panel's two among them.
 //!
 //! Keys afterwards: `r` restart, `d` restart into download mode.
@@ -7,11 +7,11 @@
 #![no_std]
 #![no_main]
 
-use exynos_5410_rs::drivers::gpio;
+use exynos_5410_rs::drivers::{gpio, hsi2c};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::s2mps11::{self, S2mps11};
-use exynos_5410_rs::{BootArgs, console, println, soc};
+use exynos_5410_rs::{BootArgs, clock, console, println, soc};
 
 exynos_5410_rs::entry!(main);
 
@@ -22,16 +22,26 @@ fn main(_args: BootArgs) -> ! {
     let bus = pmic.bus();
 
     for n in [2, 3] {
-        let pin = gpio::GPB3.pin(n);
-        println!("GPB3({}): function {}, pull {}, level {}", n, pin.function(), pin.pull_bits(), pin.read() as u8);
+        let pin = gpio::GPA2.pin(n);
+        println!("GPA2({}): function {}, pull {}, level {}", n, pin.function(), pin.pull_bits(), pin.read() as u8);
     }
     println!("HS-I2C{} at {:#x}, clock gate {}:", soc::PMIC_I2C, soc::HSI2C_BASES[soc::PMIC_I2C], if bus.clock_enabled() { "open" } else { "closed" });
     for (name, value) in bus.registers() {
         println!("  {:10} {:#010x}", name, value);
     }
-    let had_timing = bus.has_timing();
-    bus.init();
-    println!("init: {}", if had_timing { "kept the bootloader's timing" } else { "no timing found, set 400 kHz" });
+    println!(
+        "MPLL_CON0 {:#010x}: MPLL {} Hz, mout_mpll_user {} Hz, aclk_66 {} Hz",
+        clock::mpll_con0(), clock::pll35xx_hz(clock::mpll_con0()), clock::mpll_user_hz(), clock::aclk_66_hz()
+    );
+    bus.init(hsi2c::DEFAULT_SPEED_HZ);
+    println!("init at {} Hz:", hsi2c::DEFAULT_SPEED_HZ);
+    for n in [2, 3] {
+        let pin = gpio::GPA2.pin(n);
+        println!("  GPA2({}): function {}, pull {}, level {}", n, pin.function(), pin.pull_bits(), pin.read() as u8);
+    }
+    for (name, value) in bus.registers() {
+        println!("  {:10} {:#010x}", name, value);
+    }
 
     match pmic.read(s2mps11::REG_ID) {
         Ok(id) => println!("S2MPS11 at {:#x}: ID {:#04x}", soc::PMIC_ADDRESS, id),

@@ -164,7 +164,8 @@ core 1 started in 269 us
 
 ## Open questions
 
-- Whether the PMIC answers on HS-I2C1 at 0x66 with the bootloader's bus setup, and the state
-  of the panel's LDO7 and LDO32 (`pmic_test`).
+- Whether the PMIC answers on HS-I2C1 at 0x66 once the bus is set up as the vendor kernel does
+  it, and the state of the panel's LDO7 and LDO32 (`pmic_test`). The first run found the
+  controller at its reset values: SBOOT leaves HS-I2C1 unused, its pins (GPA2(2-3)) GPIO inputs.
 - Our own display bring-up (panel power and reset, DSIM PLL and lanes, the S6E8FA0 "I" panel's
   commands, FIMD and mDNIe), so that the image no longer depends on SBOOT's setup.

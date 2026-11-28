@@ -43,6 +43,7 @@
 
 pub mod atags;
 pub mod chipid;
+pub mod clock;
 pub mod console;
 pub mod cpu;
 pub mod drivers;

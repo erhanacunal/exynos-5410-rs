@@ -16,10 +16,14 @@ cite its files.
   - `smc`: calls into the secure monitor
   - `atags`: the bootloader's ATAGS (DRAM ranges, command line)
   - `chipid`, `drivers::{uart, mct, gic, gpio, pmu}` (PMU: restart, restart into download mode, power off)
+  - `drivers::{fimd, dsim}`: the display controller and DSI master as the bootloader leaves them,
+    and drawing into the window it scans out
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
   ATAGS, PMU core states, keys), then turns the MMU on and measures memory
 - `smp_test/`: starts cores 1-3 and checks an atomic counter shared by all four
+- `display_test/`: reports the display state, measures the refresh rate, draws colour bars and
+  a moving square into the bootloader's framebuffer
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART
 - `tools/`: `uartboot.py` (sender), `mkbootimg.py` (boot image laid out as the stock one),
   `odintar.py` (Odin `.tar.md5`)
@@ -131,7 +135,18 @@ core 1 started in 269 us
   sequence starts each in about 260 µs: PMU power, the entry address at SYSRAM_NS + 0x1C,
   `sev`; no SMC, and no `SWRESET` on cluster 0. The four A15s then share memory coherently.
 
+`cpu_test`:
+
+- Cortex-A15 r2p3; L1 32 KiB I + 32 KiB D, L2 2 MiB 16-way, 64-byte lines everywhere.
+- The MCT counts at 24 MHz. The generic timer counts at the same rate, but `CNTFRQ` is 0: the
+  firmware never sets it, so code must not rely on it.
+- SBOOT leaves the CPU at about 800 MHz. With the MMU and caches on, writes are 71 times faster
+  and reads 38 times.
+- `NSACR` 0x00060c00: CP10/11 and `ACTLR.SMP` are the Non-secure world's.
+- The command line gives `lcdtype=4227143` (0x408047): panel ID 7, the S6E8FA0 "I" panel of the
+  vendor kernel (`s6e8fa0_I_mipi_lcd.c`).
+
 ## Open questions
 
-What `cpu_test` prints next: whether the MCT and the generic timer run (`MCT:`, `CNTFRQ`), the
-CPU clock, the cache geometry, and the memory speed with and without the caches.
+What `display_test` prints next: how FIMD1 and DSIM1 are set up (window, format, timing, video
+or command mode), whether the path goes through mDNIe, and the refresh rate.

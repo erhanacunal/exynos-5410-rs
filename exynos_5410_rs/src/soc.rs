@@ -25,6 +25,22 @@ pub const GIC_CPU_BASE: usize = 0x1048_2000;
 /// CCI-400, the interconnect that keeps the two clusters coherent. `map.h:166` `EXYNOS5_PA_CCI`.
 pub const CCI_BASE: usize = 0x10D2_0000;
 
+/// System registers ("SYSCON" in the vendor kernel, mapped at `S3C_VA_SYS`). `map.h:70`
+/// `EXYNOS5_PA_SYSCON` is 0x10050100, but `common.c:280` maps it by page frame, so the kernel's
+/// offsets count from 0x10050000.
+pub const SYSREG_BASE: usize = 0x1005_0000;
+/// Display path selection of the DISP1 block: FIMD straight to the DSI master, or through
+/// mDNIe. `mach-exynos/board-universal5410-display.c` `exynos_fimd_gpio_setup_24bpp`,
+/// `S3C_VA_SYS + 0x0214`.
+pub const DISP1BLK_CFG: usize = SYSREG_BASE + 0x214;
+/// Display controller of the DISP1 block (FIMD v8, "EXYNOS5_813"). `map.h:242` `EXYNOS5_PA_FIMD1`.
+pub const FIMD1_BASE: usize = 0x1440_0000;
+/// MIPI DSI master of the DISP1 block, which drives the panel. `map.h:245` `EXYNOS5_PA_DSIM1`.
+pub const DSIM1_BASE: usize = 0x1450_0000;
+/// mDNIe, the image enhancer between FIMD and the DSI master when selected.
+/// `plat-samsung/include/plat/regs-mdnie.h:16` `S3C_MDNIE_PHY_BASE`.
+pub const MDNIE_BASE: usize = 0x1452_0000;
+
 /// UART0 to UART3: `map.h:553-556` `EXYNOS5_PA_UART0`..`3`, 0x10000 apart (`map.h:22`).
 pub const UART_BASES: [usize; 4] = [0x12C0_0000, 0x12C1_0000, 0x12C2_0000, 0x12C3_0000];
 /// UART2, the console: `CONFIG_S3C_LOWLEVEL_UART_PORT=2` and `console=ttySAC2,115200n8` in the

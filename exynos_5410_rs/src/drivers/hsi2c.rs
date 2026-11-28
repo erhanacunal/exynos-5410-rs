@@ -5,8 +5,8 @@
 //! transaction: the controller sends START, the address and the bytes from or into its FIFO,
 //! and STOP if asked; without STOP the next message starts with a repeated START.
 //!
-//! Measured: the bootloader leaves HS-I2C1 unused, at its reset values, with its pins as GPIO
-//! inputs. [`Hsi2c::init`] therefore does what `exynos5_i2c_init` does: pins (channel 1), clock
+//! Measured: the bootloader leaves HS-I2C1 unused, at its reset values, with its pins
+//! GPA2(2-3) as GPIO outputs driven high (it drives the PMIC's bus by software, presumably). [`Hsi2c::init`] therefore does what `exynos5_i2c_init` does: pins (channel 1), clock
 //! gate, master mode, and the timing computed from the measured `aclk_66`.
 
 use core::sync::atomic::{AtomicU32, Ordering};

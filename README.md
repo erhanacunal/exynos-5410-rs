@@ -162,10 +162,19 @@ core 1 started in 269 us
 - Drawing the full screen with the caches on and cleaning it takes 5 ms; a 200-pixel square
   moved one step per frame for 212 frames without missing one.
 
+`pmic_test`:
+
+- SBOOT leaves HS-I2C1 at its reset values and its pins, GPA2(2-3), as GPIO outputs driven
+  high: it does not use the controller. Set up as the vendor kernel does (function 3,
+  pull-ups, 400 kHz from `aclk_66`, measured at 66.5 MHz from MPLL 532 MHz), the S2MPS11 answers
+  at 0x66: ID 0x82, power-on source 0x08.
+- The display's supplies, with SBOOT's display on: LDO25 (`vcc_1.8v_lcd`) on at 1.8 V, LDO28
+  (`vcc_2.8v_lcd`) on at 3.0 V, LDO6/LDO7 (MIPI 1.0 V / 1.8 V) on with `PWREN`. The S2MPS11
+  board file (`board-universal5410-pmic-sec.c`) maps them; the MAX77802 one does not apply.
+- GPF1(6) (`GPIO_MIPI_18V_EN` in the board file) is an output driven low with the display on,
+  so on this phone it does not gate the MIPI supply; panel reset GPJ1(0) is high (released).
+
 ## Open questions
 
-- Whether the PMIC answers on HS-I2C1 at 0x66 once the bus is set up as the vendor kernel does
-  it, and the state of the panel's LDO7 and LDO32 (`pmic_test`). The first run found the
-  controller at its reset values: SBOOT leaves HS-I2C1 unused, its pins (GPA2(2-3)) GPIO inputs.
 - Our own display bring-up (panel power and reset, DSIM PLL and lanes, the S6E8FA0 "I" panel's
   commands, FIMD and mDNIe), so that the image no longer depends on SBOOT's setup.

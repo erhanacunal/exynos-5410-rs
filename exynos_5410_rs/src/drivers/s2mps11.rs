@@ -8,8 +8,11 @@
 //! bits 6-7 (`s2mps11_opmode_reg`): 3 on, 2 low-power, 1 on while the AP's `PWREN` is high
 //! ("standby" in the kernel's terms), 0 off.
 //!
-//! The panel's supplies (`board-universal5410-pmic-sec.c`): LDO7 is `vcc_1.8v_lcd`, LDO32
-//! `vcc_2.8v_lcd`.
+//! The display's supplies (`mach-exynos/board-universal5410-pmic-sec.c`, the S2MPS11 board
+//! file; `board-universal5410-pmic-max.c` is for MAX77802 boards and maps them differently):
+//! LDO25 is `vcc_1.8v_lcd` (shared with `touch_1.8v_s`), LDO28 `vcc_2.8v_lcd`, LDO6 and LDO7
+//! the SoC's MIPI 1.0 V and 1.8 V. Measured with the bootloader's display on: LDO25 on at
+//! 1.8 V, LDO28 on at 3.0 V, LDO6/LDO7 on with `PWREN`.
 
 use crate::drivers::hsi2c::{self, Hsi2c};
 use crate::soc;
@@ -31,10 +34,14 @@ pub const REG_L1CTRL: u8 = 0x3D;
 /// Number of LDOs.
 pub const LDOS: u8 = 38;
 
-/// LDO of the panel's 1.8 V (`vcc_1.8v_lcd`).
-pub const LDO_LCD_1V8: u8 = 7;
-/// LDO of the panel's 2.8 V (`vcc_2.8v_lcd`), set to 3.0 V by the vendor kernel.
-pub const LDO_LCD_2V8: u8 = 32;
+/// LDO of the SoC's MIPI 1.0 V (`vmipi_1.0v_ap`).
+pub const LDO_MIPI_1V0: u8 = 6;
+/// LDO of the SoC's MIPI 1.8 V (`vmipi_1.8v_ap`).
+pub const LDO_MIPI_1V8: u8 = 7;
+/// LDO of the panel's 1.8 V (`vcc_1.8v_lcd`), also the touch controller's `touch_1.8v_s`.
+pub const LDO_LCD_1V8: u8 = 25;
+/// LDO of the panel's 2.8 V (`vcc_2.8v_lcd`), at 3.0 V as the bootloader leaves it.
+pub const LDO_LCD_2V8: u8 = 28;
 
 /// The LDOs with 25 mV steps from 0.8 V (`ldo_voltage_val2`); the others step by 50 mV.
 const FINE_LDOS: [u8; 7] = [1, 6, 11, 22, 23, 27, 35];

@@ -1,6 +1,6 @@
 //! Reads the S2MPS11 PMIC over HS-I2C1, and writes nothing to it: the controller's state as
 //! the bootloader leaves it, the clocks, the controller after `init`, the PMIC's ID, status and power-on source, and every LDO's mode
-//! and voltage, the panel's two among them.
+//! and voltage, the display's among them.
 //!
 //! Keys afterwards: `r` restart, `d` restart into download mode.
 
@@ -71,6 +71,8 @@ fn main(_args: BootArgs) -> ! {
             for (i, &raw) in ctrl.iter().enumerate() {
                 let ldo = S2mps11::decode_ldo(i as u8 + 1, raw);
                 let note = match ldo.number {
+                    s2mps11::LDO_MIPI_1V0 => "  <- vmipi_1.0v_ap",
+                    s2mps11::LDO_MIPI_1V8 => "  <- vmipi_1.8v_ap",
                     s2mps11::LDO_LCD_1V8 => "  <- vcc_1.8v_lcd",
                     s2mps11::LDO_LCD_2V8 => "  <- vcc_2.8v_lcd",
                     _ => "",

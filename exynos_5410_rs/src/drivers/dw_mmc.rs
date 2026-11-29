@@ -414,6 +414,18 @@ impl DwMmc {
         self.send(flags, transfer.argument)
     }
 
+    /// Puts the controller back in order after a failed transfer, as Linux's
+    /// `dw_mci_ctrl_all_reset` and clock update do: the controller, FIFO and DMA reset (which
+    /// keeps the registers), the interrupt status cleared, the clock taken again. Without it a
+    /// data timeout left the controller refusing the next command (`NotTaken`, `wifi_test`). The
+    /// card may still be in its transfer; [`Sdio`](super::sdio::Sdio) aborts it.
+    pub fn recover(&self) {
+        mmio::modify(self.reg(CTRL), 0, CTRL_RESETS);
+        wait(|| mmio::read(self.reg(CTRL)) & CTRL_RESETS == 0);
+        mmio::write(self.reg(RINTSTS), u32::MAX);
+        let _ = self.update_clock();
+    }
+
     /// Sends a data command that reads `length` bytes and returns at once, for a caller that
     /// watches the bus meanwhile (pins sampled as GPIO). [`end_read`](Self::end_read) after.
     pub fn begin_read(&self, transfer: Transfer, length: usize) -> Result<(), Error> {
@@ -465,6 +477,14 @@ impl DwMmc {
 
     /// Runs a data command that reads `buffer`; returns the command's response.
     pub fn read_data(&self, transfer: Transfer, buffer: &mut [u8]) -> Result<u32, Error> {
+        let result = self.read_data_once(transfer, buffer);
+        if result.is_err() {
+            self.recover();
+        }
+        result
+    }
+
+    fn read_data_once(&self, transfer: Transfer, buffer: &mut [u8]) -> Result<u32, Error> {
         let response = self.start_data(transfer, buffer.len(), false)?;
         let (fifo, wide) = (self.fifo(), self.fifo_64());
         let width = if wide { 8 } else { 4 };
@@ -509,6 +529,14 @@ impl DwMmc {
 
     /// Runs a data command that writes `data`; returns the command's response.
     pub fn write_data(&self, transfer: Transfer, data: &[u8]) -> Result<u32, Error> {
+        let result = self.write_data_once(transfer, data);
+        if result.is_err() {
+            self.recover();
+        }
+        result
+    }
+
+    fn write_data_once(&self, transfer: Transfer, data: &[u8]) -> Result<u32, Error> {
         let response = self.start_data(transfer, data.len(), true)?;
         let (fifo, wide) = (self.fifo(), self.fifo_64());
         let width = if wide { 8 } else { 4 };

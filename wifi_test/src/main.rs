@@ -4,9 +4,9 @@
 //! step by step at 1 bit and 400 kHz, the card's start and its CCCR (revisions, capabilities,
 //! bus interface, the CIS's manufacturer). Then the chip powered again and started at 1 bit and
 //! 12 MHz ([`Bcm4335::start`]): the CCCR read by `CMD52` and by `CMD53`, the slow clock, the ID
-//! register. Then 4 bits at 400 kHz with the rest of the kernel's pads ([`kernel_pads`]), the
-//! chip powered again (4 bits read two bytes late in the first runs), and if that worked, 4 bits
-//! at 12 MHz and the cores. Each setup also prints what the FIFO got from the failing read, the data lines' idle levels and a trace
+//! register. Then 4 bits at 400 kHz without the channel's other pins ([`bcm4335::OTHER_PINS`]:
+//! 4 bits read two bytes late without them in the first runs), with only D4-D7 of them, and 4
+//! bits at 12 MHz with all of them, and the cores. Each setup also prints what the FIFO got from the failing read, the data lines' idle levels and a trace
 //! of the bus during a `CMD53` ([`trace`]).
 //!
 //! Keys: `a` again, `o` power off, `r` restart, `d` download mode.
@@ -16,7 +16,7 @@
 
 use exynos_5410_rs::drivers::bcm4335::{self, Bcm4335};
 use exynos_5410_rs::drivers::dw_mmc::{DwMmc, Transfer};
-use exynos_5410_rs::drivers::gpio::{self, Drive, Pull};
+use exynos_5410_rs::drivers::gpio::{self, Pull};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::sdio::Sdio;
@@ -94,7 +94,8 @@ fn lengths(card: Sdio) {
     }
 }
 
-const LENGTHS: [usize; 6] = [4, 8, 12, 16, 32, 64];
+/// Function 0 takes at most its block size in byte mode: 64 timed out at both bus widths.
+const LENGTHS: [usize; 5] = [4, 8, 12, 16, 32];
 
 /// GPC1 samples kept by [`trace`].
 const SAMPLES: usize = 16 * 1024;
@@ -140,34 +141,30 @@ fn trace(host: DwMmc) {
     }
 }
 
-/// The rest of the kernel's `exynos_dwmci1_cfg_gpio(4)` (`board-universal5410-mmc.c:253-286`),
-/// after `wlan_sdio_on_table` has set the six bus pins: GPC1(2) and GPD1(1) on function 2, and
-/// the 8-bit lane's D4-D7, GPD1(4-7), on function 2 too, all pulled up.
-fn kernel_pads() {
-    let pins = [
-        gpio::GPC1.pin(2),
-        gpio::GPD1.pin(1),
-        gpio::GPD1.pin(4),
-        gpio::GPD1.pin(5),
-        gpio::GPD1.pin(6),
-        gpio::GPD1.pin(7),
-    ];
-    for pin in pins {
-        pin.set_function(2, Pull::Up);
-        pin.set_drive(Drive::X4);
+/// Puts GPC1(2) and GPD1(1) back to inputs, leaving of [`bcm4335::OTHER_PINS`] only D4-D7 on
+/// function 2: which of them 4 bits needs.
+fn only_d4_d7() {
+    for pin in [gpio::GPC1.pin(2), gpio::GPD1.pin(1)] {
+        pin.set_input(Pull::None);
+    }
+}
+
+/// D4-D7 back to inputs too, as SBOOT leaves them: 4 bits should fail again.
+fn none_of_them() {
+    for pin in bcm4335::OTHER_PINS {
+        pin.set_input(Pull::None);
     }
 }
 
 fn attach(host: DwMmc) {
-    println!("GPD1 as found: functions {:?}", [1, 4, 5, 6, 7].map(|n| gpio::GPD1.pin(n).function()));
     println!("--- 1 bit, 12 MHz");
     attach_with(host, false, 12_000_000, false, || {});
-    println!("--- 4 bits, 400 kHz, the kernel's other pads");
-    if !attach_with(host, true, 400_000, false, kernel_pads) {
-        return;
-    }
-    println!("--- 4 bits, 12 MHz, the kernel's other pads");
-    attach_with(host, true, 12_000_000, true, kernel_pads);
+    println!("--- 4 bits, 400 kHz, the other pins as inputs, as SBOOT leaves them");
+    attach_with(host, true, 400_000, false, none_of_them);
+    println!("--- 4 bits, 400 kHz, only D4-D7 on function 2");
+    attach_with(host, true, 400_000, false, only_d4_d7);
+    println!("--- 4 bits, 12 MHz, all the other pins as the kernel sets them");
+    attach_with(host, true, 12_000_000, true, || {});
 }
 
 /// One bus setup: start, a `CMD53` of the CCCR (function 0, compared with the `CMD52` reads),
@@ -197,7 +194,7 @@ fn attach_with(host: DwMmc, four_bits: bool, hz: u32, scan: bool, pads: impl Fn(
     }
     lengths(card);
     levels();
-    if hz <= 400_000 {
+    if hz <= 400_000 && cccr[0] != 0x43 {
         trace(host);
     }
     match chip.start_slow_clock() {

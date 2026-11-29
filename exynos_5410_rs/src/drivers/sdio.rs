@@ -41,6 +41,8 @@ const CCCR_IO_ENABLE: u32 = 0x02;
 /// sdio.h:88.
 const CCCR_IO_READY: u32 = 0x03;
 /// sdio.h:95.
+/// I/O abort: the number of the function whose `CMD53` to stop (`sdio.h:73`).
+const CCCR_ABORT: u32 = 0x06;
 const CCCR_BUS_INTERFACE: u32 = 0x07;
 /// sdio.h:97,100.
 const BUS_WIDTH_MASK: u8 = 0x03;
@@ -179,6 +181,12 @@ impl Sdio {
         self.info
     }
 
+    /// Stops a `CMD53` of `function` the card may still be in, after the host has given up on
+    /// it (the host has already recovered). Failures are ignored: there is nothing more to do.
+    fn abort(&self, function: u8) {
+        let _ = self.write_byte(0, CCCR_ABORT, function);
+    }
+
     /// Reads one byte with `CMD52`.
     pub fn read_byte(&self, function: u8, address: u32) -> Result<u8, Error> {
         self.direct(false, function, address, 0)
@@ -234,7 +242,8 @@ impl Sdio {
             };
             let response = self
                 .host
-                .read_data(transfer, &mut buffer[done..done + length])?;
+                .read_data(transfer, &mut buffer[done..done + length])
+                .inspect_err(|_| self.abort(function))?;
             if response & R5_ERRORS != 0 {
                 return Err(Error::Card(response));
             }
@@ -274,7 +283,8 @@ impl Sdio {
             };
             let response = self
                 .host
-                .write_data(transfer, &buffer[done..done + length])?;
+                .write_data(transfer, &buffer[done..done + length])
+                .inspect_err(|_| self.abort(function))?;
             if response & R5_ERRORS != 0 {
                 return Err(Error::Card(response));
             }

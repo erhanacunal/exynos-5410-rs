@@ -41,6 +41,14 @@ pub const SDIO_PINS: [Pin; 6] = [
     gpio::GPC1.pin(6),
 ];
 const SDIO_FUNCTION: u32 = 2;
+/// The channel's other pins, which the kernel's `exynos_dwmci1_cfg_gpio(4)` also puts on
+/// function 2, pulled up (`board-universal5410-mmc.c:253-286`): GPC1(2), GPD1(1), and the 8-bit
+/// lane's D4-D7 on GPD1(4-7). SBOOT leaves them inputs, and then a 4-bit read starts four clocks
+/// early: the bytes arrive two late after `ff f0`, with a CRC error, though the bus itself is
+/// clean (`wifi_test`, which traced it through GPC1's `DAT` register). The controller looks at
+/// D4-D7 even with a 4-bit `CTYPE`, it seems.
+pub const OTHER_PINS: [Pin; 6] =
+    [gpio::GPC1.pin(2), gpio::GPD1.pin(1), gpio::GPD1.pin(4), gpio::GPD1.pin(5), gpio::GPD1.pin(6), gpio::GPD1.pin(7)];
 
 /// `brcm_wlan_power`'s wait with `BT_EN` raised, ms.
 const BT_WORKAROUND_MS: u64 = 100;
@@ -251,6 +259,10 @@ pub fn power_on() -> bool {
     }
     for pin in SDIO_PINS {
         pin.set_function(SDIO_FUNCTION, Pull::None);
+        pin.set_drive(Drive::X4);
+    }
+    for pin in OTHER_PINS {
+        pin.set_function(SDIO_FUNCTION, Pull::Up);
         pin.set_drive(Drive::X4);
     }
     mct.delay_ms(POWER_UP_MS);

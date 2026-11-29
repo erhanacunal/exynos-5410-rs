@@ -202,6 +202,12 @@ core 1 started in 269 us
   back. The ELVSS base, the second parameter of `0xB6` read as the kernel does (3-byte DCS
   read; `28 0a 00`), is 0x0A after SBOOT, so ELVSS goes from 0x0A (300 nit) to 0x19 (105 nit and below).
 
+- Supplies: `display::power_off` and `power_on` (keys `o`, `p`, `c`) switch LDO25 and LDO28
+  off and on again through the PMIC, and the display comes back each time (power mode 0x9c, 60
+  frames per second). SBOOT leaves LDO25 at 0xd4 (on), LDO28 at 0xec (on, 3.0 V); off they
+  read 0x14 and 0x2c, and the panel stops answering reads (timeout). Back on in the kernel's
+  modes, LDO25 0x54 (on with `PWREN`), LDO28 0xec; `power_on` takes 0.28 s.
+
 `pmic_test`:
 
 - SBOOT leaves HS-I2C1 at its reset values and its pins, GPA2(2-3), as GPIO outputs driven
@@ -216,6 +222,6 @@ core 1 started in 269 us
 
 ## Open questions
 
-- The display's supplies (LDO25 `vcc_1.8v_lcd`, shared with touch; LDO28 `vcc_2.8v_lcd`) are
-  still SBOOT's: powering the panel off and on through the PMIC is not done yet. HBM (400 nit)
-  is not offered.
+- HBM (400 nit) is not offered: it needs more of the panel's calibration (`0xC8` at offset
+  72). The calibration is read from SBOOT's panel; whether the ELVSS base reads the same after
+  our own power-on is not checked.

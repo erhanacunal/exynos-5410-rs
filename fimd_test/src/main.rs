@@ -12,8 +12,9 @@
 //! - `z`: as `a`, with mDNIe bypassed;
 //! - `x`: [`display::init`], the same as `z` in one call, at the kernel's default brightness.
 //!
-//! Measured: `f`, `g`, `a` and `z` all show the new buffer at 60 frames per second; the
-//! brightness keys dim the panel down to 10 nit and back.
+//! Measured: `f`, `g`, `a`, `z` and `x` all show the new buffer at 60 frames per second; the
+//! brightness keys dim the panel down to 10 nit and back; `o`, `p` and `c` turn the supplies
+//! off and on, and the display comes back each time.
 //!
 //! Supplies (the PMIC's LDO25 and LDO28): `o` turns the display off with them, `p` on again
 //! with [`display::power_on`], `c` does both with 0.5 s off. The PMIC keeps them off through a

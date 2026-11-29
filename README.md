@@ -54,6 +54,8 @@ cite its files.
 - `tools/`: `uartboot.py` (sender), `mkbootimg.py` (boot image laid out as the stock one),
   `odintar.py` (Odin `.tar.md5`)
 
+**Next steps:** [docs/PLAN.md](docs/PLAN.md).
+
 **Status:** `uart_boot` runs on the phone from the BOOT partition. The rest follows the vendor
 kernel and is checked by `cpu_test` and `smp_test` (see [Measured](#measured) and
 [Open questions](#open-questions)).

@@ -264,6 +264,11 @@ pub struct Microkernel {
     pub ccb_ctl: Buffer,
     /// The CCB event kicker (`EUR_CR_EVENT_KICKER`).
     pub kicker: Buffer,
+    /// `PVRSRV_SGX_MISCINFO_INFO`, 0x5c bytes, which `GETMISCINFO` fills.
+    pub misc: Buffer,
+    /// Cache invalidations owed to the microkernel, sent with the next command
+    /// (`ui32CacheControl`).
+    cache_control: core::cell::Cell<u32>,
     init_prim1: Buffer,
     slave_events: Buffer,
     /// Physical memory used, bytes.
@@ -273,7 +278,127 @@ pub struct Microkernel {
 /// `PVRSRV_USSE_EDM_INIT_COMPLETE`.
 pub const INIT_COMPLETE: u32 = 1;
 
+/// `SGXMKIF_CMD_TYPE`: the kernel CCB's commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Command {
+    /// `SGXMKIF_CMD_TA`.
+    Ta = 0,
+    /// `SGXMKIF_CMD_TRANSFER`.
+    Transfer = 1,
+    /// `SGXMKIF_CMD_2D`.
+    TwoD = 2,
+    /// `SGXMKIF_CMD_POWER`.
+    Power = 3,
+    /// `SGXMKIF_CMD_CONTEXTSUSPEND`.
+    ContextSuspend = 4,
+    /// `SGXMKIF_CMD_CLEANUP`.
+    Cleanup = 5,
+    /// `SGXMKIF_CMD_GETMISCINFO`.
+    GetMiscInfo = 6,
+    /// `SGXMKIF_CMD_PROCESS_QUEUES`.
+    ProcessQueues = 7,
+    /// `SGXMKIF_CMD_SETHWPERFSTATUS`.
+    SetHwPerfStatus = 9,
+}
+
+/// `aui32HostKickAddr`: where in the microkernel each command's handler is, as `SGXInit`
+/// sets them (`ui32ServiceAddress` of a CCB command); 8 and 10 are not set in this build.
+const HOST_KICK_ADDR: [u32; 11] = [0x154, 0x13A, 0x11F, 0xEE, 0xFD, 0x171, 0x2E1, 0x2A6, 0, 0x2A7, 0];
+
+/// `ui32CacheControl` from `SGXInit`: `SGXMKIF_CC_INVAL_BIF_PT | INVAL_BIF_SL`, owed with the
+/// first command.
+const INITIAL_CACHE_CONTROL: u32 = 0x6;
+
+/// Commands in the kernel CCB (`PVRSRV_SGX_KERNEL_CCB`: 256 × `SGXMKIF_COMMAND`, 32 bytes).
+const CCB_SLOTS: u32 = 256;
+const COMMAND_SIZE: u32 = 32;
+
+/// What [`Microkernel::submit`] can report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubmitError {
+    /// The CCB is full: the microkernel has not read the commands before.
+    Full,
+}
+
+/// `PVRSRV_SGX_MISCINFO_FEATURES` as the microkernel reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Features {
+    /// `ui32CoreRev`: the hardware's `CORE_REVISION`.
+    pub core_rev: u32,
+    /// `ui32CoreID`: the hardware's `CORE_ID`.
+    pub core_id: u32,
+    /// `ui32DDKVersion`.
+    pub ddk_version: u32,
+    /// `ui32DDKBuild`.
+    pub ddk_build: u32,
+    /// `ui32CoreIdSW`: the core the microkernel was built for.
+    pub core_id_sw: u32,
+    /// `ui32CoreRevSW`.
+    pub core_rev_sw: u32,
+    /// `ui32BuildOptions`: must match the client's (`SGX_CLIENT_INIT_INFO`, 0x2036a418).
+    pub build_options: u32,
+}
+
+/// `PVRSRV_USSE_MISCINFO_READY`.
+const MISCINFO_READY: u32 = 1;
+
 impl Microkernel {
+    /// Puts a command in the kernel CCB and tells the microkernel, as `SGXScheduleCCBCommand`
+    /// does: the command (handler address, owed cache invalidations, `data`) in the slot at
+    /// the write offset, the write offset and the event kicker advanced, a barrier,
+    /// `EVENT_KICK` on core 0.
+    pub fn submit(&self, command: Command, data: [u32; 6]) -> Result<(), SubmitError> {
+        let write = self.ccb_ctl.read(0);
+        let read = self.ccb_ctl.read(4);
+        if (write + 1) % CCB_SLOTS == read {
+            return Err(SubmitError::Full);
+        }
+        let slot = write * COMMAND_SIZE;
+        self.ccb.write(slot, HOST_KICK_ADDR[command as usize]);
+        self.ccb.write(slot + 4, self.cache_control.replace(0));
+        for (i, word) in data.into_iter().enumerate() {
+            self.ccb.write(slot + 8 + 4 * i as u32, word);
+        }
+        barrier();
+        self.ccb_ctl.write(0, (write + 1) % CCB_SLOTS);
+        self.kicker.write(0, (self.kicker.read(0) + 1) & 0xFF);
+        barrier();
+        sgx::write(sgx::core_reg(sgx::EVENT_KICK, 0), 1);
+        Ok(())
+    }
+
+    /// The kernel CCB's write and read offsets.
+    pub fn ccb_offsets(&self) -> (u32, u32) {
+        (self.ccb_ctl.read(0), self.ccb_ctl.read(4))
+    }
+
+    /// `SGXGetMiscInfoUkernel`: asks the microkernel for the features it reports, and waits
+    /// for them up to `timeout_us`.
+    pub fn misc_info(&self, timeout_us: u64) -> Option<Features> {
+        for offset in (0..0x5C).step_by(4) {
+            self.misc.write(offset, 0);
+        }
+        self.submit(Command::GetMiscInfo, [0, self.misc.va, 0, 0, 0, 0]).ok()?;
+        let mct = Mct::new();
+        let begin = mct.micros();
+        while self.misc.read(0) & MISCINFO_READY == 0 {
+            if mct.micros() - begin > timeout_us {
+                return None;
+            }
+        }
+        let word = |i: u32| self.misc.read(4 + 4 * i);
+        Some(Features {
+            core_rev: word(0),
+            core_id: word(1),
+            ddk_version: word(2),
+            ddk_build: word(3),
+            core_id_sw: word(4),
+            core_rev_sw: word(5),
+            build_options: word(6),
+        })
+    }
+
     /// `HostCtl.ui32InitStatus`.
     pub fn init_status(&self) -> u32 {
         self.host_ctl.read(0)
@@ -327,7 +452,7 @@ pub fn load(tables: &mut Mmu, blobs: &Blobs, region: u32, region_size: u32) -> R
     ta3d.write(0x0C + 0x08, 2); // sMKState.ui32BlockedPriority
     ta3d.write(0xB8, ccb.va); // sKernelCCB
     ta3d.write(0xBC, directory); // ui32KernelPDDevPAddr
-    let _misc = a.alloc(false, 0x5C, 0x20, KERNEL_BUFFER)?;
+    let misc = a.alloc(false, 0x5C, 0x20, KERNEL_BUFFER)?;
     let hwperf = a.alloc(false, 0x1040C, 0x20, KERNEL_BUFFER)?;
     ta3d.write(0x158, hwperf.va); // sHWPerfCBDevVAddr
     ta3d.write(0x0C + 0x94, 0); // sMKState.ui32HWPerfFlags (app hint HWPerfFlags, 0)
@@ -484,7 +609,20 @@ pub fn load(tables: &mut Mmu, blobs: &Blobs, region: u32, region_size: u32) -> R
     host.write(0x1C, 0); // ui32ActivePowManSampleRate
 
     let used = a.region.next - region;
-    Ok(Microkernel { kernel: k, slave: s, host_ctl: host, ta3d_ctl: ta3d, ccb, ccb_ctl, kicker, init_prim1: p1, slave_events: se, used })
+    Ok(Microkernel {
+        kernel: k,
+        slave: s,
+        host_ctl: host,
+        ta3d_ctl: ta3d,
+        ccb,
+        ccb_ctl,
+        kicker,
+        misc,
+        init_prim1: p1,
+        slave_events: se,
+        cache_control: core::cell::Cell::new(INITIAL_CACHE_CONTROL),
+        used,
+    })
 }
 
 /// Init script part 2 in full, as `SGXInit` builds it, then the start (`SGXInitialise`): the
@@ -520,7 +658,12 @@ pub fn start(uk: &Microkernel) {
     uk.kicker.write(0, 0);
     uk.host_ctl.write(0x34, Mct::new().micros() as u32); // ui32HostClock
     uk.host_ctl.write(0x00, 0); // ui32InitStatus
+    barrier();
+    sgx::write(sgx::core_reg(sgx::EVENT_KICK2, 0), 1);
+}
+
+/// Orders the CPU's writes to GPU memory before what follows (`OSWriteMemoryBarrier`).
+fn barrier() {
     // SAFETY: a barrier only orders memory accesses.
     unsafe { asm!("dsb sy", options(nostack, preserves_flags)) };
-    sgx::write(sgx::core_reg(sgx::EVENT_KICK2, 0), 1);
 }

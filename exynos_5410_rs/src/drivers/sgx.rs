@@ -107,6 +107,9 @@ pub const EVENT_STATUS: usize = 0x012C;
 /// `EUR_CR_EVENT_KICK2`: bit 0 starts the EDM's event PDS program (the kernel's microkernel
 /// start, on core 0).
 pub const EVENT_KICK2: usize = 0x0AC0;
+/// `EUR_CR_EVENT_KICK`: bit 0 tells the microkernel (on core 0) that the kernel CCB has a new
+/// command.
+pub const EVENT_KICK: usize = 0x0AC8;
 /// The event PDS program enable; init script part 2 writes 0x2200C000 in core 0's bank.
 /// Not in the GPL headers: the name is ours.
 pub const EVENT_PDS_ENABLE: usize = 0x0A58;

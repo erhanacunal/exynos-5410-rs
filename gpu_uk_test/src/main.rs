@@ -9,6 +9,8 @@
 //! 3. Init script part 2, `EVENT_KICK2`, then `HostCtl.ui32InitStatus` watched for 1 s: bit 0
 //!    is the microkernel saying it is initialised. Then the BIF faults, host control and the
 //!    registers the stock debug script prints.
+//! 4. A first command through the kernel CCB, `GETMISCINFO`: the microkernel writes what it
+//!    knows of the core and its build into a buffer of ours.
 //!
 //! Keys afterwards: `r` restart, `d` restart into download mode.
 
@@ -130,6 +132,23 @@ fn main(_args: BootArgs) -> ! {
             break;
         }
     }
+    if last & sgx_uk::INIT_COMPLETE != 0 {
+        println!("
+GETMISCINFO through the kernel CCB:");
+        let begin = mct.micros();
+        match uk.misc_info(100_000) {
+            Some(f) => {
+                println!("  answered after {} us", mct.micros() - begin);
+                println!("  core ID {:#010x}, revision {:#010x} (the hardware's registers)", f.core_id, f.core_rev);
+                println!("  built for core {} revision {:#x}", f.core_id_sw, f.core_rev_sw);
+                println!("  DDK version {:#010x}, build {}", f.ddk_version, f.ddk_build);
+                println!("  build options {:#010x} (client's: 0x2036a418)", f.build_options);
+            }
+            None => println!("  no answer in 100 ms, misc flags {:#x}", uk.misc.read(0)),
+        }
+        let (write, read) = uk.ccb_offsets();
+        println!("  CCB write/read offsets {}/{}", write, read);
+    }
     report(&uk);
     done()
 }
@@ -151,12 +170,8 @@ fn report(uk: &Microkernel) {
     ] {
         println!("  {:22} {:#010x}", name, uk.host_ctl.read(offset));
     }
-    println!(
-        "  CCB read/write offsets {:#x}/{:#x}, kicker {:#x}",
-        uk.ccb_ctl.read(0),
-        uk.ccb_ctl.read(4),
-        uk.kicker.read(0)
-    );
+    let (write, read) = uk.ccb_offsets();
+    println!("  CCB write/read offsets {}/{}, kicker {:#x}", write, read, uk.kicker.read(0));
     println!("BIF faults:");
     for (name, core) in [("master", None), ("core 0", Some(0)), ("core 1", Some(1)), ("core 2", Some(2))] {
         if let Some(fault) = BifFault::read(core) {

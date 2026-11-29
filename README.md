@@ -513,6 +513,13 @@ core 1 started in 269 us
   `EVENT_STATUS` shows the timer), and it has moved core 0's event PDS program from
   `INIT_PRIM1` to the events program (0x8a68 = 0xf2020000, data 6), as patched into it at +0x19b0
   and +0x19c0.
+- A first command through the kernel CCB (`SGXMKIF_CMD_GETMISCINFO`, handler 0x2e1, the
+  buffer's address in `ui32Data[1]`, `EVENT_KICK` on core 0): answered in 65 µs. The
+  microkernel reports the hardware's `CORE_ID` 0x01191301 and `CORE_REVISION` 0x00010105,
+  built for core 544 revision 1.1.5, DDK 1.10 build 2359475, build options 0x2036a418 (the
+  same as `libsrv_init.so`'s). The CCB's offsets are then 1/1, and it has raised two host
+  interrupts (`ui32InterruptCount` 2, `ui32InterruptFlags` 0x4; the GPU's interrupt is not
+  routed here yet).
 - With the MMU off (as in these tests) the buffers are written at their physical addresses;
   through DRAM's uncached view at 0xc0000000 nothing arrives, as that view exists only in the
   MMU's table.

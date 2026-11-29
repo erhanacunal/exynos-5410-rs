@@ -335,6 +335,14 @@ reports `INIT_COMPLETE` 633 µs after the kick. Details that the tables above le
   `ActivePowManSampleRate` 0, +0x30 `TimeWraps`, +0x34 `HostClock`, +0x38 `AssertFail`.
 - The clear-clip workaround's parameter memory, DPM page tables and TPC buffer are allocated
   by `SGXInit` but never referenced in the init; they are left out, and the init completes.
+- Kernel CCB commands (`SGXScheduleCCBCommand`): 256 slots of `SGXMKIF_COMMAND` (32 bytes:
+  `ui32ServiceAddress` = `aui32HostKickAddr[type]`, `ui32CacheControl`, `ui32Data[6]`); the
+  write offset is CCB control +0, the read offset +4; after the command, the write offset
+  and the event kicker are incremented (mod 256), then `EVENT_KICK` (0xac8) on core 0 = 1
+  (`EVENT_KICK2` only with BRN 26620, not in this build). `GETMISCINFO` takes the
+  `PVRSRV_SGX_MISCINFO_INFO` buffer in `ui32Data[1]` and sets its flags' bit 0 when the
+  features are written (+4 core rev, +8 core ID, +0xc DDK version, +0x10 DDK build, +0x14 /
+  +0x18 the build's core and revision, +0x1c build options). Measured: answered in 65 µs.
 - Page flags: code `READONLY`; the microkernel's buffers `CACHECONSISTENT | EDMPROTECT`
   (`PVRSRV_MEM` 0x4f); the PTLA write-back and PSG regions without `EDMPROTECT` (0x0f).
 

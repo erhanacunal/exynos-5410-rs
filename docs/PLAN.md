@@ -21,9 +21,11 @@ bootloader left it first, then after our own setup) and has keys for each action
      high speed;
    - done: the firmware download to the Cortex-R4 and its start; the console reads (README);
    - done: the 4412 crate's frame and ioctl layer (SDPCM over function 2, BCDC): `ver`, the MAC
-     (README). `cisdump` is unsupported by this firmware (-23); `otpdump` is tried for the
-     module's ID, else the default `nvram_net.txt` stays;
-   - next: scan (`escan`), then join and WPA.
+     (README). `cisdump` and `otpdump` are unsupported by this firmware (-23): the default
+     `nvram_net.txt` stays, as with the stock kernel;
+   - done: scan (`escan`), both bands (README);
+   - next: join and WPA2-PSK (the 4412 crate's join and its handshake), the network's name and
+     passphrase from a file that is not committed.
    - The firmware is Broadcom's and is not committed (`firmware/` is ignored). Its place on the
      phone is the eMMC's CACHE partition, read as ext4 (the 4412 crate has a reader to port);
      until then it is loaded another way (built in from `firmware/wifi/`, or over UART).

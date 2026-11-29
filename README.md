@@ -378,8 +378,11 @@ core 1 started in 269 us
 - Commands over function 2 (SDPCM frames, BCDC): `WLC_GET_VERSION` answers 2 in 258 us (152
   us the second time); `ver` is `wl0: Mar  5 2015 16:46:55 version 6.30.171.24.64 (B0
   Station/P2P)`; `cur_etheraddr` is the chip's own 40:f3:08:c4:dd:05. This
-  firmware refuses `cisdump` (-23, `BCME_UNSUPPORTED`), so the stock kernel's CIS check also
-  fails here and it falls back to the default NVRAM, which is the one used.
+  firmware refuses `cisdump` and `otpdump` (-23, `BCME_UNSUPPORTED`), so the stock kernel's CIS
+  check also fails here and it falls back to the default NVRAM, which is the one used.
+- A scan (`escan`, the firmware's defaults) of all channels: the radio ready in 59 ms, the scan
+  done in 2.56 s with 25 results, 11 access points on 2.4 GHz (channels 1-12) and 5 GHz (36,
+  40, 100), from -56 to -90 dBm, all WPA2.
 - A byte-mode `CMD53` of 64 bytes from function 0 gets no data (its block size is the limit);
   the host then refuses commands until it is reset, which it now does after any failed
   transfer.

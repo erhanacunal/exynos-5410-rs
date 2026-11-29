@@ -27,8 +27,18 @@ const VREG: i64 = 630_000;
 /// `gamma_default_0`: the reference codes per point (VT 0, V3-V203 0x80, V255 0x100).
 const GAMMA_DEFAULT: [i64; IV] = [0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x100];
 /// `gamma_formula`: numerator and denominator per point.
-const FORMULA: [(i64, i64); IV] =
-    [(0, 860), (64, 320), (64, 320), (64, 320), (64, 320), (64, 320), (64, 320), (64, 320), (64, 320), (72, 860)];
+const FORMULA: [(i64, i64); IV] = [
+    (0, 860),
+    (64, 320),
+    (64, 320),
+    (64, 320),
+    (64, 320),
+    (64, 320),
+    (64, 320),
+    (64, 320),
+    (64, 320),
+    (72, 860),
+];
 /// `ELVSS_TABLE`, from `ELVSS_STATUS_105` to `_300` (`s6e8fa0_I_param.h`).
 const ELVSS: [(u32, u8); 18] = [
     (105, 0x0F),
@@ -82,7 +92,11 @@ impl Calibration {
                 offsets[iv][c] = if byte & 0x80 != 0 { -value } else { value };
             }
         }
-        Self { mtp: offsets, elvss: *elvss, elvss_base: elvss[1] }
+        Self {
+            mtp: offsets,
+            elvss: *elvss,
+            elvss_base: elvss[1],
+        }
     }
 
     /// The parameters of `0xB6` it was made from; the second is the ELVSS base, added to the
@@ -119,7 +133,10 @@ impl Calibration {
         let [p1, p6, p7] = AOR[level];
         let aor = [0xB2, p1, 0, 0, 0, 0, p6, p7];
         let nit = LEVEL_NIT[level];
-        let step = ELVSS.iter().find(|&&(top, _)| nit <= top).map_or(0, |&(_, v)| v);
+        let step = ELVSS
+            .iter()
+            .find(|&&(top, _)| nit <= top)
+            .map_or(0, |&(_, v)| v);
         let elvss = [0xB6, 0x2C, self.elvss_base.wrapping_add(step)];
         (gamma, aor, elvss)
     }
@@ -129,7 +146,8 @@ impl Calibration {
     fn point_voltages(&self) -> [[i64; 3]; IV] {
         let mut p = [[0i64; 3]; IV];
         for c in 0..3 {
-            let index = (GAMMA_DEFAULT[0] + self.mtp[0][c]).clamp(0, VT_VOLTAGE.len() as i64 - 1) as usize;
+            let index =
+                (GAMMA_DEFAULT[0] + self.mtp[0][c]).clamp(0, VT_VOLTAGE.len() as i64 - 1) as usize;
             p[0][c] = VREG - VREG * VT_VOLTAGE[index] / FORMULA[0].1;
         }
         for iv in (1..IV).rev() {
@@ -142,7 +160,8 @@ impl Calibration {
                 } else {
                     (p[0][c], p[0][c] - p[iv + 1][c])
                 };
-                p[iv][c] = t1 - t2 * (GAMMA_DEFAULT[iv] + self.mtp[iv][c] + numerator) / denominator;
+                p[iv][c] =
+                    t1 - t2 * (GAMMA_DEFAULT[iv] + self.mtp[iv][c] + numerator) / denominator;
             }
         }
         p
@@ -154,7 +173,11 @@ impl Calibration {
         for iv in (1..IV).rev() {
             let count = (IV_GRAY[iv] - IV_GRAY[iv - 1]) as i64;
             for c in 0..3 {
-                let diff = if iv == 1 { VREG - p[1][c] } else { p[iv - 1][c] - p[iv][c] };
+                let diff = if iv == 1 {
+                    VREG - p[1][c]
+                } else {
+                    p[iv - 1][c] - p[iv][c]
+                };
                 for i in 0..count {
                     o[IV_GRAY[iv] - i as usize][c] = p[iv][c] + diff * i / count;
                 }
@@ -191,8 +214,13 @@ impl Calibration {
         let curve = &CURVE_POINTS[LEVEL_CURVE[level] as usize];
         let mut m = [[0i64; 3]; IV];
         for iv in 1..IV {
-            let luminance = if iv == IV - 1 { base * 10_000 } else { (base * curve[iv] + 50) / 100 };
-            let gray = (Self::nearest_gray(luminance) as i64 + OFFSET_GRAY[level][iv] as i64).clamp(0, 255);
+            let luminance = if iv == IV - 1 {
+                base * 10_000
+            } else {
+                (base * curve[iv] + 50) / 100
+            };
+            let gray = (Self::nearest_gray(luminance) as i64 + OFFSET_GRAY[level][iv] as i64)
+                .clamp(0, 255);
             m[iv] = o[gray as usize];
         }
         m[0] = p[0];
@@ -207,7 +235,9 @@ impl Calibration {
                 } else {
                     (m[0][c] - m[iv][c], m[0][c] - m[iv + 1][c])
                 };
-                codes[iv][c] = (t1 + 1) * denominator / if t2 == 0 { 1 } else { t2 } - numerator - self.mtp[iv][c]
+                codes[iv][c] = (t1 + 1) * denominator / if t2 == 0 { 1 } else { t2 }
+                    - numerator
+                    - self.mtp[iv][c]
                     + OFFSET_COLOR[level][3 * iv + c] as i64;
             }
         }
@@ -236,5 +266,8 @@ pub fn level_for_brightness(brightness: u8) -> usize {
         254..=255 => 300,
         b => b as u32,
     };
-    LEVEL_NIT[..LEVEL_COUNT].iter().rposition(|&n| n <= nit).unwrap_or(0)
+    LEVEL_NIT[..LEVEL_COUNT]
+        .iter()
+        .rposition(|&n| n <= nit)
+        .unwrap_or(0)
 }

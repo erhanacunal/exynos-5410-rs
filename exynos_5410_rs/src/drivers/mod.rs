@@ -1,8 +1,10 @@
 //! Peripheral drivers.
 
-pub mod display;
+pub mod bcm4335;
 pub mod combiner;
+pub mod display;
 pub mod dsim;
+pub mod dw_mmc;
 pub mod eint;
 pub mod fimd;
 pub mod gic;
@@ -12,12 +14,13 @@ pub mod i2c;
 pub mod i2c_gpio;
 pub mod max17048;
 pub mod max77803;
-pub mod mmc;
 pub mod mct;
+pub mod mmc;
 pub mod pmu;
 pub mod pwm;
 pub mod s2mps11;
 pub mod s6e8fa0;
+pub mod sdio;
 pub mod synaptics;
 pub mod touchkey;
 pub mod uart;

@@ -13,7 +13,21 @@ bootloader left it first, then after our own setup) and has keys for each action
 
 ## Next
 
-1. **eMMC, faster and as files.** Reads work (polled, FIFO); next:
+1. **WiFi (BCM4335).** SDIO 4-bit on DW MMC channel 1 (`board-universal5410-wlan.c`,
+   `drivers/net/wireless/bcmdhd/`, `CONFIG_BCM4335`). Steps:
+   - the SDIO host on channel 1 (`drivers::dw_mmc`, card clock from the 24 MHz crystal, up to
+     12 MHz) and the card protocol (`drivers::sdio`, from the 4412 sibling crate), power through
+     `WLAN_EN` GPJ2(2) with the kernel's B0 `BT_EN` workaround; `wifi_test` reads the CCCR, the
+     CIS's manufacturer, the chip ID and its cores (`drivers::bcm4335`). Written, not yet run;
+   - the firmware download: this chip runs its firmware on an ARM Cortex-R4 with its own RAM,
+     unlike the 4334's Cortex-M3 (Linux `brcmf_chip_cr4_set_active`, the reset vector written
+     at RAM 0); firmware `bcmdhd_sta.bin` (B0) or `bcmdhd_sta.bin_a0` (A0) and the module's
+     `nvram_net.txt*` variant (`dhd_custom_sec.c` picks it from the CIS vendor);
+   - then the 4412 crate's frame, ioctl, scan, join and WPA layers.
+   - The firmware is Broadcom's and is not committed (`firmware/` is ignored). Its place on the
+     phone is the eMMC's CACHE partition, read as ext4 (the 4412 crate has a reader to port);
+     until then it is loaded another way (built in from `firmware/wifi/`, or over UART).
+2. **eMMC, faster and as files.** Reads work (polled, FIFO); next:
    - the read rate (`emmc_test` key `t`), then the IDMAC (DMA) read path of the Exynos 4412
      sibling crate's driver, with cache maintenance around the buffer;
    - a filesystem to load data from: the 4412 crate has FAT and ext4 readers; which partition

@@ -73,7 +73,8 @@ pub enum StartError {
     BootTimeout,
 }
 
-static ENTRIES: [AtomicPtr<()>; soc::CPU_COUNT] = [const { AtomicPtr::new(ptr::null_mut()) }; soc::CPU_COUNT];
+static ENTRIES: [AtomicPtr<()>; soc::CPU_COUNT] =
+    [const { AtomicPtr::new(ptr::null_mut()) }; soc::CPU_COUNT];
 static ONLINE: [AtomicBool; soc::CPU_COUNT] = [const { AtomicBool::new(false) }; soc::CPU_COUNT];
 
 unsafe extern "C" {
@@ -107,7 +108,10 @@ extern "C" fn secondary_rust(cpu: usize) -> ! {
 
 /// Whether a core has reported in. Core 0 always has.
 pub fn is_online(cpu: usize) -> bool {
-    cpu == 0 || ONLINE.get(cpu).is_some_and(|flag| flag.load(Ordering::Acquire))
+    cpu == 0
+        || ONLINE
+            .get(cpu)
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
 }
 
 /// The PMU index of core `cpu` of the cluster this runs on.
@@ -171,12 +175,19 @@ pub fn start_cpu(cpu: usize, entry: fn(usize) -> !) -> Result<(), StartError> {
 
     let begin = mct.micros();
     while mct.micros() - begin < BOOT_TIMEOUT_US {
-        mmio::write(BOOT_ADDRESS, __exynos_secondary_entry as *const () as usize as u32);
+        mmio::write(
+            BOOT_ADDRESS,
+            __exynos_secondary_entry as *const () as usize as u32,
+        );
         cpu::sev();
         if is_online(cpu) {
             return Ok(());
         }
         mct.delay_us(BOOT_RETRY_US);
     }
-    if is_online(cpu) { Ok(()) } else { Err(StartError::BootTimeout) }
+    if is_online(cpu) {
+        Ok(())
+    } else {
+        Err(StartError::BootTimeout)
+    }
 }

@@ -96,7 +96,9 @@ pub fn dispatch() {
     while let Some(irq) = gic.acknowledge() {
         taken = true;
         let index = irq.id() as usize;
-        let handler = HANDLERS.get(index).map_or(0, |slot| slot.load(Ordering::Acquire));
+        let handler = HANDLERS
+            .get(index)
+            .map_or(0, |slot| slot.load(Ordering::Acquire));
         if handler != 0 {
             COUNTS[index].fetch_add(1, Ordering::Relaxed);
             // SAFETY: the slot only ever holds 0 or a `Handler` stored by `register`.
@@ -116,12 +118,17 @@ pub fn dispatch() {
 
 /// How many times interrupt `id`'s handler ran.
 pub fn count(id: u16) -> u32 {
-    COUNTS.get(id as usize).map_or(0, |c| c.load(Ordering::Relaxed))
+    COUNTS
+        .get(id as usize)
+        .map_or(0, |c| c.load(Ordering::Relaxed))
 }
 
 /// Interrupts taken with no handler (each then disabled), and the last one's ID.
 pub fn unhandled() -> (u32, u16) {
-    (UNHANDLED.load(Ordering::Relaxed), LAST_UNHANDLED.load(Ordering::Relaxed) as u16)
+    (
+        UNHANDLED.load(Ordering::Relaxed),
+        LAST_UNHANDLED.load(Ordering::Relaxed) as u16,
+    )
 }
 
 /// IRQ exceptions with nothing pending at the GIC.

@@ -15,7 +15,12 @@ fn panic(info: &PanicInfo<'_>) -> ! {
         PANICKING.store(true, Ordering::Relaxed);
         match info.location() {
             Some(location) => {
-                println!("\n*** CPU{} panic at {}:{}", cpu::id(), location.file(), location.line());
+                println!(
+                    "\n*** CPU{} panic at {}:{}",
+                    cpu::id(),
+                    location.file(),
+                    location.line()
+                );
             }
             None => println!("\n*** CPU{} panic", cpu::id()),
         }

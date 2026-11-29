@@ -38,6 +38,9 @@ cite its files.
   - `drivers::max17048`: the fuel gauge on its bit-banged bus (voltage, state of charge)
   - `drivers::mmc`, `gpt`, `crc32`: the eMMC through DW MMC channel 0 as SBOOT leaves it (reading
     commands only, polled), the GUID partition table, zlib's CRC-32
+  - `drivers::{dw_mmc, sdio, bcm4335}`: DW MMC channel 1 set up from reset as an SDIO host
+    (polled), the SDIO card protocol, and the BCM4335 WiFi chip's power, card start, backplane,
+    ID and cores (no firmware yet)
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
   ATAGS, PMU core states, keys), then turns the MMU on and measures memory
@@ -57,6 +60,8 @@ cite its files.
   pattern, the strength in steps
 - `battery_test/`: reads the fuel gauge and the charger every 5 s, writing nothing
 - `emmc_test/`: reads the eMMC: status, `EXT_CSD`, the GPT, a checksum of each partition's start
+- `wifi_test/`: powers the WiFi chip, starts its SDIO card, reads its CCCR, CIS manufacturer,
+  chip ID and cores
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART

@@ -32,6 +32,10 @@ pub const GPB2: Bank = Bank::at(soc::GPIO_RT_BASE + 0xA0);
 /// GPB3, "right top" +0xC0: I2C0, the touch screen's bus, on pins 0 (SDA) and 1 (SCL)
 /// (`GPIO_TSP_SDA_18V`/`SCL`, `gpio-exynos5410-3g-rev00.h:48`).
 pub const GPB3: Bank = Bank::at(soc::GPIO_RT_BASE + 0xC0);
+/// GPC1, "right top" +0x120 (after GPC0 and GPC3): the WiFi chip's SDIO bus on DW MMC channel 1,
+/// clock pin 0, command pin 1, data pins 3-6 (`GPIO_WLAN_SDIO_*`, function 2,
+/// `gpio-exynos5410-3g-rev00.h:63-74`).
+pub const GPC1: Bank = Bank::at(soc::GPIO_RT_BASE + 0x120);
 /// GPF1, "right top" +0x200: pin 6 enables the panel's MIPI 1.8 V (`GPIO_MIPI_18V_EN`).
 pub const GPF1: Bank = Bank::at(soc::GPIO_RT_BASE + 0x200);
 /// GPG0, "right top" +0x220: pin 6 is `GPIO_OLED_ID`.
@@ -47,6 +51,9 @@ pub const GPK1: Bank = Bank::at(soc::GPIO_LB_BASE + 0xC0);
 /// GPK2, "left bottom" +0xE0: the MAX77803's bit-banged bus, clock on pin 0 and data on pin 1
 /// (`GPIO_IF_PMIC_SCL`/`SDA`, `gpio-exynos5410-3g-rev00.h:225`).
 pub const GPK2: Bank = Bank::at(soc::GPIO_LB_BASE + 0xE0);
+/// GPJ2, "left bottom" +0x40: pin 2 enables the WiFi chip (`GPIO_WLAN_EN`), pin 5 its Bluetooth
+/// half (`GPIO_BT_EN`), `gpio-exynos5410-3g-rev00.h:188,192`.
+pub const GPJ2: Bank = Bank::at(soc::GPIO_LB_BASE + 0x40);
 /// GPJ1, "left bottom" +0x20 (`exynos5410_gpios_LB`): pin 0 is the panel's reset, `GPIO_MLCD_RST`.
 pub const GPJ1: Bank = Bank::at(soc::GPIO_LB_BASE + 0x20);
 
@@ -97,6 +104,21 @@ pub enum Pull {
     Down = 1,
     /// Pull-up.
     Up = 3,
+}
+
+/// Output drive strength, the `DRV` register's two bits per pin (`S5P_GPIO_DRVSTR_LV1`..`4`,
+/// `plat-samsung/include/plat/gpio-cfg.h:196-199`: 1x, 2x, 3x, 4x).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Drive {
+    /// `LV1`.
+    X1 = 0,
+    /// `LV2`.
+    X2 = 2,
+    /// `LV3`.
+    X3 = 1,
+    /// `LV4`.
+    X4 = 3,
 }
 
 /// One pin.
@@ -166,6 +188,12 @@ impl Pin {
         mmio::modify(self.con(), 0xF << shift, (function & 0xF) << shift);
         let shift = u32::from(self.n) * 2;
         mmio::modify(self.pud(), 3 << shift, (pull as u32) << shift);
+    }
+
+    /// Sets the pin's output drive strength.
+    pub fn set_drive(&self, drive: Drive) {
+        let shift = u32::from(self.n) * 2;
+        mmio::modify(self.bank.base + 0xC, 3 << shift, (drive as u32) << shift);
     }
 
     /// The pull bits (`PUD`) of the pin: 0 none, 1 down, 3 up.

@@ -210,7 +210,10 @@ impl Hsi2c {
     }
 
     fn fail(&self) -> Error {
-        let error = Error::Timeout { trans_status: self.read_reg(TRANS_STATUS), fifo_status: self.read_reg(FIFO_STATUS) };
+        let error = Error::Timeout {
+            trans_status: self.read_reg(TRANS_STATUS),
+            fifo_status: self.read_reg(FIFO_STATUS),
+        };
         self.reset();
         error
     }

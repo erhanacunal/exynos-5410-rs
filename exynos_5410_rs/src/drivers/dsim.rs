@@ -159,8 +159,17 @@ pub struct VideoTiming {
 
 /// The GT-I9500's panel: `dsim_lcd_info` for `CONFIG_LCD_MIPI_S6E8FA0`. `HFP_DSIM` is
 /// `40 * 109.5 / 133`, 32 in integer arithmetic.
-pub const GT_I9500_TIMING: VideoTiming =
-    VideoTiming { width: 1080, height: 1920, hfp: 32, hbp: 16, hsa: 10, vbp: 3, vsa: 1, stable_vfp: 1, cmd_allow: 6 };
+pub const GT_I9500_TIMING: VideoTiming = VideoTiming {
+    width: 1080,
+    height: 1920,
+    hfp: 32,
+    hbp: 16,
+    hsa: 10,
+    vbp: 3,
+    vsa: 1,
+    stable_vfp: 1,
+    cmd_allow: 6,
+};
 
 /// D-PHY PLL settings: `Fout = 24 MHz * M / P / 2^S`, the lanes' bit clock is twice that.
 const PLL_P: u32 = 3;
@@ -201,9 +210,15 @@ pub fn planned_registers(timing: &VideoTiming) -> [(&'static str, u32); 8] {
         ("CONFIG", config_value()),
         ("CLKCTRL", clkctrl_value()),
         ("TIMEOUT", (BTA_TIMEOUT << 16) | RX_TIMEOUT),
-        ("PLLCTRL", PLL_EN | (PLL_P << 13) | (PLL_M << 4) | (PLL_S << 1)),
+        (
+            "PLLCTRL",
+            PLL_EN | (PLL_P << 13) | (PLL_M << 4) | (PLL_S << 1),
+        ),
         ("MDRESOL", (1 << 31) | (timing.height << 16) | timing.width),
-        ("MVPORCH", (timing.cmd_allow << 28) | (timing.stable_vfp << 16) | timing.vbp),
+        (
+            "MVPORCH",
+            (timing.cmd_allow << 28) | (timing.stable_vfp << 16) | timing.vbp,
+        ),
         ("MHPORCH", (timing.hfp << 16) | timing.hbp),
         ("MSYNC", (timing.vsa << 22) | timing.hsa),
     ]
@@ -271,7 +286,11 @@ impl Dsim {
 
         // s5p_mipi_dsi_set_clock
         modify(CLKCTRL, BYTE_CLK_SRC_MASK, 0);
-        modify(PLLCTRL, 0x7FFFF << 1, (PLL_P << 13) | (PLL_M << 4) | (PLL_S << 1));
+        modify(
+            PLLCTRL,
+            0x7FFFF << 1,
+            (PLL_P << 13) | (PLL_M << 4) | (PLL_S << 1),
+        );
         modify(PLLCTRL, (0xF << 28) | (0x7 << 20), 0);
         write(PLLTMR, PLL_STABLE_TIME);
         write(PHYCTRL, 0x0AF);
@@ -306,7 +325,11 @@ impl Dsim {
                 return Err(Error::NotStopState(status));
             }
         }
-        modify(ESCMODE, 0x7FF << STOP_STATE_CNT_SHIFT, STOP_HOLDING_COUNT << STOP_STATE_CNT_SHIFT);
+        modify(
+            ESCMODE,
+            0x7FF << STOP_STATE_CNT_SHIFT,
+            STOP_HOLDING_COUNT << STOP_STATE_CNT_SHIFT,
+        );
         modify(TIMEOUT, 0xFF << 16, BTA_TIMEOUT << 16);
         modify(TIMEOUT, 0xFFFF, RX_TIMEOUT);
 
@@ -322,13 +345,29 @@ impl Dsim {
         // s5p_mipi_dsi_set_data_transfer_mode(0): commands in high speed
         modify(ESCMODE, CMD_LPDT_LP, 0);
         // s5p_mipi_dsi_set_display_mode
-        modify(MVPORCH, 0xFFFF_FFFF, (timing.cmd_allow << 28) | (timing.stable_vfp << 16) | timing.vbp);
+        modify(
+            MVPORCH,
+            0xFFFF_FFFF,
+            (timing.cmd_allow << 28) | (timing.stable_vfp << 16) | timing.vbp,
+        );
         modify(MHPORCH, 0xFFFF_FFFF, (timing.hfp << 16) | timing.hbp);
-        modify(MSYNC, (0x3FF << 22) | 0xFFFF, (timing.vsa << 22) | timing.hsa);
+        modify(
+            MSYNC,
+            (0x3FF << 22) | 0xFFFF,
+            (timing.vsa << 22) | timing.hsa,
+        );
         modify(MDRESOL, 1 << 31, 0);
-        modify(MDRESOL, (0x7FF << 16) | 0x7FF, (timing.height << 16) | timing.width);
+        modify(
+            MDRESOL,
+            (0x7FF << 16) | 0x7FF,
+            (timing.height << 16) | timing.width,
+        );
         modify(MDRESOL, 0, 1 << 31);
-        modify(CONFIG, (3 << 26) | (1 << 25) | (3 << 18) | (7 << 12) | (3 << 16) | (7 << 8), (1 << 26) | (1 << 25) | (7 << 12));
+        modify(
+            CONFIG,
+            (3 << 26) | (1 << 25) | (3 << 18) | (7 << 12) | (3 << 16) | (7 << 8),
+            (1 << 26) | (1 << 25) | (7 << 12),
+        );
         // s5p_mipi_dsi_set_hs_enable
         modify(ESCMODE, TX_LPDT_LP | CMD_LPDT_LP, 0);
         modify(CLKCTRL, 0, TX_REQUEST_HSCLK);
@@ -341,7 +380,11 @@ impl Dsim {
     /// Requests the continuous high-speed clock on the clock lane (`CLKCTRL.TX_REQUEST_HSCLK`),
     /// or lets the lane go back to LP-11, waiting 1 ms.
     pub fn set_hs_clock(&self, on: bool) {
-        modify(CLKCTRL, TX_REQUEST_HSCLK, if on { TX_REQUEST_HSCLK } else { 0 });
+        modify(
+            CLKCTRL,
+            TX_REQUEST_HSCLK,
+            if on { TX_REQUEST_HSCLK } else { 0 },
+        );
         Mct::new().delay_ms(1);
     }
 
@@ -354,12 +397,27 @@ impl Dsim {
     /// `RXFIFO` word; the DSI specification's order).
     pub fn error_names(word: u32) -> impl Iterator<Item = &'static str> {
         const NAMES: [&str; 16] = [
-            "SoT", "SoT sync", "EoT sync", "escape entry", "LP transmit sync", "HS receive timeout", "false control",
-            "contention", "ECC single", "ECC multi", "checksum", "unknown type", "invalid VC", "invalid length", "reserved",
+            "SoT",
+            "SoT sync",
+            "EoT sync",
+            "escape entry",
+            "LP transmit sync",
+            "HS receive timeout",
+            "false control",
+            "contention",
+            "ECC single",
+            "ECC multi",
+            "checksum",
+            "unknown type",
+            "invalid VC",
+            "invalid length",
+            "reserved",
             "protocol violation",
         ];
         let bits = (word >> 8) & 0xFFFF;
-        (0..16).filter(move |b| bits >> b & 1 != 0).map(|b| NAMES[b])
+        (0..16)
+            .filter(move |b| bits >> b & 1 != 0)
+            .map(|b| NAMES[b])
     }
 
     fn wait_header_fifo(&self) -> Result<(), Error> {
@@ -380,7 +438,9 @@ impl Dsim {
         write(INTSRC, 1 << 24);
         Mct::new().delay_us(wait_us);
         let frame_done = read(INTSRC) & (1 << 24) != 0;
-        let idle = (0..samples).filter(|_| read(STATUS) & STOP_STATE_DAT == STOP_STATE_DAT).count() as u32;
+        let idle = (0..samples)
+            .filter(|_| read(STATUS) & STOP_STATE_DAT == STOP_STATE_DAT)
+            .count() as u32;
         (frame_done, idle)
     }
 
@@ -395,7 +455,10 @@ impl Dsim {
                 self.wait_header_fifo()
             }
             2 => {
-                write(PKTHDR, (u32::from(bytes[1]) << 16) | (u32::from(bytes[0]) << 8) | 0x15);
+                write(
+                    PKTHDR,
+                    (u32::from(bytes[1]) << 16) | (u32::from(bytes[0]) << 8) | 0x15,
+                );
                 self.wait_header_fifo()
             }
             len => {
@@ -410,7 +473,10 @@ impl Dsim {
                     }
                     write(PAYLOAD, word);
                 }
-                write(PKTHDR, ((len as u32 >> 8) << 16) | ((len as u32 & 0xFF) << 8) | 0x39);
+                write(
+                    PKTHDR,
+                    ((len as u32 >> 8) << 16) | ((len as u32 & 0xFF) << 8) | 0x39,
+                );
                 let mct = Mct::new();
                 let begin = mct.micros();
                 while read(INTSRC) & SFR_PL_FIFO_EMPTY == 0 {
@@ -424,7 +490,10 @@ impl Dsim {
     }
 
     fn short_packet(&self, data_type: u8, b0: u8, b1: u8) -> Result<(), Error> {
-        write(PKTHDR, (u32::from(b1) << 16) | (u32::from(b0) << 8) | u32::from(data_type));
+        write(
+            PKTHDR,
+            (u32::from(b1) << 16) | (u32::from(b0) << 8) | u32::from(data_type),
+        );
         self.wait_header_fifo()
     }
 
@@ -484,7 +553,11 @@ impl Dsim {
                     return Err(Error::ReadError(word));
                 }
                 0x11 | 0x21 | 0x12 | 0x22 => {
-                    let n = if matches!(word & 0xFF, 0x11 | 0x21) { 1 } else { 2 };
+                    let n = if matches!(word & 0xFF, 0x11 | 0x21) {
+                        1
+                    } else {
+                        2
+                    };
                     let n = n.min(buffer.len());
                     for (i, byte) in buffer.iter_mut().take(n).enumerate() {
                         *byte = (word >> (8 + 8 * i)) as u8;

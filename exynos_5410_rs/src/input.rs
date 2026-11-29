@@ -114,7 +114,12 @@ pub struct Config {
 impl Default for Config {
     /// Everything.
     fn default() -> Self {
-        Self { touch: true, touch_keys: true, buttons: true, console: true }
+        Self {
+            touch: true,
+            touch_keys: true,
+            buttons: true,
+            console: true,
+        }
     }
 }
 
@@ -252,7 +257,11 @@ fn f01_and_f12(touch: &Touch) -> Result<(Function, F12, u8), &'static str> {
     let f12_function = find(0x12).ok_or("no F12")?;
     let f12 = touch.setup_f12(&f12_function).map_err(|_| "F12 setup")?;
     let bit = f12_function.interrupt_bit;
-    let mask = if bit < 8 { (((1u16 << f12_function.interrupt_sources) - 1) << bit) as u8 } else { 0xFF };
+    let mask = if bit < 8 {
+        (((1u16 << f12_function.interrupt_sources) - 1) << bit) as u8
+    } else {
+        0xFF
+    };
     Ok((f01, f12, mask))
 }
 
@@ -276,7 +285,10 @@ impl Input {
             fingers: [Finger::default(); MAX_FINGERS],
             buttons_down: [false; BUTTONS.len()],
             touch_keys_down: [false; 2],
-            queue: [Event { time_us: 0, kind: EventKind::Console(0) }; QUEUE],
+            queue: [Event {
+                time_us: 0,
+                kind: EventKind::Console(0),
+            }; QUEUE],
             head: 0,
             len: 0,
             errors: Errors::default(),
@@ -290,7 +302,12 @@ impl Input {
         };
 
         if config.touch {
-            input.started.touch = match input.touch.power_on().map_err(|_| "power on").and_then(|()| f01_and_f12(&input.touch)) {
+            input.started.touch = match input
+                .touch
+                .power_on()
+                .map_err(|_| "power on")
+                .and_then(|()| f01_and_f12(&input.touch))
+            {
                 Ok(state) => {
                     input.touch_state = Some(state);
                     let line = synaptics::ATTENTION_LINE;
@@ -350,7 +367,10 @@ impl Input {
 
     /// What went wrong so far.
     pub fn errors(&self) -> Errors {
-        Errors { console_dropped: RX_DROPPED.load(Ordering::Relaxed), ..self.errors }
+        Errors {
+            console_dropped: RX_DROPPED.load(Ordering::Relaxed),
+            ..self.errors
+        }
     }
 
     /// Turns the touch keys' LEDs on or off.
@@ -366,7 +386,10 @@ impl Input {
         match button {
             Button::Menu => self.touch_keys_down[0],
             Button::Back => self.touch_keys_down[1],
-            _ => BUTTONS.iter().position(|&(b, _, _)| b == button).is_some_and(|i| self.buttons_down[i]),
+            _ => BUTTONS
+                .iter()
+                .position(|&(b, _, _)| b == button)
+                .is_some_and(|i| self.buttons_down[i]),
         }
     }
 
@@ -381,7 +404,10 @@ impl Input {
             return;
         }
         let index = (self.head + self.len) % QUEUE;
-        self.queue[index] = Event { time_us: self.mct.micros(), kind };
+        self.queue[index] = Event {
+            time_us: self.mct.micros(),
+            kind,
+        };
         self.len += 1;
     }
 
@@ -431,7 +457,10 @@ impl Input {
                 let down = !line.pin().read();
                 if down != self.buttons_down[i] {
                     self.buttons_down[i] = down;
-                    self.push(EventKind::Button { button: *button, pressed: down });
+                    self.push(EventKind::Button {
+                        button: *button,
+                        pressed: down,
+                    });
                 }
             }
         }
@@ -447,7 +476,10 @@ impl Input {
                     };
                     if self.touch_keys_down[i] != event.pressed {
                         self.touch_keys_down[i] = event.pressed;
-                        self.push(EventKind::Button { button, pressed: event.pressed });
+                        self.push(EventKind::Button {
+                            button,
+                            pressed: event.pressed,
+                        });
                     }
                 }
             }
@@ -456,7 +488,9 @@ impl Input {
     }
 
     fn read_touch(&mut self) {
-        let Some((f01, f12, mask)) = self.touch_state else { return };
+        let Some((f01, f12, mask)) = self.touch_state else {
+            return;
+        };
         let status = match self.touch.interrupt_status(&f01) {
             Ok(status) => status,
             Err(_) => {
@@ -481,7 +515,12 @@ impl Input {
                 _ => continue,
             };
             let at = if after.is_down() { after } else { before };
-            self.push(EventKind::Touch { slot: slot as u8, phase, x: at.x, y: at.y });
+            self.push(EventKind::Touch {
+                slot: slot as u8,
+                phase,
+                x: at.x,
+                y: at.y,
+            });
         }
         self.fingers = now;
     }

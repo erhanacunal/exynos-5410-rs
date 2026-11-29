@@ -67,7 +67,9 @@ fn word(address: usize) -> u32 {
 
 fn in_dram(address: usize, len: usize) -> bool {
     address >= soc::DRAM_BASE
-        && address.checked_add(len).is_some_and(|end| end <= soc::DRAM_BASE + soc::DRAM_SIZE)
+        && address
+            .checked_add(len)
+            .is_some_and(|end| end <= soc::DRAM_BASE + soc::DRAM_SIZE)
 }
 
 impl Atags {
@@ -77,7 +79,10 @@ impl Atags {
         if !address.is_multiple_of(4) || !in_dram(address, 8) || word(address + 4) != ATAG_CORE {
             return None;
         }
-        Some(Self { next: address, seen: 0 })
+        Some(Self {
+            next: address,
+            seen: 0,
+        })
     }
 
     /// The command line, if the list has one.
@@ -107,8 +112,14 @@ impl Iterator for Atags {
         self.seen += 1;
         Some(match number {
             ATAG_CORE => Tag::Core,
-            ATAG_MEM if data_words >= 2 => Tag::Mem { size: word(data), start: word(data + 4) },
-            ATAG_INITRD2 if data_words >= 2 => Tag::Initrd { start: word(data), size: word(data + 4) },
+            ATAG_MEM if data_words >= 2 => Tag::Mem {
+                size: word(data),
+                start: word(data + 4),
+            },
+            ATAG_INITRD2 if data_words >= 2 => Tag::Initrd {
+                start: word(data),
+                size: word(data + 4),
+            },
             ATAG_SERIAL if data_words >= 2 => Tag::Serial(word(data), word(data + 4)),
             ATAG_REVISION if data_words >= 1 => Tag::Revision(word(data)),
             ATAG_CMDLINE => {

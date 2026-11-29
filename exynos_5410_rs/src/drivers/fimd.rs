@@ -95,7 +95,8 @@ pub struct Timing {
 impl Timing {
     /// Pixel clocks per frame, blanking included.
     pub fn pixels_per_frame(&self) -> u32 {
-        (self.width + self.hbp + self.hfp + self.hsw) * (self.height + self.vbp + self.vfp + self.vsw)
+        (self.width + self.hbp + self.hfp + self.hsw)
+            * (self.height + self.vbp + self.vfp + self.vsw)
     }
 }
 
@@ -233,7 +234,11 @@ impl Window {
 
     /// `VIDWxxADD0B0`, `VIDWxxADD1B0`, `VIDWxxADD2`: buffer start, end, and line size.
     pub fn buffer_registers(&self) -> (u32, u32, u32) {
-        (reg(buf_start(self.0)), reg(buf_end(self.0)), reg(buf_size(self.0)))
+        (
+            reg(buf_start(self.0)),
+            reg(buf_end(self.0)),
+            reg(buf_size(self.0)),
+        )
     }
 
     /// Whether the window is on: `WINCONx.ENWIN`, and its DMA channel in `SHADOWCON`.
@@ -320,7 +325,12 @@ impl Framebuffer {
     ///
     /// If the buffer is not in the Non-secure DRAM: its registers are wrong.
     pub fn fill_rect(&self, x: u32, y: u32, width: u32, height: u32, color: u32) {
-        assert!(self.in_dram(), "framebuffer {:#x}+{:#x} is not in DRAM", self.base, self.len());
+        assert!(
+            self.in_dram(),
+            "framebuffer {:#x}+{:#x} is not in DRAM",
+            self.base,
+            self.len()
+        );
         let x1 = x.saturating_add(width).min(self.width);
         let y1 = y.saturating_add(height).min(self.height);
         for row in y.min(y1)..y1 {
@@ -350,7 +360,10 @@ impl Framebuffer {
         let y0 = y.min(self.height);
         let y1 = y.saturating_add(height).min(self.height);
         if mmu::is_enabled() && y1 > y0 {
-            mmu::clean_dcache_range(self.base + y0 as usize * self.stride, (y1 - y0) as usize * self.stride);
+            mmu::clean_dcache_range(
+                self.base + y0 as usize * self.stride,
+                (y1 - y0) as usize * self.stride,
+            );
         }
     }
 }
@@ -424,8 +437,16 @@ const GATE_FIMD1: u32 = (0x7 << 10) | 1;
 
 /// The GT-I9500's video timing as FIMD sees it, from the board file
 /// (`board-universal5410-display.c:149`; measured: what SBOOT programs).
-pub const GT_I9500_TIMING: Timing =
-    Timing { width: 1080, height: 1920, hbp: 16, hfp: 40, hsw: 10, vbp: 3, vfp: 12, vsw: 1 };
+pub const GT_I9500_TIMING: Timing = Timing {
+    width: 1080,
+    height: 1920,
+    hbp: 16,
+    hfp: 40,
+    hsw: 10,
+    vbp: 3,
+    vfp: 12,
+    vsw: 1,
+};
 
 /// Where FIMD1's output goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -446,14 +467,22 @@ fn vidtcon_values(t: &Timing) -> [u32; 3] {
     [
         ((t.vbp - 1) << 16) | ((t.vfp - 1) << 8) | (t.vsw - 1),
         ((t.hbp - 1) << 16) | ((t.hfp - 1) << 8) | (t.hsw - 1),
-        (((t.height - 1) & 0x7FF) << 11) | ((t.width - 1) & 0x7FF) | e(t.height - 1, 23) | e(t.width - 1, 22),
+        (((t.height - 1) & 0x7FF) << 11)
+            | ((t.width - 1) & 0x7FF)
+            | e(t.height - 1, 23)
+            | e(t.width - 1, 22),
     ]
 }
 
 fn vidcon0_value(path: Path) -> u32 {
     // RGB output, CLKVAL 0 (the pixel clock is sclk_fimd itself), as SBOOT leaves it
     // (measured 0x00010023 running). VCLK_FREE: IELCD's setup (`s3c_ielcd_setup`).
-    VIDCON0_CLKVALUP | if path == Path::Mdnie { VIDCON0_VCLK_FREE } else { 0 }
+    VIDCON0_CLKVALUP
+        | if path == Path::Mdnie {
+            VIDCON0_VCLK_FREE
+        } else {
+            0
+        }
 }
 
 fn coordinates(x: u32, y: u32) -> u32 {
@@ -463,20 +492,36 @@ fn coordinates(x: u32, y: u32) -> u32 {
 fn buffer_size_value(fb: &Framebuffer) -> u32 {
     let page = fb.width * 4;
     let offset = fb.stride as u32 - page;
-    ((offset & 0x1FFF) << 13) | (page & 0x1FFF) | (((offset >> 13) & 1) << 27) | (((page >> 13) & 1) << 26)
+    ((offset & 0x1FFF) << 13)
+        | (page & 0x1FFF)
+        | (((offset >> 13) & 1) << 27)
+        | (((page >> 13) & 1) << 26)
 }
 
 /// The registers [`init`] writes for `window` scanning out `fb` with `timing`, with their
 /// values, to compare with what the bootloader left. Offsets in FIMD1, except the clocks.
-pub fn planned_registers(timing: &Timing, window: Window, fb: &Framebuffer, path: Path) -> [PlannedRegister; 15] {
+pub fn planned_registers(
+    timing: &Timing,
+    window: Window,
+    fb: &Framebuffer,
+    path: Path,
+) -> [PlannedRegister; 15] {
     let w = window.index();
     let f = soc::FIMD1_BASE;
     let [t0, t1, t2] = vidtcon_values(timing);
     let (src, div) = (mmio::read(CLKSRC_DISP1_0), mmio::read(CLKDIV_DISP1_0));
     let d = SCLK_DIVIDER - 1;
     [
-        ("CLKSRC_DISP1_0", CLKSRC_DISP1_0, (src & !0xFF) | SCLK_SOURCE_MPLL_BPLL | (SCLK_SOURCE_MPLL_BPLL << 4)),
-        ("CLKDIV_DISP1_0", CLKDIV_DISP1_0, (div & !0xFF) | d | (d << 4)),
+        (
+            "CLKSRC_DISP1_0",
+            CLKSRC_DISP1_0,
+            (src & !0xFF) | SCLK_SOURCE_MPLL_BPLL | (SCLK_SOURCE_MPLL_BPLL << 4),
+        ),
+        (
+            "CLKDIV_DISP1_0",
+            CLKDIV_DISP1_0,
+            (div & !0xFF) | d | (d << 4),
+        ),
         ("VIDCON0", f + VIDCON0, vidcon0_value(path) | VIDCON0_ENVID),
         ("VIDCON1", f + VIDCON1, VIDCON1_INV_VCLK | VIDCON1_VCLK_RUN),
         ("VIDTCON0", f + VIDTCON0, t0),
@@ -485,11 +530,23 @@ pub fn planned_registers(timing: &Timing, window: Window, fb: &Framebuffer, path
         ("SHADOWCON", f + SHADOWCON, 1 << w),
         ("WINCON", f + wincon(w), WINCON_24BPP | WINCON_ENWIN),
         ("VIDOSD_A", f + vidosd(w), coordinates(0, 0)),
-        ("VIDOSD_B", f + vidosd(w) + 4, coordinates(timing.width - 1, timing.height - 1)),
+        (
+            "VIDOSD_B",
+            f + vidosd(w) + 4,
+            coordinates(timing.width - 1, timing.height - 1),
+        ),
         ("BUF_START", f + buf_start(w), fb.base as u32),
         ("BUF_END", f + buf_end(w), (fb.base + fb.len()) as u32),
         ("BUF_SIZE", f + buf_size(w), buffer_size_value(fb)),
-        ("DP_MIE_CLKCON", f + DP_MIE_CLKCON, if path == Path::Mdnie { DP_MIE_CLKCON_MDNIE } else { 0 }),
+        (
+            "DP_MIE_CLKCON",
+            f + DP_MIE_CLKCON,
+            if path == Path::Mdnie {
+                DP_MIE_CLKCON_MDNIE
+            } else {
+                0
+            },
+        ),
     ]
 }
 
@@ -502,7 +559,10 @@ fn clear_window(w: usize) {
     write(vidosd(w), 0);
     write(vidosd(w) + 4, 0);
     write(vidosd(w) + 8, 0);
-    write(SHADOWCON, reg(SHADOWCON) & !((1 << w) | (SHADOWCON_PROTECT << w)));
+    write(
+        SHADOWCON,
+        reg(SHADOWCON) & !((1 << w) | (SHADOWCON_PROTECT << w)),
+    );
 }
 
 /// Sets FIMD1 up to scan `fb` out through `window` over the whole screen, and starts it: what
@@ -525,8 +585,16 @@ pub fn init(timing: &Timing, window: Window, fb: &Framebuffer, path: Path) {
 
     // Clocks (exynos5_fimd1_setup_clock, keep_lcd_clk)
     mmio::modify(CLKGATE_IP_DISP1, 0, GATE_FIMD1);
-    mmio::modify(CLKSRC_DISP1_0, 0xFF, SCLK_SOURCE_MPLL_BPLL | (SCLK_SOURCE_MPLL_BPLL << 4));
-    mmio::modify(CLKDIV_DISP1_0, 0xFF, (SCLK_DIVIDER - 1) | ((SCLK_DIVIDER - 1) << 4));
+    mmio::modify(
+        CLKSRC_DISP1_0,
+        0xFF,
+        SCLK_SOURCE_MPLL_BPLL | (SCLK_SOURCE_MPLL_BPLL << 4),
+    );
+    mmio::modify(
+        CLKDIV_DISP1_0,
+        0xFF,
+        (SCLK_DIVIDER - 1) | ((SCLK_DIVIDER - 1) << 4),
+    );
     mmio::modify(CLKSRC_MASK_DISP1_0, 0, 1 | (1 << 4));
     mct.delay_us(10);
 
@@ -549,7 +617,10 @@ pub fn init(timing: &Timing, window: Window, fb: &Framebuffer, path: Path) {
     write(buf_end(w), (fb.base + fb.len()) as u32);
     write(buf_size(w), buffer_size_value(fb));
     write(vidosd(w), coordinates(0, 0));
-    write(vidosd(w) + 4, coordinates(timing.width - 1, timing.height - 1));
+    write(
+        vidosd(w) + 4,
+        coordinates(timing.width - 1, timing.height - 1),
+    );
     if w > 0 {
         // Plane alpha 1 fully opaque (vidosd_c(0, 0, 0, 0xff, 0xff, 0xff): the high nibbles here,
         // the low ones in VIDWxALPHA1), and the size in VIDOSDxD.
@@ -566,7 +637,10 @@ pub fn init(timing: &Timing, window: Window, fb: &Framebuffer, path: Path) {
     write(win_rgb_order(w), 0);
     write(winmap(w), 0);
     write(wincon(w), WINCON_24BPP | WINCON_ENWIN);
-    write(SHADOWCON, (reg(SHADOWCON) | (1 << w)) & !(SHADOWCON_PROTECT << w));
+    write(
+        SHADOWCON,
+        (reg(SHADOWCON) | (1 << w)) & !(SHADOWCON_PROTECT << w),
+    );
 
     // The path (exynos_fimd_gpio_setup_24bpp; s3c_ielcd_setup for DP_MIE_CLKCON)
     match path {
@@ -585,7 +659,12 @@ pub fn init(timing: &Timing, window: Window, fb: &Framebuffer, path: Path) {
 impl Framebuffer {
     /// A buffer of `width` by `height` pixels at `base`, lines packed (stride `width * 4`).
     pub const fn new(base: usize, width: u32, height: u32) -> Self {
-        Self { base, width, height, stride: width as usize * 4 }
+        Self {
+            base,
+            width,
+            height,
+            stride: width as usize * 4,
+        }
     }
 }
 
@@ -595,9 +674,15 @@ impl Framebuffer {
 ///
 /// If `address` is not one of them.
 pub fn planned_register(address: usize) -> u32 {
-    let clocks = [CLKSRC_DISP1_0, CLKDIV_DISP1_0, CLKSRC_MASK_DISP1_0, CLKGATE_IP_DISP1];
+    let clocks = [
+        CLKSRC_DISP1_0,
+        CLKDIV_DISP1_0,
+        CLKSRC_MASK_DISP1_0,
+        CLKGATE_IP_DISP1,
+    ];
     assert!(
-        clocks.contains(&address) || (soc::FIMD1_BASE..soc::FIMD1_BASE + 0x2_1000).contains(&address),
+        clocks.contains(&address)
+            || (soc::FIMD1_BASE..soc::FIMD1_BASE + 0x2_1000).contains(&address),
         "{:#x} is not a FIMD1 or display clock register",
         address
     );
@@ -607,7 +692,13 @@ pub fn planned_register(address: usize) -> u32 {
 /// The display clocks: `CLKSRC_DISP1_0`, `CLKSRC_MASK_DISP1_0`, `CLKDIV_DISP1_0`,
 /// `CLKGATE_IP_DISP1`.
 pub fn clocks() -> [u32; 4] {
-    [CLKSRC_DISP1_0, CLKSRC_MASK_DISP1_0, CLKDIV_DISP1_0, CLKGATE_IP_DISP1].map(mmio::read)
+    [
+        CLKSRC_DISP1_0,
+        CLKSRC_MASK_DISP1_0,
+        CLKDIV_DISP1_0,
+        CLKGATE_IP_DISP1,
+    ]
+    .map(mmio::read)
 }
 
 /// IELCD's registers (`regs-ielcd.h`): name and offset.

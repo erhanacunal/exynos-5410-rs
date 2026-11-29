@@ -30,7 +30,11 @@ pub fn mpll_con0() -> u32 {
 
 /// `mout_mpll_user`: MPLL, or the 24 MHz input if the mux (`CLKSRC_TOP2[20]`) selects it.
 pub fn mpll_user_hz() -> u32 {
-    if mmio::read(CLKSRC_TOP2) & (1 << 20) != 0 { pll35xx_hz(mpll_con0()) } else { soc::FIN_HZ }
+    if mmio::read(CLKSRC_TOP2) & (1 << 20) != 0 {
+        pll35xx_hz(mpll_con0())
+    } else {
+        soc::FIN_HZ
+    }
 }
 
 /// `aclk_66`, the clock of the peripheral bus and of HS-I2C: `mout_mpll_user` divided by

@@ -119,9 +119,16 @@ impl Eint {
     /// If `pin` is not in GPX0-GPX3.
     pub const fn of(pin: Pin) -> Self {
         let base = pin.bank().base();
-        assert!(base >= soc::GPX0_BASE && base < soc::GPX0_BASE + 0x80 && (base - soc::GPX0_BASE).is_multiple_of(0x20));
+        assert!(
+            base >= soc::GPX0_BASE
+                && base < soc::GPX0_BASE + 0x80
+                && (base - soc::GPX0_BASE).is_multiple_of(0x20)
+        );
         let bank = (base - soc::GPX0_BASE) / 0x20;
-        Self { pin, number: (bank * 8) as u8 + pin.number() }
+        Self {
+            pin,
+            number: (bank * 8) as u8 + pin.number(),
+        }
     }
 
     /// Its number, 0 to 31.
@@ -137,7 +144,11 @@ impl Eint {
     /// The GIC interrupt ID it arrives on: its combiner group's for EINT0-15, shared SPI 32
     /// for EINT16-31.
     pub const fn gic_irq(&self) -> u16 {
-        if self.number < 16 { combiner::gic_irq(EINT0_15[self.number as usize].0) } else { EINT16_31_IRQ }
+        if self.number < 16 {
+            combiner::gic_irq(EINT0_15[self.number as usize].0)
+        } else {
+            EINT16_31_IRQ
+        }
     }
 
     fn registers(&self) -> Registers {

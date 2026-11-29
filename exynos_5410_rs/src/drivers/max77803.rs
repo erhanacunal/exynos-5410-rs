@@ -244,7 +244,12 @@ impl Max77803 {
     }
 
     /// Reads `buffer.len()` consecutive registers from `reg` at `address`.
-    pub fn read_many(&self, address: u8, reg: u8, buffer: &mut [u8]) -> Result<(), i2c_gpio::Error> {
+    pub fn read_many(
+        &self,
+        address: u8,
+        reg: u8,
+        buffer: &mut [u8],
+    ) -> Result<(), i2c_gpio::Error> {
         BUS.write_read(address, &[reg], buffer)
     }
 

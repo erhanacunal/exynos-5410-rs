@@ -63,7 +63,10 @@ impl Mct {
                 return;
             }
         }
-        panic!("MCT write not applied, status mask {:#x}: is its clock running?", mask);
+        panic!(
+            "MCT write not applied, status mask {:#x}: is its clock running?",
+            mask
+        );
     }
 
     fn set_tcon(&self, value: u32) {
@@ -227,7 +230,10 @@ impl LocalTimer {
                 return;
             }
         }
-        panic!("MCT local timer {} write not applied, status mask {:#x}", self.cpu, mask);
+        panic!(
+            "MCT local timer {} write not applied, status mask {:#x}",
+            self.cpu, mask
+        );
     }
 
     /// Raises the interrupt every `period` counts of [`soc::MCT_CLOCK_HZ`], restarting the
@@ -241,10 +247,17 @@ impl LocalTimer {
         self.stop();
         mmio::write(self.reg(L_TCNTB), L_TICK_BASE_COUNT);
         self.wait_write(L_WSTAT_TCNTB);
-        mmio::write(self.reg(L_ICNTB), L_ICNTB_UPDATE | (period / L_COUNTS_PER_INTERVAL - 1));
+        mmio::write(
+            self.reg(L_ICNTB),
+            L_ICNTB_UPDATE | (period / L_COUNTS_PER_INTERVAL - 1),
+        );
         self.wait_write(L_WSTAT_ICNTB);
         mmio::write(self.reg(L_INT_ENB), L_INT_TICK);
-        mmio::modify(self.reg(L_TCON), 0, L_TCON_INT_START | L_TCON_TIMER_START | L_TCON_INTERVAL_MODE);
+        mmio::modify(
+            self.reg(L_TCON),
+            0,
+            L_TCON_INT_START | L_TCON_TIMER_START | L_TCON_INTERVAL_MODE,
+        );
         self.wait_write(L_WSTAT_TCON);
     }
 
@@ -252,7 +265,10 @@ impl LocalTimer {
     pub fn stop(&self) {
         let tcon = mmio::read(self.reg(L_TCON));
         if tcon & (L_TCON_INT_START | L_TCON_TIMER_START) != 0 {
-            mmio::write(self.reg(L_TCON), tcon & !(L_TCON_INT_START | L_TCON_TIMER_START));
+            mmio::write(
+                self.reg(L_TCON),
+                tcon & !(L_TCON_INT_START | L_TCON_TIMER_START),
+            );
             self.wait_write(L_WSTAT_TCON);
         }
     }

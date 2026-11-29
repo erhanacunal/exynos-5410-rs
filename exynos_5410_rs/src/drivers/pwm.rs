@@ -87,7 +87,11 @@ impl Pwm {
     /// Bit offset of this timer's four bits in `TCON`: timer 0 at 0 (bit 4 its dead zone), then
     /// 8, 12, 16.
     fn tcon_shift(&self) -> u32 {
-        if self.timer == 0 { 0 } else { 4 + 4 * u32::from(self.timer) }
+        if self.timer == 0 {
+            0
+        } else {
+            4 + 4 * u32::from(self.timer)
+        }
     }
 
     fn tcon_start(&self) -> u32 {

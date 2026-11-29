@@ -58,7 +58,11 @@ impl I2cGpio {
     }
 
     fn sda(&self, high: bool) {
-        if high { self.sda.set_input(Pull::None) } else { self.sda.set_output(false) }
+        if high {
+            self.sda.set_input(Pull::None)
+        } else {
+            self.sda.set_output(false)
+        }
     }
 
     fn scl_low(&self) {
@@ -180,7 +184,9 @@ impl I2cGpio {
         if bytes.is_empty() || buffer.is_empty() {
             return Err(Error::Empty);
         }
-        let result = self.send(address, bytes).and_then(|()| self.receive(address, buffer));
+        let result = self
+            .send(address, bytes)
+            .and_then(|()| self.receive(address, buffer));
         self.stop();
         result
     }

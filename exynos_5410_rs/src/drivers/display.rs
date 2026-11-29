@@ -46,7 +46,10 @@ impl From<hsi2c::Error> for Error {
 
 /// The modes the vendor kernel enables them in (`s2mps11_opmode_data`): LDO25 on while
 /// `PWREN` is high ("standby"), LDO28 on.
-const SUPPLIES: [(u8, Mode); 2] = [(s2mps11::LDO_LCD_2V8, Mode::On), (s2mps11::LDO_LCD_1V8, Mode::OnWithPwren)];
+const SUPPLIES: [(u8, Mode); 2] = [
+    (s2mps11::LDO_LCD_2V8, Mode::On),
+    (s2mps11::LDO_LCD_1V8, Mode::OnWithPwren),
+];
 
 /// The window used, as SBOOT and the vendor kernel (`default_win = 2`).
 pub const WINDOW: Window = Window::new(2);
@@ -65,8 +68,17 @@ pub const HEIGHT: u32 = fimd::GT_I9500_TIMING.height;
 /// # Panics
 ///
 /// If `fb` is not `WIDTH` by `HEIGHT`, or `level` is not below [`aid::LEVEL_COUNT`].
-pub fn init(fb: &Framebuffer, calibration: Option<&aid::Calibration>, level: usize) -> Result<(), Error> {
-    assert!(fb.width == WIDTH && fb.height == HEIGHT, "the buffer must be {}x{}", WIDTH, HEIGHT);
+pub fn init(
+    fb: &Framebuffer,
+    calibration: Option<&aid::Calibration>,
+    level: usize,
+) -> Result<(), Error> {
+    assert!(
+        fb.width == WIDTH && fb.height == HEIGHT,
+        "the buffer must be {}x{}",
+        WIDTH,
+        HEIGHT
+    );
     let brightness = calibration.map(|c| Brightness::level(c, level));
     let dsim = Dsim::new();
     // Fails when the link is not up (nothing to turn off then).
@@ -112,7 +124,11 @@ pub fn power_off() -> Result<(), Error> {
 ///
 /// After [`power_off`], the panel's calibration must have been read before: read it
 /// ([`s6e8fa0::read_calibration`]) while SBOOT's display is on.
-pub fn power_on(fb: &Framebuffer, calibration: Option<&aid::Calibration>, level: usize) -> Result<(), Error> {
+pub fn power_on(
+    fb: &Framebuffer,
+    calibration: Option<&aid::Calibration>,
+    level: usize,
+) -> Result<(), Error> {
     let pmic = S2mps11::new();
     pmic.bus().init(hsi2c::DEFAULT_SPEED_HZ);
     let mct = Mct::new();

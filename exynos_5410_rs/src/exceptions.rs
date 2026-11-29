@@ -167,14 +167,26 @@ macro_rules! default_handler {
     };
 }
 
-default_handler!(default_undef, "__default_handle_undef", ExceptionKind::Undefined);
-default_handler!(default_svc, "__default_handle_svc", ExceptionKind::Supervisor);
+default_handler!(
+    default_undef,
+    "__default_handle_undef",
+    ExceptionKind::Undefined
+);
+default_handler!(
+    default_svc,
+    "__default_handle_svc",
+    ExceptionKind::Supervisor
+);
 default_handler!(
     default_prefetch_abort,
     "__default_handle_prefetch_abort",
     ExceptionKind::PrefetchAbort
 );
-default_handler!(default_data_abort, "__default_handle_data_abort", ExceptionKind::DataAbort);
+default_handler!(
+    default_data_abort,
+    "__default_handle_data_abort",
+    ExceptionKind::DataAbort
+);
 extern "C" fn default_irq(_frame: &mut ExceptionFrame) {
     crate::irq::dispatch();
 }

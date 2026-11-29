@@ -372,6 +372,12 @@ core 1 started in 269 us
 - The first MiB of EFS, m9kefs1-3, CARRIER, PARAM, RECOVERY, RADIO and PERSDATA reads the same as
   the dumps in `galaxy_s4` (zlib CRC-32). BOOT's is `uart_boot.img` padded with zeros, as
   flashed.
+- BOOT whole (8 MiB), MMU and caches on: polled through the FIFO 635 ms (12.6 MiB/s, the CRC
+  included); through the IDMAC 249 ms in 64 KiB commands, 240 ms in 1 MiB ones (33 MiB/s),
+  the same CRC; the reads alone 144 ms (55 MiB/s), the CRC alone 94 ms. `FIFOTH` 0x20100010 as
+  SBOOT leaves it, 0x503f0040 for DMA (bursts of 64 words, a 128-word FIFO). 55 MiB/s is more
+  than an 8-bit bus at 52 MHz moves in single data rate (49.6 MiB/s), so SBOOT probably leaves
+  the bus in DDR (not checked). The card is in its transfer state after, every time.
 
 `wifi_test`:
 

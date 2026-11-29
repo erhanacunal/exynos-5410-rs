@@ -51,9 +51,10 @@ bootloader left it first, then after our own setup) and has keys for each action
      formatted, only with USERDATA at block 12009472, 18759680 blocks, the last partition, and
      only after the `F` key on the phone. USERDATA formatted (2.6 s), 8 MiB at 27 MiB/s written,
      31 read back; the second start finds it ours;
-   - written, to run: `uart_boot` reads `system/wififw.bin`, `wifinv.txt`, `wifi.txt` from
-     USERDATA (falling back to the build's copies), `POST /system/<NAME>` saves them,
-     `httpboot.py --system`; then a `uart_boot` built without `firmware/wifi/`;
+   - done: `uart_boot` reads `system/wififw.bin`, `wifinv.txt`, `wifi.txt` from USERDATA
+     (falling back to the build's copies), `POST /system/<NAME>` saves them, `httpboot.py
+     --system`; all three read back and WiFi joined with them. Next: a `uart_boot` built with
+     `UART_BOOT_BUILT_IN=0` (265 KB, no Broadcom file or network in it), then flashed;
    - a filesystem to load data from: the 4412 crate has FAT and ext4 readers; which partition
      holds the other project's data: USERDATA, as ext4 (the user's choice).
      On the first run it is formatted as ext4 by this code (the user's decision; it erases

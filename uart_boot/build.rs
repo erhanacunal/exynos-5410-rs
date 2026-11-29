@@ -1,7 +1,8 @@
 //! Puts `memory.x` on the linker search path, and the WiFi chip's firmware and NVRAM where
 //! `net.rs` includes them: copied from `firmware/wifi/` at the workspace root (ignored by git:
 //! Broadcom's files are not in the repository), or empty files if they are not there, so
-//! `uart_boot` still builds, for the UART alone.
+//! `uart_boot` still builds, for the UART alone, or for WiFi from USERDATA's `system/`.
+//! `UART_BOOT_BUILT_IN=0` leaves them out even when they are there.
 
 use std::{env, fs, path::PathBuf};
 
@@ -18,10 +19,12 @@ fn main() {
 
     let folder = PathBuf::from("../firmware/wifi");
     println!("cargo:rerun-if-changed=../firmware/wifi");
+    println!("cargo:rerun-if-env-changed=UART_BOOT_BUILT_IN");
+    let built_in = env::var("UART_BOOT_BUILT_IN").map_or(true, |value| value != "0");
     for name in FILES {
         let source = folder.join(name);
         println!("cargo:rerun-if-changed={}", source.display());
-        let bytes = fs::read(&source).unwrap_or_default();
+        let bytes = if built_in { fs::read(&source).unwrap_or_default() } else { Vec::new() };
         fs::write(out.join(name), bytes).expect("write into OUT_DIR");
     }
 }

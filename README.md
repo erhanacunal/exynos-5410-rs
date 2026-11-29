@@ -175,7 +175,8 @@ python3 tools/httpboot.py --host 192.168.88.160 --system firmware/wifi/bcmdhd_st
 ```
 
 (`wifi.txt` takes the two lines of `network.txt`, or `ssid=` and `password=` lines.) Then a
-`uart_boot` built without `firmware/wifi/` still joins the network.
+`uart_boot` built without `firmware/wifi/`, or with `UART_BOOT_BUILT_IN=0`, still joins the
+network.
 
 `tools/httpboot.py` sends `POST /boot` with the image's CRC-32 in `X-CRC32`, which `uart_boot`
 checks before it answers and starts the image; `-Monitor` then opens the UART monitor alone. The

@@ -12,7 +12,7 @@
 //! synced and read back, timed and compared; the root is listed; the file system is checked.
 //!
 //! Keys after that: `w` the write and read test again, `l` list the root, `c` check, `r`
-//! restart, `d` download mode.
+//! restart, `d` download mode (both unmount first).
 
 #![no_std]
 #![no_main]
@@ -344,7 +344,7 @@ fn main(_args: BootArgs) -> ! {
     println!("device: {:?}", fs.device().stats());
 
     println!("Keys: w write test, l list, c check, r restart, d download");
-    loop {
+    let key = loop {
         match wait_key() {
             b'w' => {
                 if let Err(error) = write_test(&mut fs, &mct) {
@@ -353,13 +353,14 @@ fn main(_args: BootArgs) -> ! {
             }
             b'l' => list(&mut fs),
             b'c' => check(&mut fs, &mct),
-            key @ (b'r' | b'd') => {
-                if let Err(error) = fs.sync() {
-                    println!("sync: {:?}", error);
-                }
-                pmu::restart(if key == b'd' { BootMode::Download } else { BootMode::Normal });
-            }
+            key @ (b'r' | b'd') => break key,
             _ => {}
         }
+    };
+    // Unmounted, so that the next mount finds it clean.
+    match fs.unmount() {
+        Ok(_) => println!("unmounted"),
+        Err(error) => println!("unmount: {:?}", error),
     }
+    pmu::restart(if key == b'd' { BootMode::Download } else { BootMode::Normal });
 }

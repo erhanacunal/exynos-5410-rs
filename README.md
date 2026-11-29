@@ -390,6 +390,9 @@ core 1 started in 269 us
   147456 inodes.
 - 8 MiB written and synced in 300 ms (27 MiB/s), read back and compared in 256 ms (31 MiB/s),
   the same; the check finds 0 problems; no card error.
+- The next start: the label `exynos5410`, `Ours`, mounted without a question in 13 ms,
+  `/boot_count` 2, the file the same. Marked unclean, as `r` had synced but not unmounted; it
+  now unmounts before restarting.
 
 `wifi_test`:
 

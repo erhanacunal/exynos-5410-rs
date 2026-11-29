@@ -50,7 +50,7 @@ bootloader left it first, then after our own setup) and has keys for each action
      user: the superblock's magic and the label `exynos5410` mean ours, mounted; anything else is
      formatted, only with USERDATA at block 12009472, 18759680 blocks, the last partition, and
      only after the `F` key on the phone. USERDATA formatted (2.6 s), 8 MiB at 27 MiB/s written,
-     31 read back; next: the second start finds it ours; then the WiFi firmware and
+     31 read back; the second start finds it ours; next: the WiFi firmware and
      `network.txt` read from it, and `uart_boot`'s `/system/<NAME>` to put files there;
    - a filesystem to load data from: the 4412 crate has FAT and ext4 readers; which partition
      holds the other project's data: USERDATA, as ext4 (the user's choice).

@@ -120,8 +120,8 @@ GPUs took teams years). Phases, each a stopping point:
   control stream with harvested shaders. Done so far: the MMU page tables (`drivers::sgx_mmu`), measured: the
   EDM's fetch walks them, faults where nothing is mapped and reads what is (README). The
   stock microkernel loaded and started (`drivers::sgx_uk`, `gpu_uk_test`): initialised in
-  633 µs, and answering `GETMISCINFO` through the kernel CCB in 65 µs (README). Next: the GPU's
-  interrupt, then a TA and 3D kick.
+  633 µs, and answering `GETMISCINFO` through the kernel CCB in 65 µs (README), its interrupts
+  taken and cleared. Next: a TA and 3D kick.
 - **G3: a usable 3D path.** Only if G2 succeeds.
 
 ## Open items, smaller

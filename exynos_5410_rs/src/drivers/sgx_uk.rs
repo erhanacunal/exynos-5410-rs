@@ -277,6 +277,12 @@ pub struct Microkernel {
 
 /// `PVRSRV_USSE_EDM_INIT_COMPLETE`.
 pub const INIT_COMPLETE: u32 = 1;
+/// `PVRSRV_USSE_EDM_INTERRUPT_HWR`: the microkernel asks for hardware recovery.
+pub const INTERRUPT_HWR: u32 = 1 << 0;
+/// `PVRSRV_USSE_EDM_INTERRUPT_ACTIVE_POWER`: it asks to be powered down.
+pub const INTERRUPT_ACTIVE_POWER: u32 = 1 << 1;
+/// `PVRSRV_USSE_EDM_INTERRUPT_IDLE`: the GPU is idle.
+pub const INTERRUPT_IDLE: u32 = 1 << 2;
 
 /// `SGXMKIF_CMD_TYPE`: the kernel CCB's commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -402,6 +408,18 @@ impl Microkernel {
     /// `HostCtl.ui32InitStatus`.
     pub fn init_status(&self) -> u32 {
         self.host_ctl.read(0)
+    }
+
+    /// `HostCtl.ui32InterruptFlags`: why the microkernel interrupted
+    /// (`PVRSRV_USSE_EDM_INTERRUPT_*`: [`INTERRUPT_HWR`], [`INTERRUPT_ACTIVE_POWER`],
+    /// [`INTERRUPT_IDLE`]).
+    pub fn interrupt_flags(&self) -> u32 {
+        self.host_ctl.read(0x20)
+    }
+
+    /// `HostCtl.ui32InterruptCount`: interrupts the microkernel has raised.
+    pub fn interrupt_count(&self) -> u32 {
+        self.host_ctl.read(0x88)
     }
 
     /// `HostCtl.ui32AssertFail`: the microkernel's assertion code, 0 if none.

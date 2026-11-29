@@ -343,6 +343,12 @@ reports `INIT_COMPLETE` 633 µs after the kick. Details that the tables above le
   `PVRSRV_SGX_MISCINFO_INFO` buffer in `ui32Data[1]` and sets its flags' bit 0 when the
   features are written (+4 core rev, +8 core ID, +0xc DDK version, +0x10 DDK build, +0x14 /
   +0x18 the build's core and revision, +0x1c build options). Measured: answered in 65 µs.
+- Interrupts (`SGX_ISRHandler`): GIC ID 149. `EVENT_STATUS` (0x12c) & `EVENT_HOST_ENABLE`
+  (0x130), read in the window below 0x4000; the SW event (bit 14) is cleared by writing
+  `EVENT_HOST_CLEAR` (0x134) = SW event | master interrupt (bit 31), and `EVENT_HOST_CLEAR2`
+  (0x114) = 0. Why: `HostCtl.ui32InterruptFlags` (+0x20: HWR 1, ACTIVE_POWER 2, IDLE 4);
+  count `ui32InterruptCount` (+0x88). After `GETMISCINFO` the microkernel raises two, with
+  IDLE set.
 - Page flags: code `READONLY`; the microkernel's buffers `CACHECONSISTENT | EDMPROTECT`
   (`PVRSRV_MEM` 0x4f); the PTLA write-back and PSG regions without `EDMPROTECT` (0x0f).
 

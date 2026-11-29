@@ -518,8 +518,13 @@ core 1 started in 269 us
   microkernel reports the hardware's `CORE_ID` 0x01191301 and `CORE_REVISION` 0x00010105,
   built for core 544 revision 1.1.5, DDK 1.10 build 2359475, build options 0x2036a418 (the
   same as `libsrv_init.so`'s). The CCB's offsets are then 1/1, and it has raised two host
-  interrupts (`ui32InterruptCount` 2, `ui32InterruptFlags` 0x4; the GPU's interrupt is not
-  routed here yet).
+  interrupts (`ui32InterruptCount` 2, `ui32InterruptFlags` 0x4, `INTERRUPT_IDLE`).
+- The GPU's interrupt (GIC ID 149, SPI 117) taken and cleared: both of those interrupts
+  arrive (2 taken, as the microkernel counts), each with `EVENT_STATUS` 0x4000 (SW event),
+  cleared through `EVENT_HOST_CLEAR`. The events show in the window below 0x4000 (0x12c reads
+  0x80004000), not in core 0's copy (0x812c: only the timer bit, its `EVENT_HOST_ENABLE` 0);
+  reading there is safe once init script part 1 has run. Reading core 0's copy instead left
+  the line up and the core stuck taking it.
 - With the MMU off (as in these tests) the buffers are written at their physical addresses;
   through DRAM's uncached view at 0xc0000000 nothing arrives, as that view exists only in the
   MMU's table.

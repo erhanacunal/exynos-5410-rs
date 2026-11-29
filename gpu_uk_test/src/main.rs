@@ -22,7 +22,9 @@ use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::sgx::{self, BifFault};
 use exynos_5410_rs::drivers::sgx_mmu::{self, Mmu};
 use exynos_5410_rs::drivers::sgx_uk::{self, Blobs, Microkernel};
-use exynos_5410_rs::{BootArgs, console, println};
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use exynos_5410_rs::{BootArgs, console, irq, println, soc};
 
 exynos_5410_rs::entry!(main);
 
@@ -57,6 +59,59 @@ static BLOBS: Blobs<'static> = Blobs {
 /// bootloader's framebuffer (0x67000000).
 const GPU_MEMORY: u32 = 0x5800_0000;
 const GPU_MEMORY_SIZE: u32 = 1 << 20;
+
+/// GPU interrupts taken, and the events of the last one.
+static GPU_IRQS: AtomicU32 = AtomicU32::new(0);
+static GPU_EVENTS: AtomicU32 = AtomicU32::new(0);
+/// GPU interrupts with no SW event among the enabled events.
+static GPU_IRQS_EMPTY: AtomicU32 = AtomicU32::new(0);
+
+fn on_gpu(_id: u16) {
+    // SAFETY: registered after init script part 1, with the GPU powered.
+    match unsafe { sgx::acknowledge_interrupt() } {
+        Some(events) => {
+            GPU_IRQS.fetch_add(1, Ordering::Relaxed);
+            GPU_EVENTS.store(events, Ordering::Relaxed);
+        }
+        None => {
+            // Not an event this handler knows how to clear: the line would stay up and the
+            // core would take it again at once. Keep what the registers said and stop it.
+            GPU_IRQS_EMPTY.fetch_add(1, Ordering::Relaxed);
+            for (slot, core) in GPU_STRAY.iter().zip(0..sgx::CORES) {
+                slot.store(sgx::read(sgx::core_reg(sgx::EVENT_STATUS, core)).unwrap_or(0), Ordering::Relaxed);
+            }
+            // SAFETY: as above.
+            GPU_STRAY_ENABLE.store(unsafe { sgx::read_unchecked(sgx::EVENT_HOST_ENABLE) }, Ordering::Relaxed);
+            irq::unregister(soc::SGX_IRQ);
+        }
+    }
+}
+
+/// Each core's `EVENT_STATUS`, and core 0's `EVENT_HOST_ENABLE`, at the interrupt the handler
+/// could not clear.
+static GPU_STRAY: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+static GPU_STRAY_ENABLE: AtomicU32 = AtomicU32::new(0);
+
+fn print_irqs(uk: &Microkernel, when: &str) {
+    println!(
+        "  interrupts ({}): {} taken (last events {:#010x}), {} without the SW event; the microkernel counts {}, flags {:#x}",
+        when,
+        GPU_IRQS.load(Ordering::Relaxed),
+        GPU_EVENTS.load(Ordering::Relaxed),
+        GPU_IRQS_EMPTY.load(Ordering::Relaxed),
+        uk.interrupt_count(),
+        uk.interrupt_flags()
+    );
+    if GPU_IRQS_EMPTY.load(Ordering::Relaxed) != 0 {
+        println!(
+            "  the one not cleared: EVENT_STATUS {:#010x} {:#010x} {:#010x} (cores 0-2), EVENT_HOST_ENABLE {:#010x}; interrupt now off",
+            GPU_STRAY[0].load(Ordering::Relaxed),
+            GPU_STRAY[1].load(Ordering::Relaxed),
+            GPU_STRAY[2].load(Ordering::Relaxed),
+            GPU_STRAY_ENABLE.load(Ordering::Relaxed)
+        );
+    }
+}
 
 fn main(_args: BootArgs) -> ! {
     Mct::new().start();
@@ -111,6 +166,10 @@ fn main(_args: BootArgs) -> ! {
     );
     sgx::set_directory(mmu.directory_address());
 
+    irq::init();
+    irq::register(soc::SGX_IRQ, on_gpu);
+    irq::enable();
+
     let mct = Mct::new();
     let begin = mct.micros();
     sgx_uk::start(&uk);
@@ -125,6 +184,8 @@ fn main(_args: BootArgs) -> ! {
         }
         if status & sgx_uk::INIT_COMPLETE != 0 {
             println!("microkernel initialised after {} us", elapsed);
+            mct.delay_us(10_000);
+            print_irqs(&uk, "10 ms after the init");
             break;
         }
         if elapsed > 1_000_000 {
@@ -148,6 +209,10 @@ GETMISCINFO through the kernel CCB:");
         }
         let (write, read) = uk.ccb_offsets();
         println!("  CCB write/read offsets {}/{}", write, read);
+        mct.delay_us(10_000);
+        print_irqs(&uk, "10 ms after GETMISCINFO");
+        mct.delay_us(1_000_000);
+        print_irqs(&uk, "1 s later");
     }
     report(&uk);
     done()
@@ -224,10 +289,17 @@ fn print_regs(offsets: &[usize]) {
 }
 
 fn done() -> ! {
-    println!("gpu_uk_test done. Keys: r restart, d download mode.");
+    println!("gpu_uk_test done. Keys: r restart, d download mode, b read EVENT_STATUS at 0x12c (below 0x4000, as the kernel's ISR does; may stop the bus).");
     let uart = console::uart();
     loop {
         match uart.read_byte() {
+            b'b' => {
+                println!("reading {:#x}...", soc::SGX_BASE + sgx::EVENT_STATUS);
+                console::flush();
+                // SAFETY: the user asked for it; part 1 has run and the power is on.
+                let value = unsafe { sgx::read_unchecked(sgx::EVENT_STATUS) };
+                println!("  EVENT_STATUS at 0x12c: {:#010x}; core 0's: {:#010x}", value, sgx::read(sgx::core_reg(sgx::EVENT_STATUS, 0)).unwrap_or(0));
+            }
             b'r' => pmu::restart(BootMode::Normal),
             b'd' => pmu::restart(BootMode::Download),
             _ => {}

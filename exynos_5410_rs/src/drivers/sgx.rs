@@ -104,6 +104,16 @@ pub const BIF_MEM_REQ_STAT: usize = 0x0CA8;
 pub const EVENT_STATUS2: usize = 0x0118;
 /// `EUR_CR_EVENT_STATUS`.
 pub const EVENT_STATUS: usize = 0x012C;
+/// `EUR_CR_EVENT_HOST_ENABLE`: which events raise the GPU's interrupt.
+pub const EVENT_HOST_ENABLE: usize = 0x0130;
+/// `EUR_CR_EVENT_HOST_CLEAR`: clears events.
+pub const EVENT_HOST_CLEAR: usize = 0x0134;
+/// `EUR_CR_EVENT_HOST_CLEAR2`.
+pub const EVENT_HOST_CLEAR2: usize = 0x0114;
+/// `EVENT_STATUS.SW_EVENT`: the microkernel signalling the host.
+pub const EVENT_SW: u32 = 1 << 14;
+/// `EVENT_STATUS.MASTER_INTERRUPT`, cleared with any event.
+pub const EVENT_MASTER_INTERRUPT: u32 = 1 << 31;
 /// `EUR_CR_EVENT_KICK2`: bit 0 starts the EDM's event PDS program (the kernel's microkernel
 /// start, on core 0).
 pub const EVENT_KICK2: usize = 0x0AC0;
@@ -306,6 +316,17 @@ pub fn read(offset: usize) -> Option<u32> {
     Some(mmio::read(soc::SGX_BASE + offset))
 }
 
+/// Reads GPU register `offset` whatever it is, as the kernel's interrupt handler reads
+/// `EVENT_STATUS` at 0x12c.
+///
+/// # Safety
+///
+/// Below [`FIRST_READABLE`] a read can stop the bus for good (measured before init script
+/// part 1); with the power domain off any read does.
+pub unsafe fn read_unchecked(offset: usize) -> u32 {
+    mmio::read(soc::SGX_BASE + offset)
+}
+
 /// Writes GPU register `offset`.
 ///
 /// # Panics
@@ -459,6 +480,31 @@ pub fn kick_edm(exec: u32, data: u32, info: u32) {
     write(core_reg(EVENT_PDS_INFO, 0), info);
     write(core_reg(EVENT_PDS_ENABLE, 0), 0x2200_C000);
     write(core_reg(EVENT_KICK2, 0), 1);
+}
+
+/// The interrupt handler's work (`SGX_ISRHandler`): `EVENT_STATUS` as far as
+/// `EVENT_HOST_ENABLE` lets it interrupt, and if the microkernel's SW event is among it, that
+/// and the master interrupt cleared. Returns the events seen, `None` if none was enabled.
+/// What the microkernel wanted is in its host control (`ui32InterruptFlags`).
+///
+/// The two registers are read at 0x12c and 0x130, below [`FIRST_READABLE`], as the kernel
+/// does: there the events of all cores show (measured: 0x80004000, master interrupt and SW
+/// event, while core 0's own copy at 0x812c held only the timer bit, and its
+/// `EVENT_HOST_ENABLE` 0).
+///
+/// # Safety
+///
+/// Init script part 1 must have run and the power domain be on: before part 1 a read below
+/// 0x4000 stops the bus.
+pub unsafe fn acknowledge_interrupt() -> Option<u32> {
+    // SAFETY: the caller's guarantee.
+    let status = unsafe { read_unchecked(EVENT_STATUS) & read_unchecked(EVENT_HOST_ENABLE) };
+    if status & EVENT_SW == 0 {
+        return None;
+    }
+    write(EVENT_HOST_CLEAR, EVENT_SW | EVENT_MASTER_INTERRUPT);
+    write(EVENT_HOST_CLEAR2, 0);
+    Some(status)
 }
 
 /// A BIF's fault registers, decoded.

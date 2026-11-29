@@ -59,6 +59,7 @@ include!("aid_tables.rs");
 pub struct Calibration {
     /// Offset per point (VT to V255) and colour.
     mtp: [[i64; 3]; IV],
+    elvss: [u8; 3],
     elvss_base: u8,
 }
 
@@ -81,7 +82,13 @@ impl Calibration {
                 offsets[iv][c] = if byte & 0x80 != 0 { -value } else { value };
             }
         }
-        Self { mtp: offsets, elvss_base: elvss[1] }
+        Self { mtp: offsets, elvss: *elvss, elvss_base: elvss[1] }
+    }
+
+    /// The parameters of `0xB6` it was made from; the second is the ELVSS base, added to the
+    /// kernel's `ELVSS_TABLE` (measured on a GT-I9500 after SBOOT: 0x0A).
+    pub fn elvss(&self) -> [u8; 3] {
+        self.elvss
     }
 
     /// The gamma offsets per point (VT to V255) and colour.

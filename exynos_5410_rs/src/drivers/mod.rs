@@ -1,5 +1,6 @@
 //! Peripheral drivers.
 
+pub mod display;
 pub mod dsim;
 pub mod fimd;
 pub mod gic;

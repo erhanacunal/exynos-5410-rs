@@ -20,6 +20,7 @@ cite its files.
     of its own, drawing into the window it scans out), the DSI master (bring-up in video mode, DCS writes) and the S6E8FA0 panel
     (reset, power-on and power-off commands, 54 brightness levels computed from its
     calibration as the vendor kernel does)
+  - `drivers::display`: the whole display from reset in one call, with a brightness level
   - `drivers::{hsi2c, s2mps11}`: the HS-I2C master (polled) and the S2MPS11 PMIC on HS-I2C1
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
@@ -186,6 +187,20 @@ core 1 started in 269 us
   second), with or without the brightness registers (keys 3, 5). FIMD, mDNIe and the supplies
   are still SBOOT's.
 
+`fimd_test`:
+
+- `fimd::init` sets FIMD1 up with a buffer of its own (0x68000000) and gets the same registers
+  as SBOOT, `VIDCON1`'s status bits aside: `sclk_fimd` and `sclk_mdnie` 133 MHz from
+  `mout_mpll_bpll` (`CLKSRC_DISP1_0` 0x66, `CLKDIV_DISP1_0` 0x33), `VIDCON0` 0x00010023,
+  timing as the board file, win2 24-bit (`WINCON2` 0x802f).
+- It works through mDNIe and IELCD as SBOOT left them (`DISP1BLK_CFG` 0x00804001), and with
+  mDNIe bypassed (0x00808000, `DP_MIE_CLKCON` 0): 60 frames per second either way, colours
+  alike. With the DSI master and the panel from reset as well (`display::init`), nothing of
+  SBOOT's display setup is used; the PMIC supplies are still SBOOT's.
+- Brightness: the 54 levels computed from the panel's MTP dim it from 300 down to 10 nit and
+  back. The ELVSS base, the second parameter of `0xB6` read as the kernel does (3-byte DCS
+  read), is 0x0A after SBOOT, so ELVSS goes from 0x0A (300 nit) to 0x19 (105 nit and below).
+
 `pmic_test`:
 
 - SBOOT leaves HS-I2C1 at its reset values and its pins, GPA2(2-3), as GPIO outputs driven
@@ -200,5 +215,6 @@ core 1 started in 269 us
 
 ## Open questions
 
-- Our own display bring-up (panel power and reset, DSIM PLL and lanes, the S6E8FA0 "I" panel's
-  commands, FIMD and mDNIe), so that the image no longer depends on SBOOT's setup.
+- The display's supplies (LDO25 `vcc_1.8v_lcd`, shared with touch; LDO28 `vcc_2.8v_lcd`) are
+  still SBOOT's: powering the panel off and on through the PMIC is not done yet. HBM (400 nit)
+  is not offered.

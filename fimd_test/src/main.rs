@@ -9,7 +9,11 @@
 //! - `g`: FIMD only, straight to the DSI master (mDNIe bypassed);
 //! - `a`: everything from reset: panel off, [`Dsim::init`] with the panel reset, the panel's
 //!   power-on commands, `fimd::init` through mDNIe;
-//! - `z`: as `a`, with mDNIe bypassed.
+//! - `z`: as `a`, with mDNIe bypassed;
+//! - `x`: [`display::init`], the same as `z` in one call, at the kernel's default brightness.
+//!
+//! Measured: `f`, `g`, `a` and `z` all show the new buffer at 60 frames per second; the
+//! brightness keys dim the panel down to 10 nit and back.
 //!
 //! Brightness: `+` and `-` step through the panel's 54 levels (10 to 300 nit), `l` goes to the
 //! kernel's default (143 nit), all computed from the panel's calibration, read at start.
@@ -21,6 +25,7 @@
 #![no_std]
 #![no_main]
 
+use exynos_5410_rs::drivers::display;
 use exynos_5410_rs::drivers::dsim::{self, Dsim};
 use exynos_5410_rs::drivers::fimd::{self, Framebuffer, Path, Window};
 use exynos_5410_rs::drivers::mct::Mct;
@@ -137,6 +142,7 @@ fn main(_args: BootArgs) -> ! {
     let calibration = match s6e8fa0::read_calibration(&Dsim::new()) {
         Ok(c) => {
             println!("calibration: MTP offsets VT..V255 {:?}", c.offsets());
+            println!("calibration: B6 {:02x?} (ELVSS base: the second)", c.elvss());
             Some(c)
         }
         Err(error) => {
@@ -152,6 +158,7 @@ fn main(_args: BootArgs) -> ! {
     println!("  g FIMD from scratch with our buffer, straight to DSIM (mDNIe bypassed)");
     println!("  a everything from reset: DSIM, panel reset and power-on, FIMD (through mDNIe)");
     println!("  z as a, mDNIe bypassed");
+    println!("  x display::init (as z, in one call), 143 nit");
     println!("  + / - brightness one level up / down, l the kernel's default (143 nit)");
     println!("  m panel power mode, r restart, d download mode");
     let uart = console::uart();
@@ -163,6 +170,18 @@ fn main(_args: BootArgs) -> ! {
             b'z' => (Path::Direct, true),
             b'm' => {
                 mode("now");
+                continue;
+            }
+            b'x' => {
+                bars(&FB);
+                level = aid::level_for_brightness(143);
+                let begin = mct.micros();
+                let result = display::init(&FB, calibration.as_ref(), level);
+                println!("display::init: {:?} in {} us", result, mct.micros() - begin);
+                mct.delay_ms(100);
+                mode("after");
+                refresh(&mct);
+                square(&FB);
                 continue;
             }
             key @ (b'+' | b'-' | b'l') => {

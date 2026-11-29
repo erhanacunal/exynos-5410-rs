@@ -382,6 +382,15 @@ core 1 started in 269 us
   than an 8-bit bus at 52 MHz moves in single data rate (49.6 MiB/s), so SBOOT probably leaves
   the bus in DDR (not checked). The card is in its transfer state after, every time.
 
+`ext4_test`:
+
+- USERDATA held Android's ext4 (label empty, last mounted at `/data`, 2344956 blocks of 4 KiB,
+  incompat 0x242, ro_compat 0x13): `Foreign`. After `F`, formatted in 2621 ms (17574 blocks of
+  4 KiB written, 26 MiB/s: the inode tables and the journal), mounted in 2 ms: 2344960 blocks,
+  147456 inodes.
+- 8 MiB written and synced in 300 ms (27 MiB/s), read back and compared in 256 ms (31 MiB/s),
+  the same; the check finds 0 problems; no card error.
+
 `wifi_test`:
 
 - SBOOT leaves the WiFi chip off (`WLAN_EN` GPJ2(2) an input, low), its SDIO pins inputs, and

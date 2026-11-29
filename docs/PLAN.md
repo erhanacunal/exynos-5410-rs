@@ -31,7 +31,7 @@ bootloader left it first, then after our own setup) and has keys for each action
    - later: the chip's host wake line (GPX2(0)) to read only when something waits, power saving,
      and throughput measured.
    - The firmware is Broadcom's and is not committed (`firmware/` is ignored). Its place on the
-     phone is the eMMC's CACHE partition, read as ext4 (the 4412 crate has a reader to port);
+     phone is the eMMC's USERDATA partition, read as ext4 (the 4412 crate has a reader to port);
      until then it is loaded another way (built in from `firmware/wifi/`, or over UART).
 2. **`uart_boot` over WiFi**: the HTTP upload API the 4412 crate's `uart_boot` has, so an app is
    sent over the network instead of the 115200-baud UART.
@@ -39,7 +39,9 @@ bootloader left it first, then after our own setup) and has keys for each action
    - the read rate (`emmc_test` key `t`), then the IDMAC (DMA) read path of the Exynos 4412
      sibling crate's driver, with cache maintenance around the buffer;
    - a filesystem to load data from: the 4412 crate has FAT and ext4 readers; which partition
-     holds the other project's data is the user's choice (CACHE, USERDATA or a new one).
+     holds the other project's data: USERDATA, as ext4 (the user's choice).
+     On the first run it is formatted as ext4 by this code (the user's decision; it erases
+     Android's data there).
    - Still never write to the eMMC until the user agrees to it.
 
 ## Graphics: 2D first, the GPU as a research track

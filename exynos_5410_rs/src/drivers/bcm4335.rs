@@ -20,6 +20,10 @@
 //!
 //! One core at a time, like [`Sdio`].
 
+use core::cell::UnsafeCell;
+use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::drivers::dw_mmc::{self, DwMmc};
 use crate::drivers::gpio::{self, Drive, Pin, Pull};
 use crate::drivers::mct::Mct;
@@ -246,13 +250,63 @@ const CHANNEL_DATA: u8 = 2;
 /// TCP frames of 1540 bytes in superframes of 4704 and 6272).
 const CHANNEL_GLOM: u8 = 3;
 const GLOM_DESCRIPTOR_FLAG: u32 = 1 << 15;
-/// Frames one superframe may hold.
-const MAX_GLOM: usize = 16;
+/// Frames one superframe may hold: 64 KiB of 1 KiB frames, about.
+const MAX_GLOM: usize = 64;
 const DATA_OFFSET_SHIFT: u32 = 24;
 const WINDOW_SEQUENCE_SHIFT: u32 = 8;
 const FIRST_TX_SEQUENCE: u8 = 255;
-/// The largest frame handled, a superframe included.
-const FRAME_SIZE: usize = 16 * 1024;
+/// The largest frame handled, a superframe included: its length is 16 bits (measured: 29472
+/// bytes after a few hundred ms unread).
+const FRAME_SIZE: usize = 64 * 1024;
+
+/// The frame buffer, one for the one chip: in `.bss`, so that [`Bcm4335`] stays small enough to
+/// move by value.
+struct FrameBuffer(UnsafeCell<[u8; FRAME_SIZE]>);
+
+// SAFETY: only the holder of `FRAME_TAKEN` reaches the cell, through the `Frame` it was given.
+unsafe impl Sync for FrameBuffer {}
+
+static FRAME_BUFFER: FrameBuffer = FrameBuffer(UnsafeCell::new([0; FRAME_SIZE]));
+static FRAME_TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// The frame buffer while a [`Bcm4335`] holds it; given back when that is dropped.
+struct Frame(&'static mut [u8; FRAME_SIZE]);
+
+impl Frame {
+    fn take() -> Option<Self> {
+        if FRAME_TAKEN.swap(true, Ordering::Acquire) {
+            return None;
+        }
+        // SAFETY: the flag was clear, so no other `Frame` exists; it stays set until this one
+        // is dropped.
+        Some(Self(unsafe { &mut *FRAME_BUFFER.0.get() }))
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        FRAME_TAKEN.store(false, Ordering::Release);
+    }
+}
+
+impl Deref for Frame {
+    type Target = [u8; FRAME_SIZE];
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+
+impl DerefMut for Frame {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0
+    }
+}
+
+impl core::fmt::Debug for Frame {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Frame({} bytes)", FRAME_SIZE)
+    }
+}
 
 /// BCDC commands (`brcmfmac/bcdc.c`): the header, its flags, what one message may hold.
 const BCDC_LENGTH: usize = 16;
@@ -555,6 +609,8 @@ pub enum Error {
     VerifyFailed(u32, u8),
     /// [`attach`](Bcm4335::attach) or [`load_firmware`](Bcm4335::load_firmware) has not run.
     NotAttached,
+    /// Another [`Bcm4335`] holds the frame buffer: there is one chip.
+    InUse,
     /// A frame's header is not valid: its first word.
     BadFrame(u32),
     /// A frame or message that does not fit.
@@ -716,7 +772,7 @@ pub struct Bcm4335 {
     pmu_revision: u8,
     reset_vector: u32,
     nvram_token: u32,
-    frame: [u8; FRAME_SIZE],
+    frame: Frame,
     frames_pending: bool,
     frames_read: u32,
     /// After a NAK, frames are not read until the chip says it has handled it.
@@ -807,7 +863,7 @@ impl Bcm4335 {
             pmu_revision: 0,
             reset_vector: 0,
             nvram_token: 0,
-            frame: [0; FRAME_SIZE],
+            frame: Frame::take().ok_or(Error::InUse)?,
             frames_pending: false,
             frames_read: 0,
             rx_skip: false,

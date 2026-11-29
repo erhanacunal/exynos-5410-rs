@@ -67,6 +67,8 @@ const ANSWER_LINGER_MS: u64 = 1000;
 const ANDROID_MAGIC: &[u8; 8] = b"ANDROID!";
 const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 const SOCKETS: usize = 2;
+/// Bad frames whose history is printed; the count is still printed with each upload.
+const BAD_FRAMES_SHOWN: u32 = 2;
 
 const USAGE: &[u8] = b"uart_boot on the Exynos 5410 (Galaxy S4 GT-I9500)\n\
 POST (or PUT) a .bin, or a boot.img, to /boot to run it from RAM.\n\
@@ -293,7 +295,7 @@ fn serve(
             reported_superframes = superframes;
         }
         let bad = server.device.chip().bad_frames();
-        if bad != bad_frames {
+        if bad != bad_frames && bad_frames < BAD_FRAMES_SHOWN {
             bad_frames = bad;
             let (history, last) = server.device.chip().frame_history();
             println!("uart_boot: WiFi bad frame {} (recovered); headers before, oldest first:", bad);

@@ -305,7 +305,7 @@ core 1 started in 269 us
   timer 0 stopped; setting timer 0's prescaler and divider leaves timer 4's alone. Timer 0's
   input is 16.62 MHz (`aclk_66` 66.5 MHz / 2 / 2), the motor's period 633 ticks (26.3 kHz).
 - The motor runs, short, long and in a pattern, and the strength steps are felt from weak at
-  10 to strong at 100. Switching it on and off takes about 4.9 ms together, nearly all on the
+  10 to strong at 100, from the console and from the volume keys (home buzzes). Switching it on and off takes about 4.9 ms together, nearly all on the
   100 kHz bit-banged bus.
 
 `pmic_test`:

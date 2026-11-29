@@ -1,0 +1,9 @@
+[package]
+name = "fimd_test"
+version = "0.1.0"
+edition = "2024"
+description = "Sets FIMD up again with our own code and buffer, and the whole display path from reset"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }

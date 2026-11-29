@@ -3,7 +3,8 @@
 //! SBOOT shows its logo before it starts the image, so FIMD1, the DSI master and the panel are
 //! running when `main` is entered, scanning a framebuffer in DRAM out to the panel
 //! (`s3cfb.bootloaderfb=0x67000000`). [`Window::framebuffer`] finds that buffer from the
-//! registers, and drawing into it shows at once; no setup of our own yet.
+//! registers, and drawing into it shows at once. [`init`] sets it up again with a buffer of our
+//! own.
 //!
 //! The block is FIMD v8 (`CONFIG_FB_EXYNOS_FIMD_V8`, `ip_version = EXYNOS5_813`), whose
 //! `VIDCON1` and timing registers sit at +0x20000. Offsets and fields:
@@ -374,4 +375,256 @@ pub fn reset_path_fifo() {
 pub fn path() -> (u32, bool) {
     let cfg = mmio::read(soc::DISP1BLK_CFG);
     (cfg, cfg & (1 << 15) != 0)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bring-up
+
+const fn keycon0(window: usize) -> usize {
+    0x140 + (window - 1) * 8
+}
+const fn winmap(window: usize) -> usize {
+    0x180 + window * 4
+}
+const fn win_rgb_order(window: usize) -> usize {
+    0x2020 + window * 4
+}
+const fn alpha0(window: usize) -> usize {
+    0x21C + window * 8
+}
+const fn alpha1(window: usize) -> usize {
+    0x220 + window * 8
+}
+const CLKGATE_MODE: usize = 0x1B0;
+const BLENDCON: usize = 0x260;
+const DP_MIE_CLKCON: usize = 0x27C;
+
+const VIDCON0_CLKVALUP: u32 = 1 << 16;
+const VIDCON0_VCLK_FREE: u32 = 1 << 5;
+const VIDCON1_INV_VCLK: u32 = 1 << 7;
+const VIDCON1_VCLK_RUN: u32 = 1 << 9;
+/// `WINCONx`: 24-bit 888 (`BPPMODE` 0xB), word swap, 16-word bursts, alpha from `ALPHA1`.
+const WINCON_24BPP: u32 = (1 << 15) | (0xB << 2) | (1 << 1);
+const SHADOWCON_PROTECT: u32 = 1 << 10;
+const DP_MIE_CLKCON_MDNIE: u32 = 3;
+
+/// `CLKSRC_DISP1_0`, `CLKSRC_MASK_DISP1_0`, `CLKDIV_DISP1_0`: `sclk_fimd1` in bits 3:0, `sclk_mdnie1`
+/// in bits 7:4 (`mach-exynos/clock-exynos5410.c:2850`, `regs-clock.h:392`).
+const CLKSRC_DISP1_0: usize = soc::CMU_BASE + 0x1_022C;
+const CLKSRC_MASK_DISP1_0: usize = soc::CMU_BASE + 0x1_032C;
+const CLKDIV_DISP1_0: usize = soc::CMU_BASE + 0x1_052C;
+const CLKGATE_IP_DISP1: usize = soc::CMU_BASE + 0x1_0928;
+/// Source 6 of the clock group: `mout_mpll_bpll` (`exynos5_clkset_group_list`).
+const SCLK_SOURCE_MPLL_BPLL: u32 = 6;
+/// MPLL 532 MHz / 4 = 133 MHz, the board file's 134 MHz `sclk_fimd` and `sclk_mdnie` (measured:
+/// 59.94 Hz with SBOOT's setup, 133 MHz pixel clock).
+const SCLK_DIVIDER: u32 = 4;
+/// `CLKGATE_IP_DISP1` bits of FIMD1 (`exynos5_clk_fimd1.ctrlbit`).
+const GATE_FIMD1: u32 = (0x7 << 10) | 1;
+
+/// The GT-I9500's video timing as FIMD sees it, from the board file
+/// (`board-universal5410-display.c:149`; measured: what SBOOT programs).
+pub const GT_I9500_TIMING: Timing =
+    Timing { width: 1080, height: 1920, hbp: 16, hfp: 40, hsw: 10, vbp: 3, vfp: 12, vsw: 1 };
+
+/// Where FIMD1's output goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Path {
+    /// Through mDNIe and IELCD, as SBOOT and the vendor kernel (`CONFIG_FB_S5P_MDNIE`) set it.
+    /// mDNIe and IELCD are left as they are.
+    Mdnie,
+    /// Straight to the DSI master (`DISP1BLK_CFG.FIMDBYPASS`), as the vendor kernel without
+    /// `CONFIG_FB_S5P_MDNIE`.
+    Direct,
+}
+
+/// One register of the bring-up: name, address, value.
+pub type PlannedRegister = (&'static str, usize, u32);
+
+fn vidtcon_values(t: &Timing) -> [u32; 3] {
+    let e = |v: u32, bit: u32| ((v >> 11) & 1) << bit;
+    [
+        ((t.vbp - 1) << 16) | ((t.vfp - 1) << 8) | (t.vsw - 1),
+        ((t.hbp - 1) << 16) | ((t.hfp - 1) << 8) | (t.hsw - 1),
+        (((t.height - 1) & 0x7FF) << 11) | ((t.width - 1) & 0x7FF) | e(t.height - 1, 23) | e(t.width - 1, 22),
+    ]
+}
+
+fn vidcon0_value(path: Path) -> u32 {
+    // RGB output, CLKVAL 0 (the pixel clock is sclk_fimd itself), as SBOOT leaves it
+    // (measured 0x00010023 running). VCLK_FREE: IELCD's setup (`s3c_ielcd_setup`).
+    VIDCON0_CLKVALUP | if path == Path::Mdnie { VIDCON0_VCLK_FREE } else { 0 }
+}
+
+fn coordinates(x: u32, y: u32) -> u32 {
+    ((x & 0x7FF) << 11) | (y & 0x7FF) | (((x >> 11) & 1) << 23) | (((y >> 11) & 1) << 22)
+}
+
+fn buffer_size_value(fb: &Framebuffer) -> u32 {
+    let page = fb.width * 4;
+    let offset = fb.stride as u32 - page;
+    ((offset & 0x1FFF) << 13) | (page & 0x1FFF) | (((offset >> 13) & 1) << 27) | (((page >> 13) & 1) << 26)
+}
+
+/// The registers [`init`] writes for `window` scanning out `fb` with `timing`, with their
+/// values, to compare with what the bootloader left. Offsets in FIMD1, except the clocks.
+pub fn planned_registers(timing: &Timing, window: Window, fb: &Framebuffer, path: Path) -> [PlannedRegister; 15] {
+    let w = window.index();
+    let f = soc::FIMD1_BASE;
+    let [t0, t1, t2] = vidtcon_values(timing);
+    let (src, div) = (mmio::read(CLKSRC_DISP1_0), mmio::read(CLKDIV_DISP1_0));
+    let d = SCLK_DIVIDER - 1;
+    [
+        ("CLKSRC_DISP1_0", CLKSRC_DISP1_0, (src & !0xFF) | SCLK_SOURCE_MPLL_BPLL | (SCLK_SOURCE_MPLL_BPLL << 4)),
+        ("CLKDIV_DISP1_0", CLKDIV_DISP1_0, (div & !0xFF) | d | (d << 4)),
+        ("VIDCON0", f + VIDCON0, vidcon0_value(path) | VIDCON0_ENVID),
+        ("VIDCON1", f + VIDCON1, VIDCON1_INV_VCLK | VIDCON1_VCLK_RUN),
+        ("VIDTCON0", f + VIDTCON0, t0),
+        ("VIDTCON1", f + VIDTCON1, t1),
+        ("VIDTCON2", f + VIDTCON2, t2),
+        ("SHADOWCON", f + SHADOWCON, 1 << w),
+        ("WINCON", f + wincon(w), WINCON_24BPP | WINCON_ENWIN),
+        ("VIDOSD_A", f + vidosd(w), coordinates(0, 0)),
+        ("VIDOSD_B", f + vidosd(w) + 4, coordinates(timing.width - 1, timing.height - 1)),
+        ("BUF_START", f + buf_start(w), fb.base as u32),
+        ("BUF_END", f + buf_end(w), (fb.base + fb.len()) as u32),
+        ("BUF_SIZE", f + buf_size(w), buffer_size_value(fb)),
+        ("DP_MIE_CLKCON", f + DP_MIE_CLKCON, if path == Path::Mdnie { DP_MIE_CLKCON_MDNIE } else { 0 }),
+    ]
+}
+
+fn write(offset: usize, value: u32) {
+    mmio::write(soc::FIMD1_BASE + offset, value);
+}
+
+fn clear_window(w: usize) {
+    write(wincon(w), 0);
+    write(vidosd(w), 0);
+    write(vidosd(w) + 4, 0);
+    write(vidosd(w) + 8, 0);
+    write(SHADOWCON, reg(SHADOWCON) & !((1 << w) | (SHADOWCON_PROTECT << w)));
+}
+
+/// Sets FIMD1 up to scan `fb` out through `window` over the whole screen, and starts it: what
+/// the vendor kernel's `s3c_fb_enable` and `s3c_fb_set_par` do (`drivers/video/s3c-fb.c`), with
+/// the board's settings (`board-universal5410-display.c`: `universal5410_lcd1_pdata`, 24 bpp,
+/// `VIDCON1_INV_VCLK`, `sclk_fimd` 134 MHz from `mout_mpll_bpll`).
+///
+/// The DSI master must be running in video mode, since FIMD feeds it ([`Dsim::init`]). With
+/// [`Path::Mdnie`], mDNIe and IELCD are not set up here: they must be running as the bootloader
+/// left them.
+///
+/// The other windows are turned off. `fb` holds `0x00RRGGBB` pixels, `fb.width` of them per
+/// line: it must be `timing.width` by `timing.height`.
+///
+/// [`Dsim::init`]: crate::drivers::dsim::Dsim::init
+pub fn init(timing: &Timing, window: Window, fb: &Framebuffer, path: Path) {
+    let w = window.index();
+    let mct = crate::drivers::mct::Mct::new();
+    stop();
+
+    // Clocks (exynos5_fimd1_setup_clock, keep_lcd_clk)
+    mmio::modify(CLKGATE_IP_DISP1, 0, GATE_FIMD1);
+    mmio::modify(CLKSRC_DISP1_0, 0xFF, SCLK_SOURCE_MPLL_BPLL | (SCLK_SOURCE_MPLL_BPLL << 4));
+    mmio::modify(CLKDIV_DISP1_0, 0xFF, (SCLK_DIVIDER - 1) | ((SCLK_DIVIDER - 1) << 4));
+    mmio::modify(CLKSRC_MASK_DISP1_0, 0, 1 | (1 << 4));
+    mct.delay_us(10);
+
+    // s3c_fb_enable
+    write(VIDCON1, VIDCON1_INV_VCLK | VIDCON1_VCLK_RUN);
+    write(CLKGATE_MODE, 1);
+    for other in 0..WINDOWS {
+        clear_window(other);
+    }
+    // s3c_fb_configure_lcd
+    write(BLENDCON, reg(BLENDCON) | 1);
+    let [t0, t1, t2] = vidtcon_values(timing);
+    write(VIDTCON0, t0);
+    write(VIDTCON1, t1);
+    write(VIDTCON2, t2);
+
+    // s3c_fb_set_par, with the window's shadow registers held until it is all written
+    write(SHADOWCON, reg(SHADOWCON) | (SHADOWCON_PROTECT << w));
+    write(buf_start(w), fb.base as u32);
+    write(buf_end(w), (fb.base + fb.len()) as u32);
+    write(buf_size(w), buffer_size_value(fb));
+    write(vidosd(w), coordinates(0, 0));
+    write(vidosd(w) + 4, coordinates(timing.width - 1, timing.height - 1));
+    if w > 0 {
+        // Plane alpha 1 fully opaque (vidosd_c(0, 0, 0, 0xff, 0xff, 0xff): the high nibbles here,
+        // the low ones in VIDWxALPHA1), and the size in VIDOSDxD.
+        write(vidosd(w) + 8, 0xFFF);
+        write(vidosd(w) + 12, timing.width * timing.height);
+        write(alpha0(w), 0);
+        write(alpha1(w), 0x0F_0F0F);
+        // Colour key off.
+        write(keycon0(w), 0);
+        write(keycon0(w) + 4, 0xFF_FFFF);
+    } else {
+        write(vidosd(w) + 8, timing.width * timing.height);
+    }
+    write(win_rgb_order(w), 0);
+    write(winmap(w), 0);
+    write(wincon(w), WINCON_24BPP | WINCON_ENWIN);
+    write(SHADOWCON, (reg(SHADOWCON) | (1 << w)) & !(SHADOWCON_PROTECT << w));
+
+    // The path (exynos_fimd_gpio_setup_24bpp; s3c_ielcd_setup for DP_MIE_CLKCON)
+    match path {
+        Path::Mdnie => write(DP_MIE_CLKCON, DP_MIE_CLKCON_MDNIE),
+        Path::Direct => {
+            write(DP_MIE_CLKCON, 0);
+            mmio::modify(soc::DISP1BLK_CFG, (1 << 14) | 1, 1 << 15);
+        }
+    }
+    reset_path_fifo();
+
+    write(VIDCON0, vidcon0_value(path));
+    write(VIDCON0, vidcon0_value(path) | VIDCON0_ENVID);
+}
+
+impl Framebuffer {
+    /// A buffer of `width` by `height` pixels at `base`, lines packed (stride `width * 4`).
+    pub const fn new(base: usize, width: u32, height: u32) -> Self {
+        Self { base, width, height, stride: width as usize * 4 }
+    }
+}
+
+/// Reads one of the addresses [`planned_registers`] returns.
+///
+/// # Panics
+///
+/// If `address` is not one of them.
+pub fn planned_register(address: usize) -> u32 {
+    let clocks = [CLKSRC_DISP1_0, CLKDIV_DISP1_0, CLKSRC_MASK_DISP1_0, CLKGATE_IP_DISP1];
+    assert!(
+        clocks.contains(&address) || (soc::FIMD1_BASE..soc::FIMD1_BASE + 0x2_1000).contains(&address),
+        "{:#x} is not a FIMD1 or display clock register",
+        address
+    );
+    mmio::read(address)
+}
+
+/// The display clocks: `CLKSRC_DISP1_0`, `CLKSRC_MASK_DISP1_0`, `CLKDIV_DISP1_0`,
+/// `CLKGATE_IP_DISP1`.
+pub fn clocks() -> [u32; 4] {
+    [CLKSRC_DISP1_0, CLKSRC_MASK_DISP1_0, CLKDIV_DISP1_0, CLKGATE_IP_DISP1].map(mmio::read)
+}
+
+/// IELCD's registers (`regs-ielcd.h`): name and offset.
+pub const IELCD_REGISTERS: [(&str, usize); 9] = [
+    ("VIDCON0", 0x00),
+    ("VIDCON1", 0x04),
+    ("VIDTCON0", 0x10),
+    ("VIDTCON1", 0x14),
+    ("VIDTCON2", 0x18),
+    ("WINCON0", 0x20),
+    ("VIDOSD0C", 0x48),
+    ("VIDW00ADD2", 0x100),
+    ("AUXCON", 0x278),
+];
+
+/// Reads IELCD's register at `offset`, one of [`IELCD_REGISTERS`].
+pub fn ielcd_register(offset: usize) -> u32 {
+    assert!(IELCD_REGISTERS.iter().any(|&(_, o)| o == offset));
+    mmio::read(soc::IELCD_BASE + offset)
 }

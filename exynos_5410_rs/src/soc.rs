@@ -35,6 +35,9 @@ pub const SYSREG_BASE: usize = 0x1005_0000;
 pub const DISP1BLK_CFG: usize = SYSREG_BASE + 0x214;
 /// Display controller of the DISP1 block (FIMD v8, "EXYNOS5_813"). `map.h:242` `EXYNOS5_PA_FIMD1`.
 pub const FIMD1_BASE: usize = 0x1440_0000;
+/// IELCD, which takes the picture back from mDNIe and passes it to the DSI master when mDNIe is
+/// in the path. `plat-samsung/include/plat/regs-ielcd.h:16` `S3C_IELCD_PHY_BASE`.
+pub const IELCD_BASE: usize = 0x1444_0000;
 /// MIPI DSI master of the DISP1 block, which drives the panel. `map.h:245` `EXYNOS5_PA_DSIM1`.
 pub const DSIM1_BASE: usize = 0x1450_0000;
 /// mDNIe, the image enhancer between FIMD and the DSI master when selected.

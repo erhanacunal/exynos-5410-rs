@@ -294,6 +294,9 @@ core 1 started in 269 us
 - Brightness from the volume keys, brush size from the touch keys.
 - The display off and on with its supplies (power key) leaves the touch screen working: LDO25,
   which the board file also calls `touch_1.8v_s`, going off and on does not stop it.
+- The 20 ms buzz on each finger going down (up to four fingers at once) and `v` switching it
+  off and on: no touch errors, dropped events or unhandled interrupts with it, although each
+  buzz waits in the event loop.
 
 `vibe_test`:
 

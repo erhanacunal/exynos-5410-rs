@@ -41,6 +41,9 @@ pub const GPH1: Bank = Bank::at(soc::GPIO_RT_BASE + 0x2A0);
 /// GPK0, "left bottom" +0xA0: the touch keys' bit-banged bus, clock on pin 6 and data on pin 7
 /// (`GPIO_2_TOUCH_SCL_18V`/`SDA`).
 pub const GPK0: Bank = Bank::at(soc::GPIO_LB_BASE + 0xA0);
+/// GPK1, "left bottom" +0xC0: the fuel gauge's bit-banged bus, clock on pin 4 and data on pin 5
+/// (`GPIO_FUEL_SCL_18V`/`SDA`, `gpio-exynos5410-3g-rev00.h:218`).
+pub const GPK1: Bank = Bank::at(soc::GPIO_LB_BASE + 0xC0);
 /// GPK2, "left bottom" +0xE0: the MAX77803's bit-banged bus, clock on pin 0 and data on pin 1
 /// (`GPIO_IF_PMIC_SCL`/`SDA`, `gpio-exynos5410-3g-rev00.h:225`).
 pub const GPK2: Bank = Bank::at(soc::GPIO_LB_BASE + 0xE0);

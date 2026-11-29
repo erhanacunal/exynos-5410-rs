@@ -13,16 +13,7 @@ bootloader left it first, then after our own setup) and has keys for each action
 
 ## Next
 
-1. **Battery and charging.** Charge level, voltage, whether a charger is connected.
-   - Config: `CONFIG_FUELGAUGE_MAX17048`, `CONFIG_CHARGER_MAX77803`, `CONFIG_BATTERY_SAMSUNG`.
-   - Start: `mach-exynos/board-universal5410-battery.c` (buses, addresses, the fuel gauge's
-     platform data), `drivers/battery/max17048_fuelgauge.c` (state of charge and voltage
-     registers, any calibration `RCOMP` it writes), `drivers/battery/max77803_charger.c`
-     (charger status; read only at first, write nothing that changes charging).
-   - Note: the battery is on a cable now; the readings still apply.
-   - Test app: print state of charge, voltage, charger state every few seconds.
-
-2. **eMMC read.** Load data for the other project (assets, configuration).
+1. **eMMC read.** Load data for the other project (assets, configuration).
    - Config: `CONFIG_MMC_DW` (Synopsys DesignWare MMC, `dw_mmc`), `board-universal5410-mmc.c`
      (which channel is the eMMC, its bus width, clock, pins, the `exynos_dwmci` settings).
    - Start read-only, block reads only: card identification, then reading the first sectors
@@ -87,6 +78,12 @@ GPUs took teams years). Phases, each a stopping point:
 - The vibration motor's pulses wait in a busy loop, and each on or off costs about 2.5 ms of
   bit-banged I2C. For the UI: stop it from a timer interrupt instead, and keep `LSCNFG` cached
   so that switching it is two writes, not a read and two writes.
+- Battery temperature: the thermistor is on the AP's ADC, channel 4 (`sec_bat_adc_ap_read`),
+  converted with `temp_table` in `board-universal5410-battery.c`. Needed before charging
+  faster, and for the gauge's `RCOMP` compensation (`max17048_rcomp_update`).
+- Charging stays as SBOOT sets it (500 mA input, 466 mA charge): faster charging means writing
+  the MAX77803's `CHG_CNFG_02`/`_09` by cable type, as `max77803_charger.c` does. Only with the
+  temperature read, and when the user agrees to it.
 - HBM (400 nit): needs the panel's calibration at `0xC8` offset 72 (`s6e8fa0` and `aid`).
 - Whether the ELVSS base (`0xB6`, second byte) reads the same after our own panel power-on as
   after SBOOT's (measured only after SBOOT: 0x0A).
@@ -108,3 +105,5 @@ GPUs took teams years). Phases, each a stopping point:
 - `input`: all input as one event queue from interrupts (`input_test`).
 - Vibration motor: MAX77803 haptic on its bit-banged bus, PWM timer 0, LDO14 (`vibe_test`).
   The buzz on touch and keys in `input_test`.
+- Battery and charger, read only: MAX17048 fuel gauge (voltage, state of charge, rate) and the
+  MAX77803 charger's status, cable in and out (`battery_test`).

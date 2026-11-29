@@ -7,9 +7,9 @@
 //! at three addresses: [`PMIC_ADDRESS`] (charger, flash LED, the "top" registers),
 //! [`MUIC_ADDRESS`] and [`HAPTIC_ADDRESS`]. Its interrupt is GPX1(4) (`GPIO_IF_PMIC_IRQ`).
 //!
-//! Only the top and haptic registers are named here. The MUIC carries the console: nothing in
-//! this crate writes it. The charger's registers are for reading (a wrong value changes how the
-//! battery is charged).
+//! Only the top, haptic and charger registers are named here. The MUIC carries the console:
+//! nothing in this crate writes it. The charger's registers are only read ([`charger`],
+//! [`Max77803::charger_status`]): a wrong value changes how the battery is charged.
 
 use crate::drivers::gpio::{self, Pin};
 use crate::drivers::i2c_gpio::{self, I2cGpio};
@@ -59,6 +59,168 @@ pub mod haptic {
     pub const DIVIDER_128: u8 = 1 << 1;
 }
 
+/// Charger registers, at [`PMIC_ADDRESS`] (`max77803-private.h`; bits from
+/// `include/linux/battery/charger/max77803_charger.h`, decoding from
+/// `drivers/battery/max77803_charger.c`).
+pub mod charger {
+    /// `CHG_INT_OK`: the sources that are valid now.
+    pub const REG_CHG_INT_OK: u8 = 0xB2;
+    /// `CHG_DTLS_00`: input details.
+    pub const REG_CHG_DTLS_00: u8 = 0xB3;
+    /// `CHG_DTLS_01`: charger and battery details.
+    pub const REG_CHG_DTLS_01: u8 = 0xB4;
+    /// `CHG_DTLS_02`: bypass details.
+    pub const REG_CHG_DTLS_02: u8 = 0xB5;
+    /// `CHG_CNFG_00`: mode (bit 0 charger, 1 OTG, 2 buck, 3 boost).
+    pub const REG_CHG_CNFG_00: u8 = 0xB7;
+    /// `CHG_CNFG_02`: fast charge current, bits 0-5 in 33.3 mA steps.
+    pub const REG_CHG_CNFG_02: u8 = 0xB9;
+    /// `CHG_CNFG_04`: charge termination voltage, bits 0-4 (0x1D is 4.35 V).
+    pub const REG_CHG_CNFG_04: u8 = 0xBB;
+    /// `CHG_CNFG_09`: input current limit for the cable (`CHGIN`), 20 mA steps.
+    pub const REG_CHG_CNFG_09: u8 = 0xC0;
+
+    /// `CHG_INT_OK` bits.
+    pub const BYP_OK: u8 = 0x01;
+    /// See [`BYP_OK`].
+    pub const BATP_OK: u8 = 0x04;
+    /// See [`BYP_OK`].
+    pub const BAT_OK: u8 = 0x08;
+    /// See [`BYP_OK`].
+    pub const CHG_OK: u8 = 0x10;
+    /// See [`BYP_OK`]: the wireless input.
+    pub const WCIN_OK: u8 = 0x20;
+    /// See [`BYP_OK`]: the cable input.
+    pub const CHGIN_OK: u8 = 0x40;
+}
+
+/// The cable input, `CHG_DTLS_00` bits 5-6 (`max77803_get_vbus_state`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vbus {
+    /// Below the undervoltage lockout: nothing plugged in.
+    BelowUvlo,
+    /// Above the lockout but below the battery plus the input-to-system margin.
+    BelowBattery,
+    /// Above the overvoltage lockout.
+    Overvoltage,
+    /// Valid.
+    Valid,
+}
+
+/// What the charger is doing, `CHG_DTLS_01` bits 0-3 (`max77803_get_charger_state`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChargeState {
+    /// 0-2: precharge, fast charge in constant current or constant voltage.
+    Charging(u8),
+    /// 3-4: top-off, done.
+    Full(u8),
+    /// 5-7: timer fault, suspended by a thermistor or a temperature limit.
+    NotCharging(u8),
+    /// 8, 0xA, 0xB: off, or no valid input.
+    Discharging(u8),
+    /// Anything else.
+    Unknown(u8),
+}
+
+/// The battery as the charger sees it, `CHG_DTLS_01` bits 4-6 (`max77803_get_health_state`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatteryDetail {
+    /// 0: no battery, the charger suspended.
+    Missing,
+    /// 1: present, below the precharge threshold.
+    BelowPrecharge,
+    /// 2: dead.
+    Dead,
+    /// 3: good.
+    Good,
+    /// 4: good but low.
+    Low,
+    /// 5: overvoltage.
+    Overvoltage,
+    /// Anything else.
+    Unknown(u8),
+}
+
+/// The charger's registers, as read. Nothing is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChargerStatus {
+    /// `CHG_INT_OK`.
+    pub int_ok: u8,
+    /// `CHG_DTLS_00` to `_02`.
+    pub details: [u8; 3],
+    /// `CHG_CNFG_00`.
+    pub cnfg_00: u8,
+    /// `CHG_CNFG_02`.
+    pub cnfg_02: u8,
+    /// `CHG_CNFG_04`.
+    pub cnfg_04: u8,
+    /// `CHG_CNFG_09`.
+    pub cnfg_09: u8,
+}
+
+impl ChargerStatus {
+    /// Whether a cable gives valid power (`CHGIN_OK`).
+    pub fn cable(&self) -> bool {
+        self.int_ok & charger::CHGIN_OK != 0
+    }
+
+    /// Whether a wireless charger does (`WCIN_OK`).
+    pub fn wireless(&self) -> bool {
+        self.int_ok & charger::WCIN_OK != 0
+    }
+
+    /// The cable input's state.
+    pub fn vbus(&self) -> Vbus {
+        match (self.details[0] >> 5) & 3 {
+            0 => Vbus::BelowUvlo,
+            1 => Vbus::BelowBattery,
+            2 => Vbus::Overvoltage,
+            _ => Vbus::Valid,
+        }
+    }
+
+    /// What the charger is doing.
+    pub fn state(&self) -> ChargeState {
+        let d = self.details[1] & 0x0F;
+        match d {
+            0..=2 => ChargeState::Charging(d),
+            3 | 4 => ChargeState::Full(d),
+            5..=7 => ChargeState::NotCharging(d),
+            8 | 0xA | 0xB => ChargeState::Discharging(d),
+            _ => ChargeState::Unknown(d),
+        }
+    }
+
+    /// The battery, as the charger sees it.
+    pub fn battery(&self) -> BatteryDetail {
+        match (self.details[1] >> 4) & 7 {
+            0 => BatteryDetail::Missing,
+            1 => BatteryDetail::BelowPrecharge,
+            2 => BatteryDetail::Dead,
+            3 => BatteryDetail::Good,
+            4 => BatteryDetail::Low,
+            5 => BatteryDetail::Overvoltage,
+            d => BatteryDetail::Unknown(d),
+        }
+    }
+
+    /// The fast charge current set, mA (`max77803_get_charge_current`).
+    pub fn charge_current_ma(&self) -> u32 {
+        u32::from(self.cnfg_02 & 0x3F) * 333 / 10
+    }
+
+    /// The input current limit set for the cable, mA (`max77803_get_input_current`).
+    pub fn input_limit_ma(&self) -> u32 {
+        u32::from(self.cnfg_09) * 20
+    }
+
+    /// Whether the termination voltage is 4.35 V (`CHG_PRM` 0x1D), as the kernel prints it;
+    /// otherwise it reports 4.2 V.
+    pub fn float_4v35(&self) -> bool {
+        self.cnfg_04 & 0x1F == 0x1D
+    }
+}
+
 /// The chip, on [`BUS`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Max77803;
@@ -89,6 +251,20 @@ impl Max77803 {
     /// Writes register `reg` at `address`.
     pub fn write(&self, address: u8, reg: u8, value: u8) -> Result<(), i2c_gpio::Error> {
         BUS.write(address, &[reg, value])
+    }
+
+    /// Reads the charger's status and settings ([`ChargerStatus`]), writing nothing.
+    pub fn charger_status(&self) -> Result<ChargerStatus, i2c_gpio::Error> {
+        let mut details = [0u8; 3];
+        self.read_many(PMIC_ADDRESS, charger::REG_CHG_DTLS_00, &mut details)?;
+        Ok(ChargerStatus {
+            int_ok: self.read(PMIC_ADDRESS, charger::REG_CHG_INT_OK)?,
+            details,
+            cnfg_00: self.read(PMIC_ADDRESS, charger::REG_CHG_CNFG_00)?,
+            cnfg_02: self.read(PMIC_ADDRESS, charger::REG_CHG_CNFG_02)?,
+            cnfg_04: self.read(PMIC_ADDRESS, charger::REG_CHG_CNFG_04)?,
+            cnfg_09: self.read(PMIC_ADDRESS, charger::REG_CHG_CNFG_09)?,
+        })
     }
 
     /// Sets the bits of `mask` in register `reg` at `address` to those of `value`, keeping the

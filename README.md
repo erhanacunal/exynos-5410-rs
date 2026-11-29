@@ -35,6 +35,7 @@ cite its files.
     back) with their LEDs
   - `drivers::{pwm, max77803, vibrator}`: the PWM timers, the MAX77803 (charger, MUIC, haptic)
     on its bit-banged bus, and the vibration motor (haptic driver, PWM timer 0, LDO14)
+  - `drivers::max17048`: the fuel gauge on its bit-banged bus (voltage, state of charge)
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
   ATAGS, PMU core states, keys), then turns the MMU on and measures memory
@@ -52,6 +53,7 @@ cite its files.
   the display off and on, change the brush; a finger or key going down buzzes the motor
 - `vibe_test/`: sets the vibration motor up and buzzes it from the console: short, long, a
   pattern, the strength in steps
+- `battery_test/`: reads the fuel gauge and the charger every 5 s, writing nothing
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART
@@ -310,6 +312,21 @@ core 1 started in 269 us
 - The motor runs, short, long and in a pattern, and the strength steps are felt from weak at
   10 to strong at 100, from the console and from the volume keys (home buzzes). Switching it on and off takes about 4.9 ms together, nearly all on the
   100 kHz bit-banged bus.
+
+`battery_test`:
+
+- SBOOT leaves both bit-banged buses' pins, the fuel gauge's GPK1(4-5) and the MAX77803's
+  GPK2(0-1), as outputs driven high: it talks to both chips itself.
+- The MAX17048 answers at 0x36: version 0x0012, `CONFIG` 0x761e, that is the kernel's
+  `RCOMP0` (0x76) and its alert threshold for 2 % (32 - 2 = 0x1e), set before we start and kept
+  by the gauge, which runs from the battery. `VCELL` 0xcce0 is 4097 mV and `SOC` 0xb8f9 92.48 %:
+  1/512 % per bit as the kernel has it with the battery model (1/256 would give 184 %).
+  `CRATE` follows the load: about -4 to -10 %/h discharging.
+- The charger without a cable: `CHG_INT_OK` 0x1d (no `CHGIN_OK`), VBUS below UVLO, charger off
+  (`CHG_DTLS` 8), battery good (3). SBOOT's settings: `CNFG_00` 0x05 (charger and buck on),
+  fast charge 466 mA, input limit 500 mA, termination 4.35 V.
+- With a cable plugged in, within 5 s: `cable 1`, fast charge in constant current
+  (`CHG_DTLS` 1), and the cell's voltage up from 4092 to 4196 mV with the charge current.
 
 `pmic_test`:
 

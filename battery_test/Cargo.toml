@@ -1,0 +1,9 @@
+[package]
+name = "battery_test"
+version = "0.1.0"
+edition = "2024"
+description = "Reads the battery (MAX17048 fuel gauge) and the charger (MAX77803) every few seconds, writing nothing"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }

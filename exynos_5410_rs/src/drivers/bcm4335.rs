@@ -268,14 +268,16 @@ pub struct Bcm4335 {
 
 impl Bcm4335 {
     /// Starts the card on a chip just powered by [`power_on`]: the host from reset, 1 bit at
-    /// 400 kHz, then 4 bits at the highest rate not above `data_hz` (switching the card to high
-    /// speed first above [`DEFAULT_SPEED_MAX_HZ`]), block sizes, function 1 on. Returns the
-    /// rate too.
-    pub fn start(host: DwMmc, data_hz: u32) -> Result<(Self, u32), Error> {
+    /// 400 kHz, then 4 bits if `four_bits` at the highest rate not above `data_hz` (switching
+    /// the card to high speed first above [`DEFAULT_SPEED_MAX_HZ`]), block sizes, function 1 on.
+    /// Returns the rate too.
+    pub fn start(host: DwMmc, data_hz: u32, four_bits: bool) -> Result<(Self, u32), Error> {
         host.init()?;
         host.set_clock(IDENTIFY_HZ)?;
         let card = Sdio::start(host)?;
-        card.set_bus_4bit()?;
+        if four_bits {
+            card.set_bus_4bit()?;
+        }
         if data_hz > DEFAULT_SPEED_MAX_HZ {
             card.enable_high_speed()?;
         }

@@ -35,8 +35,9 @@ bootloader left it first, then after our own setup) and has keys for each action
      until then it is loaded another way (built in from `firmware/wifi/`, or over UART).
 2. **`uart_boot` over WiFi**: the HTTP upload API the 4412 crate's `uart_boot` has, so an app is
    sent over the network instead of the 115200-baud UART.
-   - written: `POST /boot` (with `X-CRC32`), the UART protocol alongside, `tools/httpboot.py`,
-     `make.ps1 send -Http`; next: measured on the phone (uart_boot flashed to BOOT again);
+   - done: `POST /boot` (with `X-CRC32`), the UART protocol alongside, `tools/httpboot.py`,
+     `make.ps1 send -Http`; measured: 49 KB in 13 ms, superframes split, 0 bad frames
+     (run from RAM; next time BOOT is flashed, it is this `uart_boot`);
    - later, with the eMMC's filesystem: the 4412 crate's `/save` (an application that boots
      by itself), `/flash` and `/system/<NAME>` (the WiFi settings and firmware on USERDATA).
 3. **eMMC, faster and as files.** Reads work (polled, FIFO); next:

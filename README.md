@@ -421,6 +421,13 @@ core 1 started in 269 us
   started at the kernel's 400 MHz (P 3, M 200, S 2) and divided by 4, it gives the controller
   100 MHz and the card 50 MHz. The firmware is then written at 17.4 MiB/s and read back at
   11.5 MiB/s (4.3 and 4.5 at 12 MHz), and the whole path above works the same.
+- `uart_boot` over WiFi: 6.1 s from the chip's power-on to an address (joined on channel 40,
+  -50 dBm); `hello_world` (49404 bytes) by `POST /boot` in 13 ms, 3.7 MiB/s, CRC OK, then
+  started as from the UART. Under a TCP upload the firmware glooms frames whatever `bus:txglom`
+  says: a descriptor on channel 3 then a superframe of 3 or 4 frames (4704, 6272 bytes), and up
+  to 29472 bytes when the host is slow to read; with a 64 KiB buffer they are split, 0 bad
+  frames. Before, a superframe larger than the buffer was refused, NAKed and sent again as it
+  was, without end.
 - A byte-mode `CMD53` of 64 bytes from function 0 gets no data (its block size is the limit);
   the host then refuses commands until it is reset, which it now does after any failed
   transfer.

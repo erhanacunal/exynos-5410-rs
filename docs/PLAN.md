@@ -19,11 +19,11 @@ bootloader left it first, then after our own setup) and has keys for each action
      its cores (README, `wifi_test`);
    - faster than 12 MHz: the card clock from a PLL (the kernel's table: 50 MHz from EPLL) and
      high speed;
-   - the firmware download: this chip runs its firmware on an ARM Cortex-R4 with its own RAM,
-     unlike the 4334's Cortex-M3 (Linux `brcmf_chip_cr4_set_active`, the reset vector written
-     at RAM 0); firmware `bcmdhd_sta.bin` (B0) or `bcmdhd_sta.bin_a0` (A0) and the module's
-     `nvram_net.txt*` variant (`dhd_custom_sec.c` picks it from the CIS vendor);
-   - then the 4412 crate's frame, ioctl, scan, join and WPA layers.
+   - done: the firmware download to the Cortex-R4 and its start; the console reads (README);
+   - next: the 4412 crate's frame and ioctl layer (SDPCM over function 2, BCDC): the firmware's
+     version (`ver`) and MAC address (`cur_etheraddr`), then the module's CIS (`cisdump`), to
+     pick the NVRAM variant as `dhd_custom_sec.c` does (the default `nvram_net.txt` is SEMCO's);
+   - then scan, join and WPA.
    - The firmware is Broadcom's and is not committed (`firmware/` is ignored). Its place on the
      phone is the eMMC's CACHE partition, read as ext4 (the 4412 crate has a reader to port);
      until then it is loaded another way (built in from `firmware/wifi/`, or over UART).

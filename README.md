@@ -40,7 +40,7 @@ cite its files.
     commands only, polled), the GUID partition table, zlib's CRC-32
   - `drivers::{dw_mmc, sdio, bcm4335}`: DW MMC channel 1 set up from reset as an SDIO host
     (polled), the SDIO card protocol, and the BCM4335 WiFi chip's power, card start, backplane,
-    ID and cores (no firmware yet), 1 or 4 bits up to 12 MHz
+    ID and cores, 1 or 4 bits up to 12 MHz; its firmware loaded and started, its console read
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
   ATAGS, PMU core states, keys), then turns the MMU on and measures memory
@@ -60,8 +60,8 @@ cite its files.
   pattern, the strength in steps
 - `battery_test/`: reads the fuel gauge and the charger every 5 s, writing nothing
 - `emmc_test/`: reads the eMMC: status, `EXT_CSD`, the GPT, a checksum of each partition's start
-- `wifi_test/`: powers the WiFi chip, starts its SDIO card, reads its CCCR, CIS manufacturer,
-  chip ID and cores
+- `wifi_test/`: powers the WiFi chip, starts its SDIO card, loads and starts its firmware (built
+  in from the ignored `firmware/wifi/`) and prints the firmware's console; key `a` the bus tests
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART
@@ -368,6 +368,13 @@ core 1 started in 269 us
   the bytes arrive two late after `ff f0`, with a data CRC and end-bit error. A trace of GPC1
   through its `DAT` register (which shows the pads also on function 2) has the card sending a
   clean block; `CLKSEL` phases, `UHS_REG`, `DDR200_RDDQS_EN` and pull-ups change nothing.
+- The firmware (`bcmdhd_sta.bin` of Android 5.0.1, 617552 bytes, and `nvram_net.txt`, 1808 bytes
+  packed) loads and runs: the Cortex-R4 halted, its RAM 768 KiB at 0x180000 (from its TCM
+  banks), written at 4.3 MiB/s and read back at 4.5 MiB/s (4 bits, 12 MHz, polled), the reset
+  instruction at 0, the halt released. Function 2 is ready 90 ms later, the mailbox says
+  protocol 4 and firmware ready (0x40008), and the console reads `RTE (USB-SDIO-CDC)
+  6.30.171.24.64 (B0 Station/P2P) on BCM4335 r1 @ 37.4/160.2/160.2MHz`, then the 802.11 driver
+  up 59 ms after start. PMU revision 18.
 - A byte-mode `CMD53` of 64 bytes from function 0 gets no data (its block size is the limit);
   the host then refuses commands until it is reset, which it now does after any failed
   transfer.

@@ -15,14 +15,18 @@
 //! does not depend on how SBOOT set the PLLs. The controller divides it by `CLKSEL[26:24] + 1`
 //! (2 with the board's `sdr_timing`: 12 MHz, `bus_hz` in Linux's terms), then by `2 × CLKDIV`
 //! (or not at all for `CLKDIV` 0). So: 400 kHz to identify the card, up to 12 MHz for data.
-//! Faster needs a PLL source (the kernel's table has 50 MHz from EPLL for this channel).
+//!
+//! Faster takes EPLL ([`with_epll`](DwMmc::with_epll)), as the kernel does for this channel
+//! (`exynos5_mmc_clock_init`; its `exynos_dwmci_clk_rates_for_epll` pairs a 50 MHz card clock
+//! with 100 MHz in): source 7, divided by `CLKDIV_FSYS1` to at most the rate given. EPLL is used
+//! as SBOOT left it, not programmed.
 //!
 //! Transfers are polled, through the FIFO; no DMA, no interrupts. One core at a time.
 
 use core::arch::asm;
 
 use crate::drivers::mct::Mct;
-use crate::{mmio, soc};
+use crate::{clock, mmio, soc};
 
 const CTRL: usize = 0x000;
 const PWREN: usize = 0x004;
@@ -114,8 +118,9 @@ pub const DLINE_CTRL_DEFAULT: u32 = (2 << 16) | 0x40;
 /// Channel 1's `sdr_timing`.
 pub const WIFI_CLKSEL: u32 = 0x8102_0000;
 
-/// The card clock's source, Hz: the crystal.
-const SOURCE_HZ: u32 = soc::FIN_HZ;
+/// `CLKSRC_FSYS` sources: the crystal, `mout_epll` (`exynos5_clkset_group`).
+const SOURCE_XXTI: u32 = 0;
+const SOURCE_EPLL: u32 = 7;
 
 /// Turns a stuck controller or card into an error instead of a hang, µs.
 const TIMEOUT_US: u64 = 1_000_000;
@@ -137,6 +142,8 @@ pub enum Error {
     BadLength,
     /// No divider gives a rate at or below the one asked for.
     RateTooLow(u32),
+    /// EPLL was asked for but is off, unlocked or not selected: `EPLL_CON0`.
+    NoEpll(u32),
 }
 
 /// What a command expects back.
@@ -186,6 +193,8 @@ pub struct DwMmc {
     clksel: u32,
     uhs: u32,
     rddqs: u32,
+    /// With EPLL, the highest rate into the controller; 0 for the crystal.
+    epll_max_hz: u32,
 }
 
 fn wait(mut ready: impl FnMut() -> bool) -> bool {
@@ -208,7 +217,14 @@ impl DwMmc {
             clksel: WIFI_CLKSEL,
             uhs: 0,
             rddqs: RDDQS_EN_DEFAULT,
+            epll_max_hz: 0,
         }
+    }
+
+    /// The same channel clocked from EPLL, divided to at most `max_hz` into the controller
+    /// (before `CLKSEL`'s divider), for [`init`](Self::init) to set up.
+    pub const fn with_epll(self, max_hz: u32) -> Self {
+        Self { epll_max_hz: max_hz, ..self }
     }
 
     /// The same channel with another `DDR200_RDDQS_EN` for [`init`](Self::init) to write.
@@ -255,19 +271,53 @@ impl DwMmc {
         }
     }
 
-    /// The controller's input after `CLKSEL`'s divider, Hz.
-    pub fn bus_hz(&self) -> u32 {
-        SOURCE_HZ / (((self.clksel >> 24) & 7) + 1)
+    fn divider_fields(&self) -> (u32, u32) {
+        if self.channel == 1 { (16, 24) } else { (0, 8) }
     }
 
-    /// Sets the channel up from reset: its clock from the crystal, gate open, controller reset,
+    /// The clock into the controller (`sclk_dwmci`), Hz, as the CMU has it now: 0 for a source
+    /// this does not know.
+    pub fn source_hz(&self) -> u32 {
+        let source = (mmio::read(CLKSRC_FSYS) >> (4 * u32::from(self.channel))) & 0xF;
+        let input = match source {
+            SOURCE_XXTI => soc::FIN_HZ,
+            SOURCE_EPLL => clock::epll_hz(),
+            _ => 0,
+        };
+        let (div, pre) = self.divider_fields();
+        let divider = mmio::read(CLKDIV_FSYS1);
+        input / (((divider >> div) & 0xF) + 1) / (((divider >> pre) & 0xFF) + 1)
+    }
+
+    /// The controller's input after `CLKSEL`'s divider, Hz.
+    pub fn bus_hz(&self) -> u32 {
+        self.source_hz() / (((self.clksel >> 24) & 7) + 1)
+    }
+
+    /// Sets the channel up from reset: its clock from the crystal or EPLL, gate open, controller reset,
     /// interrupts masked and off, no DMA, `CLKSEL`, card power on, 1-bit bus, clock stopped.
     /// Call [`set_clock`](Self::set_clock) next.
     pub fn init(&self) -> Result<(), Error> {
         let n = 4 * u32::from(self.channel);
-        mmio::modify(CLKSRC_FSYS, 0xF << n, 0);
-        let (div, pre) = if self.channel == 1 { (16, 24) } else { (0, 8) };
-        mmio::modify(CLKDIV_FSYS1, (0xF << div) | (0xFF << pre), 0);
+        let (div, pre) = self.divider_fields();
+        let (source, ratio, pre_ratio) = if self.epll_max_hz == 0 {
+            (SOURCE_XXTI, 1, 1)
+        } else {
+            let epll = clock::epll_hz();
+            if epll == 0 {
+                return Err(Error::NoEpll(clock::epll_con().0));
+            }
+            let total = epll.div_ceil(self.epll_max_hz);
+            let ratio = total.clamp(1, 16);
+            let pre_ratio = total.div_ceil(ratio);
+            if pre_ratio > 256 {
+                return Err(Error::RateTooLow(self.epll_max_hz));
+            }
+            (SOURCE_EPLL, ratio, pre_ratio)
+        };
+        // Dividers first, so that the faster source never reaches the controller undivided.
+        mmio::modify(CLKDIV_FSYS1, (0xF << div) | (0xFF << pre), ((ratio - 1) << div) | ((pre_ratio - 1) << pre));
+        mmio::modify(CLKSRC_FSYS, 0xF << n, source << n);
         mmio::modify(CLKSRC_MASK_FSYS, 0, 1 << n);
         mmio::modify(CLKGATE_IP_FSYS, 0, self.gate_bit());
 

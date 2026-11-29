@@ -512,18 +512,52 @@ fn firmware(host: DwMmc) -> Option<Bcm4335> {
         exynos_5410_rs::crc32::crc32(FIRMWARE),
         NVRAM.len()
     );
+    let (con0, con1) = exynos_5410_rs::clock::epll_con();
+    println!(
+        "EPLL: CON0 {:#010x}, CON1 {:#010x}, {} Hz into the mux, mout_epll {} Hz",
+        con0,
+        con1,
+        exynos_5410_rs::clock::pll36xx_hz(con0, con1),
+        exynos_5410_rs::clock::epll_hz()
+    );
+    for (hz, from_epll) in RATES {
+        let channel = if from_epll { host.with_epll(EPLL_INTO_HOST_HZ) } else { host };
+        match load_at(channel, hz) {
+            Ok(chip) => return start(chip),
+            Err(Some(chip)) if hz == RATES[RATES.len() - 1].0 => return Some(chip),
+            Err(_) => println!("-- falling back from {} Hz", hz),
+        }
+    }
+    None
+}
+
+/// The card clocks tried, fastest first, and whether each needs EPLL: high speed at 50 MHz,
+/// the default speed's 25 MHz, and the crystal's 12 MHz.
+const RATES: [(u32, bool); 3] = [(50_000_000, true), (25_000_000, true), (12_000_000, false)];
+/// The most into the controller with EPLL: the kernel's 100 MHz for a 50 MHz card clock.
+const EPLL_INTO_HOST_HZ: u32 = 100_000_000;
+
+/// Powers the chip and loads the firmware with the card at `hz`; the chip back if that went as
+/// far as loading and the read-back failed, to look at.
+// Both sides hold the chip by value: there is no heap to box it in, and it moves once.
+#[allow(clippy::result_large_err)]
+fn load_at(host: DwMmc, hz: u32) -> Result<Bcm4335, Option<Bcm4335>> {
     bcm4335::power_off();
     Mct::new().delay_ms(50);
     bcm4335::power_on();
-    let mct = Mct::new();
-    let (mut chip, rate) = match Bcm4335::start(host, 12_000_000, true) {
+    let (mut chip, rate) = match Bcm4335::start(host, hz, true) {
         Ok(started) => started,
         Err(error) => {
-            println!("Bcm4335::start: {:?}", error);
-            return None;
+            println!("Bcm4335::start at {} Hz: {:?}", hz, error);
+            return Err(None);
         }
     };
-    println!("card at {} Hz, 4 bits", rate);
+    println!(
+        "card at {} Hz, 4 bits (controller in {} Hz, after CLKSEL {} Hz)",
+        rate,
+        host.source_hz(),
+        host.bus_hz()
+    );
     match chip.attach() {
         Ok(id) => println!(
             "attached: chip id {:#010x}, RAM {} KiB at {:#x}, PMU revision {}",
@@ -534,7 +568,7 @@ fn firmware(host: DwMmc) -> Option<Bcm4335> {
         ),
         Err(error) => {
             println!("attach: {:?}", error);
-            return None;
+            return Err(None);
         }
     }
     match chip.load_firmware(FIRMWARE, NVRAM) {
@@ -546,9 +580,15 @@ fn firmware(host: DwMmc) -> Option<Bcm4335> {
         ),
         Err(error) => {
             println!("load: {:?}", error);
-            return Some(chip);
+            return Err(Some(chip));
         }
     }
+    Ok(chip)
+}
+
+/// Starts the loaded firmware, then the queries, the scan and the join.
+fn start(mut chip: Bcm4335) -> Option<Bcm4335> {
+    let mct = Mct::new();
     println!("last RAM word and token before start: {:x?}", chip.last_ram_word());
     let begin = mct.micros();
     match chip.start_firmware() {

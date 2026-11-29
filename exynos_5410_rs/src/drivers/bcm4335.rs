@@ -210,6 +210,101 @@ const MAILBOX_PROTOCOL_VERSION: u32 = 4 << 16;
 /// How long the firmware gets to make function 2 ready, ms.
 const FUNCTION2_READY_MS: u64 = 3000;
 
+const SDIO_TO_CHIP_MAILBOX: u32 = 0x40;
+/// Interrupt status bits: a frame waits, a mailbox message waits.
+const INT_FRAME: u32 = 1 << 6;
+const INT_MAILBOX: u32 = 1 << 7;
+/// `SMB_INT_ACK` and `HMB_DATA_FWHALT`.
+const MAILBOX_ACK: u32 = 1 << 1;
+const MAILBOX_FIRMWARE_HALTED: u32 = 0x10;
+
+/// SDPCM frames over function 2 (`brcmfmac/sdio.c`): a first read of 64 bytes, a 12-byte
+/// header (length and its complement; sequence, channel, data offset; flow control window), the
+/// channels, the first sequence number.
+const FIRST_READ: usize = 64;
+const HEADER_LENGTH: usize = 12;
+const CHANNEL_SHIFT: u32 = 8;
+const CHANNEL_MASK: u32 = 0xF;
+const CHANNEL_CONTROL: u8 = 0;
+const CHANNEL_EVENT: u8 = 1;
+const DATA_OFFSET_SHIFT: u32 = 24;
+const WINDOW_SEQUENCE_SHIFT: u32 = 8;
+const FIRST_TX_SEQUENCE: u8 = 255;
+/// The largest frame handled.
+const FRAME_SIZE: usize = 4096;
+
+/// BCDC commands (`brcmfmac/bcdc.c`): the header, its flags, what one message may hold.
+const BCDC_LENGTH: usize = 16;
+const BCDC_ERROR: u32 = 0x01;
+const BCDC_SET: u32 = 0x02;
+const BCDC_ID_SHIFT: u32 = 16;
+const CONTROL_MESSAGE_MAX: usize = 1518;
+/// The BCDC header of event and data frames: 4 bytes, version 2 in the first's high nibble.
+const BCDC_DATA_HEADER: usize = 4;
+const BCDC_DATA_VERSION: u8 = 2;
+const BCDC_DATA_VERSION_SHIFT: u32 = 4;
+/// `WLC_GET_VERSION`, `WLC_GET_VAR`, `WLC_SET_VAR`.
+const IOCTL_GET_VERSION: u32 = 1;
+const IOCTL_GET_VARIABLE: u32 = 262;
+const IOCTL_SET_VARIABLE: u32 = 263;
+/// How long the firmware may take to answer. Not measured.
+const CONTROL_TIMEOUT_MS: u64 = 2000;
+
+/// Events (`brcmfmac/fweh.h`): `struct brcmf_event`, packed and big-endian, after the BCDC
+/// header: the Ethernet type, Broadcom's OUI and subtype, then the message's flags, code,
+/// status, reason and data length.
+const ETHERTYPE_LINK_CONTROL: u16 = 0x886C;
+const EVENT_PROTOCOL: usize = 12;
+const EVENT_OUI: usize = 19;
+const EVENT_SUBTYPE: usize = 22;
+const EVENT_MESSAGE: usize = 24;
+const MESSAGE_FLAGS: usize = 2;
+const MESSAGE_CODE: usize = 4;
+const MESSAGE_STATUS: usize = 8;
+const MESSAGE_REASON: usize = 12;
+const MESSAGE_SIZE: usize = 48;
+const BROADCOM_OUI: [u8; 3] = [0x00, 0x10, 0x18];
+const SUBTYPE_EVENT: u16 = 1;
+/// Events kept while waiting for an answer.
+const MAX_QUEUED_EVENTS: usize = 8;
+
+/// Event codes (`BRCMF_E_*`).
+pub mod event_code {
+    #[allow(missing_docs)]
+    pub const SET_SSID: u32 = 0;
+    #[allow(missing_docs)]
+    pub const AUTH: u32 = 3;
+    #[allow(missing_docs)]
+    pub const DEAUTH: u32 = 5;
+    #[allow(missing_docs)]
+    pub const ASSOC: u32 = 7;
+    #[allow(missing_docs)]
+    pub const DISASSOC: u32 = 11;
+    #[allow(missing_docs)]
+    pub const LINK: u32 = 16;
+    #[allow(missing_docs)]
+    pub const ESCAN_RESULT: u32 = 69;
+}
+
+/// What `cisdump` reads (`CIS_BUF_SIZE` for chips other than the 4330 and 4334).
+pub const CIS_BYTES: usize = 512;
+/// The CIS tuple tags `dhd_check_module_cid` looks for.
+const CIS_TUPLE_START: u8 = 0x80;
+const CIS_TUPLE_VENDOR: u8 = 0x81;
+
+/// An event from the firmware.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Event {
+    /// What happened ([`event_code`]).
+    pub code: u32,
+    /// How it went (`BRCMF_E_STATUS_*`, 0 success).
+    pub status: u32,
+    /// Why.
+    pub reason: u32,
+    /// Flags; bit 0 is "link up" for a link event.
+    pub flags: u16,
+}
+
 /// Firmware bytes checked per read-back.
 const VERIFY_CHUNK: usize = 2048;
 /// Room for the packed NVRAM.
@@ -248,6 +343,16 @@ pub enum Error {
     VerifyFailed(u32, u8),
     /// [`attach`](Bcm4335::attach) or [`load_firmware`](Bcm4335::load_firmware) has not run.
     NotAttached,
+    /// A frame's header is not valid: its first word.
+    BadFrame(u32),
+    /// A frame or message that does not fit.
+    BadLength,
+    /// The firmware did not answer in time.
+    NoAnswer,
+    /// The firmware says it has stopped: the mailbox data.
+    FirmwareHalted(u32),
+    /// The firmware refused a command, with its error code (`BCME_*`, negative).
+    Firmware(i32),
     /// The core table is not one this code reads.
     BadCoreTable,
 }
@@ -368,7 +473,7 @@ pub fn power_on() -> bool {
 }
 
 /// The chip, its card started.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct Bcm4335 {
     card: Sdio,
     window: u32,
@@ -378,6 +483,13 @@ pub struct Bcm4335 {
     pmu_revision: u8,
     reset_vector: u32,
     nvram_token: u32,
+    frame: [u8; FRAME_SIZE],
+    frames_pending: bool,
+    frames_read: u32,
+    tx_sequence: u8,
+    tx_limit: u8,
+    request_id: u16,
+    queued_events: [Option<Event>; MAX_QUEUED_EVENTS],
 }
 
 /// What [`Bcm4335::load_firmware`] wrote.
@@ -446,6 +558,13 @@ impl Bcm4335 {
             pmu_revision: 0,
             reset_vector: 0,
             nvram_token: 0,
+            frame: [0; FRAME_SIZE],
+            frames_pending: false,
+            frames_read: 0,
+            tx_sequence: FIRST_TX_SEQUENCE,
+            tx_limit: 0,
+            request_id: 0,
+            queued_events: [None; MAX_QUEUED_EVENTS],
         };
         Ok((chip, rate))
     }
@@ -952,4 +1071,323 @@ impl Bcm4335 {
         }
         Ok((keep, index as u32))
     }
+
+    /// The address function 2 frames go through: the enumeration base's window, as
+    /// `brcmf_sdiod_recv_pkt` and `brcmf_sdiod_send_pkt` use it.
+    fn frame_address(&mut self) -> Result<u32, Error> {
+        self.set_window(ENUM_BASE)?;
+        Ok((ENUM_BASE & WINDOW_OFFSET_MASK) | WINDOW_ACCESS_32BIT)
+    }
+
+    /// Looks for a frame from the firmware (`brcmf_sdio_readframes`): the SDIO core's interrupt
+    /// status says whether one waits; the first 64 bytes give its length, the rest follows. The
+    /// frame lands in `self.frame`; returns its channel, and where its contents start and end.
+    fn receive_frame(&mut self) -> Result<Option<(u8, usize, usize)>, Error> {
+        if !self.frames_pending {
+            let sdio = self.core(core_id::SDIO)?;
+            let status = self.read_register(sdio.base + SDIO_INT_STATUS)? & HOST_INT_MASK;
+            if status != 0 {
+                self.write_register(sdio.base + SDIO_INT_STATUS, status)?;
+            }
+            if status & INT_MAILBOX != 0 {
+                let data = self.read_register(sdio.base + SDIO_TO_HOST_MAILBOX_DATA)?;
+                self.write_register(sdio.base + SDIO_TO_CHIP_MAILBOX, MAILBOX_ACK)?;
+                if data & MAILBOX_FIRMWARE_HALTED != 0 {
+                    return Err(Error::FirmwareHalted(data));
+                }
+            }
+            if status & INT_FRAME == 0 {
+                return Ok(None);
+            }
+            self.frames_pending = true;
+        }
+
+        let address = self.frame_address()?;
+        let block = usize::from(FUNCTION2_BLOCK_SIZE);
+        self.card.read(FUNCTION2, address, false, block, &mut self.frame[..FIRST_READ])?;
+        let word = |bytes: &[u8]| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let hardware = word(&self.frame[0..]);
+        let length = (hardware & 0xFFFF) as usize;
+        let check = hardware >> 16;
+        if length == 0 && check == 0 {
+            self.frames_pending = false;
+            return Ok(None);
+        }
+        if (length as u32 ^ check) != 0xFFFF || !(HEADER_LENGTH..=FRAME_SIZE).contains(&length) {
+            return Err(Error::BadFrame(hardware));
+        }
+        let software = word(&self.frame[4..]);
+        let channel = ((software >> CHANNEL_SHIFT) & CHANNEL_MASK) as u8;
+        let offset = (software >> DATA_OFFSET_SHIFT) as usize;
+        if !(HEADER_LENGTH..=length).contains(&offset) {
+            return Err(Error::BadFrame(hardware));
+        }
+        self.tx_limit = (word(&self.frame[8..]) >> WINDOW_SEQUENCE_SHIFT) as u8;
+        if length > FIRST_READ {
+            let end = FIRST_READ + (length - FIRST_READ).next_multiple_of(4);
+            let body = self.frame.get_mut(FIRST_READ..end).ok_or(Error::BadLength)?;
+            self.card.read(FUNCTION2, address, false, block, body)?;
+        }
+        self.frames_read = self.frames_read.wrapping_add(1);
+        Ok(Some((channel, offset, length)))
+    }
+
+    /// Frames read from the firmware so far, of any channel.
+    pub const fn frames_read(&self) -> u32 {
+        self.frames_read
+    }
+
+    /// Whether the firmware takes another frame now (`data_ok`): its window, from the last
+    /// frame it sent, against the sequence number of the next.
+    pub fn can_send(&self) -> bool {
+        let room = self.tx_limit.wrapping_sub(self.tx_sequence);
+        room != 0 && room & 0x80 == 0
+    }
+
+    /// Waits for room to send, keeping the events that come meanwhile.
+    fn wait_to_send(&mut self, begin: u64, timeout_us: u64) -> Result<(), Error> {
+        let mct = Mct::new();
+        while !self.can_send() {
+            if let Some((channel, offset, length)) = self.receive_frame()? {
+                self.keep_event(channel, offset, length);
+            }
+            if mct.micros() - begin > timeout_us {
+                return Err(Error::NoAnswer);
+            }
+        }
+        Ok(())
+    }
+
+    /// Keeps an event seen while waiting for something else; the oldest goes if too many come.
+    /// Scan results are not kept: each is a large frame of little use alone.
+    fn keep_event(&mut self, channel: u8, offset: usize, length: usize) {
+        if channel != CHANNEL_EVENT {
+            return;
+        }
+        let Some(event) = self.parse_event(offset, length) else {
+            return;
+        };
+        if event.code == event_code::ESCAN_RESULT {
+            return;
+        }
+        let slot = self.queued_events.iter().position(Option::is_none).unwrap_or_else(|| {
+            self.queued_events.copy_within(1.., 0);
+            MAX_QUEUED_EVENTS - 1
+        });
+        self.queued_events[slot] = Some(event);
+    }
+
+    /// Skips the BCDC header of a frame on the event or data channel, and the words it says
+    /// follow it (`brcmf_proto_bcdc_hdrpull`).
+    fn payload_start(&self, offset: usize, length: usize) -> Option<usize> {
+        let header = self.frame[..length].get(offset..offset + BCDC_DATA_HEADER)?;
+        if header[0] >> BCDC_DATA_VERSION_SHIFT != BCDC_DATA_VERSION {
+            return None;
+        }
+        let start = offset + BCDC_DATA_HEADER + usize::from(header[3]) * 4;
+        (start <= length).then_some(start)
+    }
+
+    /// Reads an event from a frame on the event channel: an Ethernet frame of type 0x886C with
+    /// Broadcom's header and a `brcmf_event_msg`, big-endian (`brcmf_fweh_process_event`).
+    fn parse_event(&self, offset: usize, length: usize) -> Option<Event> {
+        let event = self.payload_start(offset, length)?;
+        let packet = &self.frame[event..length];
+        if packet.len() < EVENT_MESSAGE + MESSAGE_SIZE
+            || u16::from_be_bytes([packet[EVENT_PROTOCOL], packet[EVENT_PROTOCOL + 1]]) != ETHERTYPE_LINK_CONTROL
+            || packet[EVENT_OUI..EVENT_OUI + 3] != BROADCOM_OUI
+            || u16::from_be_bytes([packet[EVENT_SUBTYPE], packet[EVENT_SUBTYPE + 1]]) != SUBTYPE_EVENT
+        {
+            return None;
+        }
+        let message = &packet[EVENT_MESSAGE..];
+        let be32 = |at: usize| u32::from_be_bytes([message[at], message[at + 1], message[at + 2], message[at + 3]]);
+        Some(Event {
+            code: be32(MESSAGE_CODE),
+            status: be32(MESSAGE_STATUS),
+            reason: be32(MESSAGE_REASON),
+            flags: u16::from_be_bytes([message[MESSAGE_FLAGS], message[MESSAGE_FLAGS + 1]]),
+        })
+    }
+
+    /// The next event: one kept while waiting first, then from the next frame. Frames on other
+    /// channels are dropped.
+    pub fn next_event(&mut self) -> Result<Option<Event>, Error> {
+        if let Some(event) = self.queued_events[0].take() {
+            self.queued_events.copy_within(1.., 0);
+            self.queued_events[MAX_QUEUED_EVENTS - 1] = None;
+            return Ok(Some(event));
+        }
+        match self.receive_frame()? {
+            Some((CHANNEL_EVENT, offset, length)) => Ok(self.parse_event(offset, length)),
+            _ => Ok(None),
+        }
+    }
+
+    /// Sends a command to the firmware and waits for its answer (`brcmf_proto_bcdc_msg`,
+    /// `brcmf_sdio_bus_txctl`). `buffer` holds the input and gets the output; returns the
+    /// output's length in it. A frame longer than a block is padded to whole blocks, as one
+    /// block-mode `CMD53`.
+    pub fn ioctl(&mut self, command: u32, set: bool, buffer: &mut [u8]) -> Result<usize, Error> {
+        let message = (BCDC_LENGTH + buffer.len()).min(CONTROL_MESSAGE_MAX);
+        let contents = message - BCDC_LENGTH;
+        let total = HEADER_LENGTH + message;
+        let block = usize::from(FUNCTION2_BLOCK_SIZE);
+        let padded = if total > block { total.next_multiple_of(block) } else { total.next_multiple_of(4) };
+        if padded > FRAME_SIZE {
+            return Err(Error::BadLength);
+        }
+        let mct = Mct::new();
+        let timeout = CONTROL_TIMEOUT_MS * 1000;
+        self.wait_to_send(mct.micros(), timeout)?;
+
+        self.request_id = self.request_id.wrapping_add(1);
+        let id = self.request_id;
+        let flags = (u32::from(id) << BCDC_ID_SHIFT) | if set { BCDC_SET } else { 0 };
+        let sequence = self.tx_sequence;
+        let frame = &mut self.frame;
+        frame[..padded].fill(0);
+        frame[0..2].copy_from_slice(&(total as u16).to_le_bytes());
+        frame[2..4].copy_from_slice(&(!(total as u16)).to_le_bytes());
+        let software = u32::from(sequence) | ((HEADER_LENGTH as u32) << DATA_OFFSET_SHIFT);
+        frame[4..8].copy_from_slice(&software.to_le_bytes());
+        let bcdc = &mut frame[HEADER_LENGTH..];
+        bcdc[0..4].copy_from_slice(&command.to_le_bytes());
+        bcdc[4..8].copy_from_slice(&(buffer.len() as u32).to_le_bytes());
+        bcdc[8..12].copy_from_slice(&flags.to_le_bytes());
+        bcdc[BCDC_LENGTH..BCDC_LENGTH + contents].copy_from_slice(&buffer[..contents]);
+        let address = self.frame_address()?;
+        self.card.write(FUNCTION2, address, false, block, &self.frame[..padded])?;
+        self.tx_sequence = sequence.wrapping_add(1);
+
+        let begin = mct.micros();
+        while mct.micros() - begin < timeout {
+            let Some((channel, offset, length)) = self.receive_frame()? else {
+                continue;
+            };
+            if channel != CHANNEL_CONTROL || length < offset + BCDC_LENGTH {
+                self.keep_event(channel, offset, length);
+                continue;
+            }
+            let bcdc = &self.frame[offset..length];
+            let word = |at: usize| u32::from_le_bytes([bcdc[at], bcdc[at + 1], bcdc[at + 2], bcdc[at + 3]]);
+            let flags = word(8);
+            if flags >> BCDC_ID_SHIFT != u32::from(id) {
+                continue;
+            }
+            if flags & BCDC_ERROR != 0 {
+                return Err(Error::Firmware(word(12) as i32));
+            }
+            let output = &bcdc[BCDC_LENGTH..];
+            let copied = output.len().min(buffer.len());
+            buffer[..copied].copy_from_slice(&output[..copied]);
+            return Ok(copied);
+        }
+        Err(Error::NoAnswer)
+    }
+
+    /// Reads one of the firmware's variables (an "iovar") into `output`, which must have room
+    /// for the name too.
+    pub fn get_variable(&mut self, name: &str, output: &mut [u8]) -> Result<usize, Error> {
+        let bytes = name.as_bytes();
+        if bytes.len() >= output.len() {
+            return Err(Error::BadLength);
+        }
+        output[..bytes.len()].copy_from_slice(bytes);
+        output[bytes.len()] = 0;
+        self.ioctl(IOCTL_GET_VARIABLE, false, output)
+    }
+
+    /// Sets one of the firmware's variables to a 32-bit value.
+    pub fn set_variable(&mut self, name: &str, value: u32) -> Result<(), Error> {
+        self.set_variable_bytes(name, &value.to_le_bytes())
+    }
+
+    /// Sets one of the firmware's variables to some bytes.
+    pub fn set_variable_bytes(&mut self, name: &str, value: &[u8]) -> Result<(), Error> {
+        let mut buffer = [0; 256];
+        let bytes = name.as_bytes();
+        let end = bytes.len() + 1 + value.len();
+        let data = buffer.get_mut(..end).ok_or(Error::BadLength)?;
+        data[..bytes.len()].copy_from_slice(bytes);
+        data[bytes.len() + 1..].copy_from_slice(value);
+        self.ioctl(IOCTL_SET_VARIABLE, true, data)?;
+        Ok(())
+    }
+
+    /// The version of the firmware's command interface (`WLC_GET_VERSION`).
+    pub fn ioctl_version(&mut self) -> Result<u32, Error> {
+        let mut value = [0; 4];
+        self.ioctl(IOCTL_GET_VERSION, false, &mut value)?;
+        Ok(u32::from_le_bytes(value))
+    }
+
+    /// The firmware's version text (`ver`, as `dhd_preinit_ioctls` prints it), zero-padded.
+    pub fn version_text(&mut self) -> Result<[u8; 128], Error> {
+        let mut text = [0; 128];
+        self.get_variable("ver", &mut text)?;
+        Ok(text)
+    }
+
+    /// The MAC address the firmware uses (`cur_etheraddr`): the chip's own, from its OTP,
+    /// until one is set (the stock system sets the one in `/efs/wifi/.mac.info`).
+    pub fn mac_address(&mut self) -> Result<[u8; 6], Error> {
+        let mut value = [0; 16];
+        self.get_variable("cur_etheraddr", &mut value)?;
+        let mut mac = [0; 6];
+        mac.copy_from_slice(&value[..6]);
+        Ok(mac)
+    }
+
+    /// The module's CIS, from the chip's OTP (`cisdump`, as `dhd_check_module_cid` reads it:
+    /// a `cis_rw_t` after the name, source 0, from byte 0).
+    pub fn cis(&mut self) -> Result<[u8; CIS_BYTES], Error> {
+        let mut buffer = [0u8; CIS_BYTES];
+        buffer[..8].copy_from_slice(b"cisdump\0");
+        buffer[16..20].copy_from_slice(&(CIS_BYTES as u32).to_le_bytes());
+        self.ioctl(IOCTL_GET_VARIABLE, false, &mut buffer)?;
+        Ok(buffer)
+    }
+}
+
+/// The module's vendor ID in its CIS: the first tuple tagged 0x80 whose type is 0x81
+/// (`dhd_check_module_cid`); its length byte and contents.
+pub fn cis_vendor(cis: &[u8]) -> Option<(u8, &[u8])> {
+    let mut i = 0;
+    while i + 4 <= cis.len() {
+        if cis[i] == CIS_TUPLE_START {
+            let length = cis[i + 1];
+            if cis[i + 2] == CIS_TUPLE_VENDOR {
+                let start = i + 3;
+                let end = (start + usize::from(length).saturating_sub(1)).min(cis.len());
+                return Some((length, &cis[start..end]));
+            }
+            i += usize::from(length) + 1;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The module the vendor ID names, by `dhd_custom_sec.c`'s table for the 4335, and the NVRAM
+/// file the stock system then loads (`nvram_net.txt` plus `_` and the name, the SEMCO module's
+/// being the plain one). A length match and the first `length - 1` bytes, as the kernel compares;
+/// `murata` (an A0 module) if none matches.
+pub fn module_name(vendor: Option<(u8, &[u8])>) -> &'static str {
+    const TABLE: [(u8, [u8; 2], &str); 6] = [
+        (3, [0x33, 0x66], "semcosh"),
+        (3, [0x33, 0x33], "semco"),
+        (3, [0x33, 0x88], "semco3rd"),
+        (3, [0x00, 0x11], "muratafem1"),
+        (3, [0x00, 0x22], "muratafem2"),
+        (3, [0x00, 0x33], "muratafem3"),
+    ];
+    if let Some((length, id)) = vendor {
+        for (want, bytes, name) in TABLE {
+            if length == want && id.len() >= 2 && id[..2] == bytes {
+                return name;
+            }
+        }
+    }
+    "murata"
 }

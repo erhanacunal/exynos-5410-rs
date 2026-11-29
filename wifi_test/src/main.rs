@@ -3,7 +3,9 @@
 //! At start ([`firmware`]): the chip powered, its card at 4 bits and 12 MHz, attached (the
 //! Cortex-R4 halted, the RAM size), the firmware and NVRAM built in from `firmware/wifi/`
 //! written to its RAM and read back, the firmware started, and after [`WATCH_MS`] its console
-//! log. Key `a` runs the bus tests of the earlier runs, described below.
+//! log; then the first commands over function 2 ([`query`]): the command interface's version,
+//! `ver`, the MAC address and the CIS, with the module it names. Key `a` runs the bus tests of
+//! the earlier runs, described below.
 //!
 //! Bus tests: the pins and channel 1 as SBOOT left them; the chip powered ([`bcm4335::power_on`]);
 //! step by step at 1 bit and 400 kHz, the card's start and its CCCR (revisions, capabilities,
@@ -14,7 +16,7 @@
 //! bits at 12 MHz with all of them, and the cores. Each setup also prints what the FIFO got from the failing read, the data lines' idle levels and a trace
 //! of the bus during a `CMD53` ([`trace`]).
 //!
-//! Keys: `f` the firmware again, `c` the console, `m` the mailbox, `a` the bus tests, `o` power
+//! Keys: `f` the firmware again, `q` the queries, `c` the console, `m` the mailbox, `a` the bus tests, `o` power
 //! off, `r` restart, `d` download mode.
 
 #![no_std]
@@ -283,6 +285,65 @@ fn show_console(chip: &mut Bcm4335) {
     }
 }
 
+/// The text up to its first zero, if it is printable.
+fn text(bytes: &[u8]) -> &str {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let text = bytes[..end].strip_suffix(b"\n").unwrap_or(&bytes[..end]);
+    match core::str::from_utf8(text) {
+        Ok(text) if text.bytes().all(|b| (0x20..0x7F).contains(&b)) => text,
+        _ => "?",
+    }
+}
+
+/// The firmware's first commands over function 2: its command interface version, `ver`, the
+/// MAC address, the CIS and the module it names; then the events it sent meanwhile.
+fn query(chip: &mut Bcm4335) {
+    let mct = Mct::new();
+    let begin = mct.micros();
+    match chip.ioctl_version() {
+        Ok(version) => println!("WLC_GET_VERSION: {} ({} us)", version, mct.micros() - begin),
+        Err(error) => {
+            println!("WLC_GET_VERSION: {:?}", error);
+            println!("mailbox (int status, data): {:x?}", chip.mailbox());
+            return;
+        }
+    }
+    match chip.version_text() {
+        Ok(version) => println!("ver: {}", text(&version)),
+        Err(error) => println!("ver: {:?}", error),
+    }
+    match chip.mac_address() {
+        Ok(mac) => println!(
+            "cur_etheraddr: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+        ),
+        Err(error) => println!("cur_etheraddr: {:?}", error),
+    }
+    match chip.cis() {
+        Ok(cis) => {
+            let used = cis.iter().rposition(|&b| b != 0 && b != 0xFF).map_or(0, |i| i + 1);
+            println!("cisdump: {} bytes up to the last that is not 0 or ff", used);
+            for (i, row) in cis[..used.next_multiple_of(32).min(cis.len())].chunks(32).enumerate() {
+                println!("  {:03x}: {:02x?}", i * 32, row);
+            }
+            let vendor = bcm4335::cis_vendor(&cis);
+            let module = bcm4335::module_name(vendor);
+            let file = if module == "semco" { "nvram_net.txt" } else { "nvram_net.txt_<module>" };
+            println!("vendor tuple (length, id): {:02x?}: module {}, NVRAM {}", vendor, module, file);
+        }
+        Err(error) => println!("cisdump: {:?}", error),
+    }
+    let mut events = 0;
+    while let Ok(Some(event)) = chip.next_event() {
+        println!("event: {:x?}", event);
+        events += 1;
+        if events == 16 {
+            break;
+        }
+    }
+    println!("frames read so far: {}", chip.frames_read());
+}
+
 /// Powers the chip, starts the card at 4 bits and 12 MHz, attaches, loads the firmware and
 /// NVRAM, starts it and reads its console. Returns the chip, to look at again.
 fn firmware(host: DwMmc) -> Option<Bcm4335> {
@@ -353,6 +414,7 @@ fn firmware(host: DwMmc) -> Option<Bcm4335> {
     println!("mailbox (int status, data): {:x?}", chip.mailbox());
     mct.delay_ms(WATCH_MS);
     show_console(&mut chip);
+    query(&mut chip);
     Some(chip)
 }
 
@@ -367,13 +429,17 @@ fn main(_args: BootArgs) -> ! {
     println!("channel 1 as SBOOT left it: {:x?}", host.state());
     let mut chip = firmware(host);
 
-    println!("Keys: f firmware again, c console, m mailbox, a bus tests, o power off, r restart, d download");
+    println!("Keys: f firmware again, q queries, c console, m mailbox, a bus tests, o power off, r restart, d download");
     let uart = console::uart();
     loop {
         match uart.try_read_byte() {
             Some(b'f') => chip = firmware(host),
             Some(b'c') => match chip.as_mut() {
                 Some(chip) => show_console(chip),
+                None => println!("no chip"),
+            },
+            Some(b'q') => match chip.as_mut() {
+                Some(chip) => query(chip),
                 None => println!("no chip"),
             },
             Some(b'm') => match chip.as_mut() {

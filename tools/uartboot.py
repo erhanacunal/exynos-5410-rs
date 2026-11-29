@@ -6,7 +6,8 @@ skipped. The wire format is in uart_boot/src/main.rs. Progress and the phone's a
 stderr. Needs pyserial (`pip install pyserial`).
 
     uartboot.py --port COM5 IMAGE              send, then exit (frees the port for other tools)
-    uartboot.py --port COM5 --monitor IMAGE    send, then print what the phone says (Ctrl-C ends)
+    uartboot.py --port COM5 --monitor IMAGE    send, then print what the phone says and send it
+                                               what is typed, a key at a time (Ctrl-C or Ctrl-] ends)
     uartboot.py --port COM5 --wait 30 IMAGE    wait up to 30 s for uart_boot: start the script,
                                                then power on or restart the phone
     uartboot.py --port /dev/ttyUSB0 IMAGE      the same on Linux
@@ -176,28 +177,91 @@ def send(link, path, baud, wait=0.0):
         raise SystemExit("uartboot: the phone did not take the image")
 
 
+QUIT_KEY = b"\x1d"  # Ctrl-]
+
+
+class Keyboard:
+    """Keys typed in the console, one at a time and without echo; Enter is sent as CR.
+
+    Windows: msvcrt. Elsewhere: the terminal in cbreak mode (Ctrl-C still interrupts) while the
+    monitor runs, restored afterwards. Not a terminal (input redirected): no keys."""
+
+    def __init__(self):
+        self.windows = os.name == "nt"
+        self.saved = None
+        self.active = sys.stdin.isatty()
+        if self.active and not self.windows:
+            import termios
+            import tty
+            self.saved = termios.tcgetattr(sys.stdin.fileno())
+            tty.setcbreak(sys.stdin.fileno())
+
+    def read(self):
+        """The bytes typed since the last call, b"" if none."""
+        if not self.active:
+            return b""
+        keys = b""
+        if self.windows:
+            import msvcrt
+            while msvcrt.kbhit():
+                key = msvcrt.getwch()
+                if key in ("\x00", "\xe0"):  # arrow and function keys: skip both halves
+                    msvcrt.getwch()
+                    continue
+                keys += key.encode("utf-8")
+        else:
+            import select
+            while select.select([sys.stdin], [], [], 0)[0]:
+                key = os.read(sys.stdin.fileno(), 1)
+                if not key:
+                    self.active = False
+                    break
+                keys += key
+        return keys.replace(b"\n", b"\r")
+
+    def close(self):
+        if self.saved is not None:
+            import termios
+            termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, self.saved)
+
+
 def monitor(link):
-    """Copies what the phone sends to stdout until Ctrl-C."""
-    log("uartboot: monitoring, Ctrl-C to quit")
+    """Copies what the phone sends to stdout and the keys typed to the phone, until Ctrl-C or
+    Ctrl-]."""
+    keyboard = Keyboard()
+    if keyboard.active:
+        log("uartboot: monitoring, keys go to the phone, Ctrl-C or Ctrl-] to quit")
+    else:
+        log("uartboot: monitoring, Ctrl-C to quit")
     out = sys.stdout.buffer
     try:
         if link.pending:
             out.write(link.pending)
             link.pending = b""
         while True:
-            chunk = link.read(0.1)
+            keys = keyboard.read()
+            if QUIT_KEY in keys:
+                keys = keys[:keys.index(QUIT_KEY)]
+                if keys:
+                    link.write(keys)
+                break
+            if keys:
+                link.write(keys)
+            chunk = link.read(0.02)
             if chunk:
                 out.write(chunk)
                 out.flush()
     except KeyboardInterrupt:
         pass
+    finally:
+        keyboard.close()
 
 
 def main():
     parser = argparse.ArgumentParser(description="Send an application image to uart_boot.")
     parser.add_argument("--port", "-p", required=True, help="serial port (COM5, /dev/ttyUSB0)")
     parser.add_argument("--baud", "-b", type=int, default=115200, help="baud rate (default 115200, as SBOOT sets it)")
-    parser.add_argument("--monitor", "-m", action="store_true", help="print the phone's output afterwards")
+    parser.add_argument("--monitor", "-m", action="store_true", help="afterwards, print the phone's output and send it the keys typed")
     parser.add_argument("--wait", "-w", type=float, default=0.0, metavar="SECONDS",
                         help="wait this long for uart_boot to start (power on or restart the phone meanwhile)")
     parser.add_argument("--debug", "-d", action="store_true", help="print every byte received")

@@ -85,7 +85,9 @@ application's startup moves it down to its link address, `0x40008000`. The proto
 in `uart_boot/src/main.rs`. At 115200 baud an image takes about 1 s per 11 KB.
 
 To load again, restart the phone: the applications' `r` key, or hold power + volume down. With
-`--wait 30` the script waits for `uart_boot`'s banner, so it can be started first.
+`--wait 30` the script waits for `uart_boot`'s banner, so it can be started first. With
+`--monitor` (`-Monitor`, `MONITOR=1`) it then prints what the phone says and sends it each key
+typed, so the applications' keys work from the same window; Ctrl-C or Ctrl-] quits.
 
 Keys in `uart_boot`: `r` restart, `d` restart into download mode, `p` power off, `i` print the
 boot state again.

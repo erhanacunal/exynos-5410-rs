@@ -28,7 +28,8 @@
     'send': seconds to wait for uart_boot's banner (restart the phone meanwhile). Default: 0.
 
 .PARAMETER Monitor
-    'send': print the phone's output after sending, until Ctrl-C.
+    'send': after sending, print the phone's output and send it the keys typed,
+    one at a time (Enter as CR), until Ctrl-C or Ctrl-].
 
 .EXAMPLE
     .\make.ps1 img -App uart_boot

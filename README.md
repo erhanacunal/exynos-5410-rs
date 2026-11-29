@@ -24,7 +24,7 @@ cite its files.
     and with its PMIC supplies off and on
   - `drivers::{hsi2c, s2mps11}`: the HS-I2C master (polled) and the S2MPS11 PMIC on HS-I2C1
   - `drivers::{i2c, synaptics}`: the I2C master (polled) and the Synaptics RMI4 touch screen on
-    I2C0 (supplies, PDT scan, F01, F12 finger slots); not yet run on the phone
+    I2C0 (supplies, PDT scan, F01, F12 finger slots)
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
   ATAGS, PMU core states, keys), then turns the MMU on and measures memory
@@ -229,6 +229,20 @@ core 1 started in 269 us
   frames per second). SBOOT leaves LDO25 at 0xd4 (on), LDO28 at 0xec (on, 3.0 V); off they
   read 0x14 and 0x2c, and the panel stops answering reads (timeout). Back on in the kernel's
   modes, LDO25 0x54 (on with `PWREN`), LDO28 0xec; `power_on` takes 0.28 s.
+
+`touch_test`:
+
+- SBOOT leaves the touch screen off: LDO32 0x14 and LDO17 0x32 (off), I2C0 at its reset values,
+  GPB3(0-1) and GPX1(6) inputs. `Touch::power_on` turns LDO32 on (0xd4, 1.8 V) and LDO17 on with
+  `PWREN` (0x72, 3.3 V); I2C0 runs at 378 kHz (`aclk_66` / 16 / 11).
+- The controller answers at 0x20 after the 150 ms wait. PDT: F34 (flash), F01, F12, F54
+  (page 1), F55 (page 3), F51 (page 4), one interrupt source each, bits 0-5. Product ID
+  `SY 01`, F01 device status 0x81 (unconfigured: reset since the last configuration),
+  interrupt status 0x02.
+- F12: 10 finger slots at data 0x0006, max 1079 x 1919 (the screen's pixels, no scaling or
+  flip needed), 28 rx and 16 tx electrodes, as the board file says. Touches are reported where
+  they are pressed, all over the screen (contact width about 6 x 6). The attention line goes
+  low with new data and high again when the interrupt status is read.
 
 `pmic_test`:
 

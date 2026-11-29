@@ -9,6 +9,9 @@
 //! attention line, GPX1(6), was low), reads the finger slots when F12 has data, draws each
 //! finger in its own colour and prints a line when a finger goes down or up.
 //!
+//! Measured: the controller answers after power-on (product ID `SY 01`; F34, F01, F12, F54,
+//! F55, F51), F12 reports 1079 x 1919, and the fingers are drawn where they touch.
+//!
 //! Keys: `c` clears the screen, `p` turns the touch supplies off and on, `s` scans and sets up
 //! again, `i` prints I2C0's registers, `r` restarts, `d` download mode.
 

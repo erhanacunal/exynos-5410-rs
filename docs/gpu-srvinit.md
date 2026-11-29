@@ -1,4 +1,6 @@
-# SGX544MP3: what the userspace init (`libsrv_init.so`) hands the kernel
+# SGX544MP3: microkernel, init scripts and bring-up order
+
+What the userspace init (`libsrv_init.so`) hands the kernel, and what the kernel does with it.
 
 Read from the stock firmware's `vendor/lib/libsrv_init.so` (SGX544 revision 115, three cores)
 with Ghidra. The blob carries full DWARF (types, enums, local names; source files `srvinit.c`,
@@ -171,10 +173,99 @@ cut down); only `CLKGATECTL`, `CLKGATECTL2`, `CLKGATESTATUS`, `MASTER_CORE`,
 App hints read, with defaults: `CoresEnabled` 3, `HWPerfFlags` 0, `MPPimShareReservePages` 4,
 `MPCoreAllocationMode` 0, `MPSplitThreshold` 1000.
 
+## Bring-up order (the kernel side)
+
+From the vendor kernel: `drivers/gpu/pvr/services4/srvkm/devices/sgx/` (`sgxinit.c`
+`SGXInitialise`, `sgxreset.c` `SGXReset`, `sgxpower.c` `SGXPostPowerState`),
+`services4/system/exynos5410/` (power, clocks, timing) and `arch/arm/mach-exynos/`
+(`clock-exynos5410.c`, `pm_domains.c`). The build is `SGX544`, `SGX_CORE_REV=115`,
+`SGX_FEATURE_MP`, 3 cores, `SGX_FEATURE_SYSTEM_CACHE`. The register values below were not
+worked out by hand: the vendor headers were run through `arm-none-eabi-gcc` with the
+Makefile's defines and the values read back from the output. With these defines the errata in
+effect are only `FIX_HW_BRN_31780`, `33657` and `36513`; also `SGX_FEATURE_MULTI_EVENT_KICK`,
+`_PTLA`, `_2D_HARDWARE`, `_MULTIPLE_MEM_CONTEXTS` (8 directory lists), no `_36BIT_MMU`.
+
+Register banks: `SGX_MP_CORE_SELECT(reg, n) = reg + (n + 2) * 0x4000`, so core *n* is at
+`0x8000 + n * 0x4000`; the master (hydra) registers are at `0x4000..0x7fff`. Offsets below
+0x4000 are written without a core select (the BIF and clock gating registers in the reset).
+The register window is 0x20000 bytes at `0x11800000`.
+
+**0. Power and clocks** (`sec_gpu_pwr_clk_state_set(ON)`):
+
+1. `vdd_g3d` is S2MPS11 BUCK4 (`board-universal5410-pmic-sec.c`), always on and on at boot;
+   the driver's default is 925 mV at 350 MHz (`sec_control_pwr_clk.c`), at least 900 mV
+   at 266 MHz on wake-up.
+2. G3D power domain: write 0 to the PMU's `CMU_CLKSTOP_G3D_SYS_PWR_REG` (0x148c),
+   `CMU_SYSCLK_G3D_SYS_PWR_REG` (0x14cc), `CMU_RESET_G3D_SYS_PWR_REG` (0x158c), then
+   `G3D_CONFIGURATION` (PMU + 0x4080 on the 5410) = 7, poll `G3D_STATUS` (+0x4084) & 7 == 7.
+   PMU at `0x10040000`.
+3. Clocks (CMU at `0x10010000`): VPLL (`VPLL_CON0` 0x10140, set to 350 MHz at boot;
+   `mout_vpll` = FOUT_VPLL, `CLKSRC_TOP2` bit 16 = 1);
+   `mout_g3d` = VPLL (`CLKSRC_TOP0` bit 24 = 1); dividers `sclk_g3d_core` (`CLKDIV_TOP3`
+   bits 0..2) and `sclk_g3d_hydra` (bits 3..5); `sclk_g3d_core_sub` / `_hydra_sub` take them
+   instead of XTAL (`CLKSRC_TOP3` bits 28, 29 = 1); gates `CLKGATE_IP_G3D` (0x10930): bit 8
+   core, bits 1, 4, 5, 6, 9, 10, 11, 12 hydra. Then wait at least 10 GPU clocks.
+
+**1. Host control** (`SGXUpdateTimingInfo`; `SGXMKIF_HOST_CTL`, 0x8c bytes):
+`ui32PowerStatus` (+0x4) = 0; `ui32uKernelTimerClock` (+0x18) = core clock / microkernel
+timer = 333 000 000 / 1000 = 333 000; `ui32HWRecoverySampleRate` (+0x14) = 1000 / 100 = 10;
+`ui32ActivePowManSampleRate` (+0x1c) = 1000 × 50 / 1000 + 1 = 51 with active power management,
+0 without (for bare metal: 0, so the microkernel never asks to power down). The kernel CCB
+(0x2000), its control (8) and the event kicker are zeroed first.
+
+**2. Init script part 1** (above).
+
+**3. Reset** (`SGXReset`, MP version; "sleep" is `SGXWaitClocks(100)`, 100 GPU clocks):
+
+| Step | Reg | Value |
+|---|---|---|
+| soft reset BIF, IPF, DPM, VDM, SLC, PTLA, cores 0..3 (+ MCI on hardware recovery) | 0x4080 `MASTER_SOFT_RESET` | 0x5ff (0x7ff) |
+| sleep | | |
+| | 0x4c00 `MASTER_BIF_CTRL` | 0 |
+| `USSE_INVAL_REQ0`, ARB page size 0xc | 0x4d00 `MASTER_SLC_CTRL` | 0x0004c000 |
+| `BYP_CC` | 0x4d04 `MASTER_SLC_CTRL_BYPASS` | 0x04000000 |
+| sleep | | |
+| remove the resets | 0x4080 | 0 |
+| sleep | | |
+| clock gating (`SGXInitClocks`, values from userspace) | 0x0 `CLKGATECTL` / 0x4 `CLKGATECTL2` | 0x002aaaaa / 0x0a8a8aaa |
+| sleep | | |
+| BIF contexts: | 0xc00 `BIF_CTRL`, 0xc74 `BIF_BANK_SET`, 0xc78 `BIF_BANK0`, 0xc84 `BIF_DIR_LIST_BASE0`, 0xc38..0xc50 `BIF_DIR_LIST_BASE1..7` | 0 |
+| EDM uses directory list 7 | 0xc78 `BIF_BANK0` | 7 |
+| EDM page directory | 0xc50 (`DIR_LIST_BASE7`) | page directory physical address (`>> 0`: no 36-bit MMU) |
+
+The `MASTER_BIF_MMU_CTRL` block is compiled out for this revision (no BRN 31278/31620/31671/
+32085). `EUR_CR_POWER` (0x1c) is then written 0 (all pipes on).
+
+**4.** Kernel CCB event kicker = 0; memory tiling ranges (`EUR_CR_BIF_TILE*`) for heaps with an
+X tile stride, if any.
+
+**5. Init script part 2** (above).
+
+**6. Start the microkernel**: `HostCtl.ui32HostClock` (+0x34) = a microsecond timestamp,
+`HostCtl.ui32InitStatus` (+0x0) = 0, write barrier, then `EVENT_KICK2` on core 0:
+reg `0x8ac0` = 1 (`SGX_MP_CORE_SELECT(EUR_CR_EVENT_KICK2, 0)`, `NOW` bit).
+
+**7. Wait** until `HostCtl.ui32InitStatus & 1` (`PVRSRV_USSE_EDM_INIT_COMPLETE`), up to
+`MAX_HW_TIME_US`. On timeout the driver dumps the debug script's registers. After that the
+CCB read and write offsets must be equal.
+
+Before the first power-up the kernel sets `HostCtl.ui32PowerStatus |= 0x20`
+(`PVRSRV_USSE_EDM_POWMAN_NO_WORK`); step 1 clears it again.
+
+The microkernel's interrupt is `GPU_IRQ_NUMBER`; the event registers are `EVENT_STATUS`
+0x12c / `STATUS2` 0x118, cleared through `EVENT_HOST_CLEAR` 0x134 / `CLEAR2` 0x114,
+enabled by `EVENT_HOST_ENABLE` 0x130 (part 2 sets 0x4000 there); BIF faults in `BIF_INT_STAT`
+0xc04 / `BIF_FAULT` 0xc08.
+
+What bare metal still needs that is not in this document: the GPU MMU page tables (the kernel's
+`mmu.c`: page directory, page tables, the heap layout in `sgxconfig.h`) so that the device
+virtual addresses above resolve, and memory for all the buffers.
+
 ## Next
 
 - Extract the blobs above from the ELF to files (outside the repo) for G2.
-- Read the kernel's `sgxinit.c` / `sgxreset.c` for the order: reset, part 1, load, part 2,
-  and how it starts the microkernel and waits for it.
+- G0: power, clocks, reset, read `EUR_CR_CORE_ID` (0x20) / `CORE_REVISION` (0x24); this is
+  steps 0 and 3 only, no microkernel.
+- The GPU MMU from `mmu.c` and the heaps from `sgxconfig.h`.
 - Disassemble the microkernel's USSE: the encoders in `libusc.so` (`Encode*Instruction`, one
   per opcode, with DWARF) give the bit layout.

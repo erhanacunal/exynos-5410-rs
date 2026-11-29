@@ -10,3 +10,5 @@ MEMORY
 {
     RAM : ORIGIN = 0x40008000, LENGTH = 4M
 }
+
+__svc_stack_size = 64K;

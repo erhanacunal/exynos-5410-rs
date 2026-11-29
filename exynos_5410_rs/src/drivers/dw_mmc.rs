@@ -394,6 +394,38 @@ impl DwMmc {
         self.send(flags, transfer.argument)
     }
 
+    /// Sends a data command that reads `length` bytes and returns at once, for a caller that
+    /// watches the bus meanwhile (pins sampled as GPIO). [`end_read`](Self::end_read) after.
+    pub fn begin_read(&self, transfer: Transfer, length: usize) -> Result<(), Error> {
+        if transfer.block_size == 0 || length == 0 || length > u32::MAX as usize {
+            return Err(Error::BadLength);
+        }
+        mmio::modify(self.reg(CTRL), 0, CTRL_FIFO_RESET);
+        if !wait(|| mmio::read(self.reg(CTRL)) & CTRL_FIFO_RESET == 0) {
+            return Err(Error::Reset(mmio::read(self.reg(CTRL))));
+        }
+        mmio::write(self.reg(BLKSIZ), transfer.block_size as u32);
+        mmio::write(self.reg(BYTCNT), length as u32);
+        mmio::write(self.reg(RINTSTS), u32::MAX);
+        mmio::write(self.reg(CMDARG), transfer.argument);
+        let flags = u32::from(transfer.index) | CMD_RESP_EXP | CMD_RESP_CRC | CMD_PRV_DAT_WAIT | CMD_DAT_EXP;
+        mmio::write(self.reg(CMD), flags | CMD_START | CMD_USE_HOLD_REG);
+        Ok(())
+    }
+
+    /// Ends what [`begin_read`](Self::begin_read) started: waits for the data's end or an
+    /// error, empties the FIFO, and returns the raw interrupt status and the response.
+    pub fn end_read(&self) -> (u32, u32) {
+        let mut status = 0;
+        wait(|| {
+            status = mmio::read(self.reg(RINTSTS));
+            status & (DATA_ERRORS | INT_DATA_OVER) != 0
+        });
+        mmio::modify(self.reg(CTRL), 0, CTRL_FIFO_RESET);
+        wait(|| mmio::read(self.reg(CTRL)) & CTRL_FIFO_RESET == 0);
+        (status, mmio::read(self.reg(RESP0)))
+    }
+
     fn finish_data(&self) -> Result<(), Error> {
         let mut status = 0;
         if !wait(|| {

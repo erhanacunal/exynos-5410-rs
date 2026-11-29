@@ -81,6 +81,12 @@ impl Bank {
         Self { base }
     }
 
+    /// The `DAT` register: the levels of all its pins, bit `n` for pin `n`. Pins on another
+    /// function may read as their pads are or not at all, depending on the bank.
+    pub fn levels(self) -> u32 {
+        mmio::read(self.base + 0x4)
+    }
+
     /// Pin `n` of this bank.
     ///
     /// # Panics

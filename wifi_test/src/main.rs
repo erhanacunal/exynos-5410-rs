@@ -6,7 +6,8 @@
 //! 12 MHz ([`Bcm4335::start`]): the CCCR read by `CMD52` and by `CMD53`, the slow clock, the ID
 //! register, the cores. Then 4 bits at 400 kHz with each of [`VARIANTS`], the chip powered again
 //! each time: 4 bits failed with a data CRC error at both rates in the first runs. Each setup
-//! also prints what the FIFO got from the failing read and the data lines' idle levels.
+//! also prints what the FIFO got from the failing read, the data lines' idle levels and a trace
+//! of the bus during a `CMD53` ([`trace`]).
 //!
 //! Keys: `a` again, `o` power off, `r` restart, `d` download mode.
 
@@ -14,7 +15,7 @@
 #![no_main]
 
 use exynos_5410_rs::drivers::bcm4335::{self, Bcm4335};
-use exynos_5410_rs::drivers::dw_mmc::{self, DwMmc};
+use exynos_5410_rs::drivers::dw_mmc::{self, DwMmc, Transfer};
 use exynos_5410_rs::drivers::gpio::{self, Drive, Pull};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
@@ -41,12 +42,7 @@ const fn variant(name: &'static str, clksel: u32, uhs: u32, pull_ups: bool, gpd1
 const CLKSEL: u32 = dw_mmc::WIFI_CLKSEL;
 
 /// Tried at 4 bits, 400 kHz.
-const VARIANTS: [Variant; 4] = [
-    variant("as before", CLKSEL, 0, false, false),
-    variant("UHS_REG 1.8 V", CLKSEL, 1, false, false),
-    variant("pull-ups", CLKSEL, 0, true, false),
-    variant("all three", CLKSEL, 1, true, true),
-];
+const VARIANTS: [Variant; 1] = [variant("as before", CLKSEL, 0, false, false)];
 
 fn apply(v: &Variant) {
     if v.pull_ups {
@@ -107,9 +103,55 @@ fn levels() {
     }
 }
 
+/// GPC1 samples kept by [`trace`].
+const SAMPLES: usize = 16 * 1024;
+
+/// A `CMD53` reading the CCCR's first 8 bytes (function 0, byte mode), with GPC1 sampled as fast
+/// as the CPU reads it meanwhile; prints at each rising clock edge (pin 0) the command line
+/// (pin 1) and the data lines as a hex digit (D3..D0, pins 6..3), and the cycles before the first
+/// edge. Only means something if the `DAT` register shows the pads while on function 2.
+fn trace(host: DwMmc) {
+    let transfer = Transfer { index: 53, argument: (1 << 26) | 8, block_size: 8, multiple: false };
+    let mut samples = [0u8; SAMPLES];
+    let mct = Mct::new();
+    if let Err(error) = host.begin_read(transfer, 8) {
+        println!("trace: {:?}", error);
+        return;
+    }
+    let begin = mct.micros();
+    for sample in samples.iter_mut() {
+        *sample = gpio::GPC1.levels() as u8;
+    }
+    let us = mct.micros() - begin;
+    let (status, response) = host.end_read();
+    let changes = samples.windows(2).filter(|w| w[0] != w[1]).count();
+    println!(
+        "trace: {} samples in {} us, {} changes, status {:#x}, response {:#010x}",
+        SAMPLES, us, changes, status, response
+    );
+    let mut cmd = [b' '; 400];
+    let mut data = [b' '; 400];
+    let mut edges = 0;
+    for w in samples.windows(2) {
+        if w[0] & 1 == 0 && w[1] & 1 == 1 && edges < cmd.len() {
+            cmd[edges] = if w[1] & 2 != 0 { b'1' } else { b'0' };
+            data[edges] = b"0123456789abcdef"[usize::from((w[1] >> 3) & 0xF)];
+            edges += 1;
+        }
+    }
+    println!("{} rising clock edges", edges);
+    for start in (0..edges).step_by(100) {
+        let end = (start + 100).min(edges);
+        println!("cmd  {:4}: {}", start, core::str::from_utf8(&cmd[start..end]).unwrap_or("?"));
+        println!("data {:4}: {}", start, core::str::from_utf8(&data[start..end]).unwrap_or("?"));
+    }
+}
+
 fn attach(host: DwMmc) {
     println!("--- 1 bit, 12 MHz");
     attach_with(host, false, 12_000_000, true, || {});
+    println!("--- 1 bit, 400 kHz");
+    attach_with(host, false, 400_000, false, || {});
     for v in &VARIANTS {
         println!("--- 4 bits, 400 kHz, {}: CLKSEL {:#010x}, UHS_REG {}", v.name, v.clksel, v.uhs);
         attach_with(host.with_clksel(v.clksel).with_uhs(v.uhs), true, 400_000, false, || apply(v));
@@ -142,6 +184,9 @@ fn attach_with(host: DwMmc, four_bits: bool, hz: u32, scan: bool, pads: impl Fn(
         Err(error) => println!("CCCR by CMD53: {:x?}, buffer {:x?}", error, cccr),
     }
     levels();
+    if hz <= 400_000 {
+        trace(host);
+    }
     match chip.start_slow_clock() {
         Ok(value) => println!("slow clock: control {:#04x}", value),
         Err(error) => {

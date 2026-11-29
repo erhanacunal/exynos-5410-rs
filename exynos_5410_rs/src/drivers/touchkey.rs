@@ -14,9 +14,11 @@
 //!
 //! Registers, as SMBus block transfers from register 0: byte 0 the key event, 1 the firmware
 //! version, 2 the module version. A write of one byte to register 0 is a command (LEDs on 0x10,
-//! off 0x20). With dual detection, byte 0 holds two bits per key (menu bits 0-1, back 2-3): 1
-//! pressed, 2 released; otherwise the key number (bits 0-2, 1 menu, 2 back) and bit 3 set on
-//! release.
+//! off 0x20). On firmware newer than 0x11, byte 0 holds two bits per key (menu bits 0-1, back
+//! 2-3): 1 pressed, 2 released; on older firmware the key number (bits 0-2, 1 menu, 2 back) and
+//! bit 3 set on release. The kernel picks the decoding by the firmware version, not by whether
+//! dual detection took, and so does [`TouchKey::read_events`]: measured, firmware 0x12 reports
+//! two bits per key even when the dual detection flag did not read 1 after a power cycle.
 
 use crate::drivers::gpio::{self, Pin, Pull};
 use crate::drivers::hsi2c;
@@ -41,6 +43,8 @@ const DUAL_COMMAND: [u8; 3] = [0x01, 0x00, 0xEE];
 const DUAL_FLAG_REG: u8 = 0x1B;
 /// Firmware above this supports dual detection (`TK_MULTI_FW_VER`).
 const MULTI_FIRMWARE: u8 = 0x11;
+/// Tries of the dual detection command (`cypress_touchkey_interrupt_set_dual`'s `retry = 5`).
+const DUAL_TRIES: u8 = 5;
 /// The controller's start-up wait (`msleep(50)` after `power_on(1)`), ms.
 const POWER_UP_MS: u64 = 50;
 
@@ -97,13 +101,17 @@ pub struct Info {
     pub firmware: u8,
     /// Module version (register 2).
     pub module: u8,
-    /// Whether dual detection took (one report per key).
-    pub dual: bool,
+    /// Whether the dual detection flag read 1, and on which try (1 to 5); `None` if it never
+    /// did or the firmware has none.
+    pub dual: Option<u8>,
+    /// The last value the flag read.
+    pub dual_flag: u8,
 }
 
 /// The touch key controller.
 pub struct TouchKey {
-    dual: bool,
+    /// Firmware newer than 0x11: two bits per key in the event register.
+    multi: bool,
 }
 
 impl Default for TouchKey {
@@ -123,7 +131,7 @@ fn set_supply(pmic: &S2mps11, number: u8, mode: Mode) -> Result<(), Error> {
 impl TouchKey {
     /// The controller, not yet powered.
     pub const fn new() -> Self {
-        Self { dual: false }
+        Self { multi: false }
     }
 
     /// Powers the controller (LDO30), releases its bus, waits for it to start, reads its
@@ -140,18 +148,30 @@ impl TouchKey {
         mct.delay_ms(POWER_UP_MS);
         let mut data = [0u8; 3];
         BUS.write_read(ADDRESS, &[KEYCODE_REG], &mut data)?;
-        let mut info = Info { firmware: data[1], module: data[2], dual: false };
-        if info.firmware > MULTI_FIRMWARE {
+        let mut info = Info { firmware: data[1], module: data[2], dual: None, dual_flag: 0 };
+        self.multi = info.firmware > MULTI_FIRMWARE;
+        if self.multi {
             let mut command = [0u8; 4];
             command[0] = DUAL_REG;
             command[1..].copy_from_slice(&DUAL_COMMAND);
-            BUS.write(ADDRESS, &command)?;
-            mct.delay_ms(50);
-            let mut flag = [0u8];
-            BUS.write_read(ADDRESS, &[DUAL_FLAG_REG], &mut flag)?;
-            info.dual = flag[0] == 1;
+            for attempt in 1..=DUAL_TRIES {
+                if BUS.write(ADDRESS, &command).is_err() {
+                    mct.delay_ms(30);
+                    continue;
+                }
+                mct.delay_ms(50);
+                let mut flag = [0u8];
+                if BUS.write_read(ADDRESS, &[DUAL_FLAG_REG], &mut flag).is_err() {
+                    mct.delay_ms(30);
+                    continue;
+                }
+                info.dual_flag = flag[0];
+                if flag[0] == 1 {
+                    info.dual = Some(attempt);
+                    break;
+                }
+            }
         }
-        self.dual = info.dual;
         Ok(info)
     }
 
@@ -192,7 +212,7 @@ impl TouchKey {
 
     fn decode(&self, byte: u8) -> [Option<Event>; 2] {
         let mut events = [None; 2];
-        if self.dual {
+        if self.multi {
             for (i, key) in [Key::Menu, Key::Back].into_iter().enumerate() {
                 match (byte >> (2 * i)) & 3 {
                     1 => events[i] = Some(Event { key, pressed: true }),

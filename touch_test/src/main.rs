@@ -274,6 +274,9 @@ fn main(_args: BootArgs) -> ! {
                 mct.delay_ms(100);
                 keys_ok = keys_on(&mut keys);
                 led = keys_ok;
+                held = [false; 2];
+                key_bar(Key::Menu, false);
+                key_bar(Key::Back, false);
             }
             Some(b'l') => {
                 led = !led;

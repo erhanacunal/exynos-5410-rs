@@ -67,6 +67,8 @@ cite its files.
   in from the ignored `firmware/wifi/`) and prints the firmware's console; key `a` the bus tests
 - `gpu_test/`: wakes the PowerVR SGX544MP3 (phase G0): `vdd_g3d`, the power domain, VPLL and
   the GPU's clocks, init script part 1, the MP reset, the master's and each core's ID registers
+- `gpu_uk_test/`: loads the GPU's stock microkernel (from the ignored `firmware/sgx/`,
+  `tools/sgx_blobs.py`) and starts it (phase G2), then reports what it did
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART
@@ -497,6 +499,23 @@ core 1 started in 269 us
   through it and faults at the next one, 0xf2002000, type 1 (the table there, the entry not).
   So the GPU walks our tables in DRAM, and fault type 5 is a missing directory entry, 1 a
   missing table entry.
+
+`gpu_uk_test` (phase G2, the stock microkernel, `drivers::sgx_uk`):
+
+- The microkernel (0x12120 bytes), the slaves' (0x2be0) and twelve PDS and USE programs in the
+  kernel code heap at 0xf2000000, patched as `libsrv_init.so`'s `SGXInit` does; the CCB, host
+  control, TA/3D control, HW perf and signature buffers and the clear-clip workaround's in the
+  kernel data heap at 0xf4000000: 308 KiB at 0x58000000, two page tables. Init script part 2
+  in full, then `EVENT_KICK2` on core 0.
+- `HostCtl.ui32InitStatus` is 1 (`PVRSRV_USSE_EDM_INIT_COMPLETE`) 633 µs after the kick. No BIF
+  fault, no assertion (`ui32AssertFail` 0), the CCB's read and write offsets equal. The
+  microkernel runs: its timer counts (`ui32TimeWraps` 0x1e by the report, core 0's
+  `EVENT_STATUS` shows the timer), and it has moved core 0's event PDS program from
+  `INIT_PRIM1` to the events program (0x8a68 = 0xf2020000, data 6), as patched into it at +0x19b0
+  and +0x19c0.
+- With the MMU off (as in these tests) the buffers are written at their physical addresses;
+  through DRAM's uncached view at 0xc0000000 nothing arrives, as that view exists only in the
+  MMU's table.
 
 `pmic_test`:
 

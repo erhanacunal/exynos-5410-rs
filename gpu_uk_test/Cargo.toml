@@ -1,0 +1,9 @@
+[package]
+name = "gpu_uk_test"
+version = "0.1.0"
+edition = "2024"
+description = "Phase G2 of the SGX544MP3: the stock microkernel loaded and started"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }

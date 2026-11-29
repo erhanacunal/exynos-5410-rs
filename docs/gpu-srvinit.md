@@ -304,9 +304,45 @@ Heaps (`SGXBuildDeviceMemoryInfo`):
 
 The shared 3D parameters heap is empty (`SUPPORT_PERCONTEXT_PB`).
 
+## On bare metal
+
+`drivers::sgx_uk` does all of the above, measured on the phone (`gpu_uk_test`): the microkernel
+reports `INIT_COMPLETE` 633 µs after the kick. Details that the tables above leave open:
+
+- `SetUSEExecutionAddress(word, addr)`: `word | (((addr − code heap) >> 23) + 15) & 0xf |
+  ((addr − code heap) << 1) & 0xfffff0` (code base register 15, `USE_CODE_BASE_15`, is the
+  kernel code heap).
+- PDS data segments as `SGXInit` writes them (word offsets in bytes; *U(x)* is the above with
+  `word` 0, *U′* with `| 0x08000000`):
+  - `INIT_PRIM1` +0 *U′(K + 0x18f0)*, +4 1, +8 0; `INIT_PRIM2` the same with *K + 0x1990*;
+  - `INIT_SEC` +0 TA/3D control, +4 0x3f, +8 0, +0x10 *U(K + 0x1980)*, +0x14 1;
+  - slave events +0 0, +4 0x100, +8 0, +0x10 TA/3D control, +0x14 0x200, +0x20
+    `0x08000000 | U(S)`, +0x24 1;
+  - events +0 0, +4 0x100, +8 *U′(K + 0xd4b0)*, +0xc *U′(K + 0x8fa0)*, +0x10 0x200, +0x18
+    *U′(K + 0x3be0)*, +0x1c *U′(K + 0x6fa0)*, +0x20 1, +0x24 0, +0x28 *U′(K + 0x30)*;
+  - loopback +0 0, +4 0x200, +8 0, +0xc 0x4000f, +0x10 *U′(K + 0x92f0)*, +0x14/+0x24/+0x34/
+    +0x44 1, +0x18 0x120080, +0x1c 0x210000, +0x20 *U′(K + 0x3db0)*, +0x30 *U′(K + 0xd800)*,
+    +0x40 *U′(K + 0x7070)*;
+  - VDM context store +0 `U(0x01000000, use)`, +4 0, +8 0 (and its USE program's LIMM at
+    +0x10 = TA/3D control + 0xdc); TA state restore +0 TA/3D control, +4 0, +8 0, +0x10
+    *U(use)*, +0x14 1; SA restore +0 `U(0x05000000, use)`, +4 3, +8 0.
+- TA/3D control (`SGXMK_TA3D_CTL`, 0x1a4): +0 itself, +4 host control, +8 CCB control,
+  +0x14 `ui32BlockedPriority` 2, +0xa0 `ui32HWPerfFlags` 0, +0xb8 CCB, +0xbc page directory
+  (physical), +0xc8 PTLA write-back, +0x148..+0x154 SA restore PDS +0x10/+0x14/+0x34/+0x30,
+  +0x158 HW perf buffer, +0x15c / +0x160 signature buffers.
+- Host control (`SGXMKIF_HOST_CTL`, this build): +0 `InitStatus`, +4 `PowerStatus`, +0x14
+  `HWRecoverySampleRate` 10, +0x18 `uKernelTimerClock` (core clock / 1000), +0x1c
+  `ActivePowManSampleRate` 0, +0x30 `TimeWraps`, +0x34 `HostClock`, +0x38 `AssertFail`.
+- The clear-clip workaround's parameter memory, DPM page tables and TPC buffer are allocated
+  by `SGXInit` but never referenced in the init; they are left out, and the init completes.
+- Page flags: code `READONLY`; the microkernel's buffers `CACHECONSISTENT | EDMPROTECT`
+  (`PVRSRV_MEM` 0x4f); the PTLA write-back and PSG regions without `EDMPROTECT` (0x0f).
+
 ## Next
 
 - The blobs: done (`tools/sgx_blobs.py`).
+- The microkernel starts on bare metal: see "On bare metal". Next, a command through the
+  kernel CCB.
 - G0 is done (`gpu_test`): measured, part 1 is not optional. SBOOT leaves 0x4004 at 0, the
   cores' clocks off, and any access to a core's bank stops the bus until part 1 has run.
   0x0..0x4000 broadcasts writes to all cores and must not be read.

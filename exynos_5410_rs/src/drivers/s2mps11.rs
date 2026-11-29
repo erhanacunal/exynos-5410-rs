@@ -42,6 +42,10 @@ pub const LDO_MIPI_1V8: u8 = 7;
 pub const LDO_LCD_1V8: u8 = 25;
 /// LDO of the panel's 2.8 V (`vcc_2.8v_lcd`), at 3.0 V as the bootloader leaves it.
 pub const LDO_LCD_2V8: u8 = 28;
+/// LDO of the touch controller's 3.3 V analog supply (`tsp_avdd`).
+pub const LDO_TSP_AVDD: u8 = 17;
+/// LDO of the touch controller's 1.8 V (`touch_1.8v`).
+pub const LDO_TOUCH_1V8: u8 = 32;
 
 /// The LDOs with 25 mV steps from 0.8 V (`ldo_voltage_val2`); the others step by 50 mV.
 const FINE_LDOS: [u8; 7] = [1, 6, 11, 22, 23, 27, 35];

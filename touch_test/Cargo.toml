@@ -1,0 +1,9 @@
+[package]
+name = "touch_test"
+version = "0.1.0"
+edition = "2024"
+description = "Powers the touch screen, finds its RMI4 functions and draws where it is touched"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }

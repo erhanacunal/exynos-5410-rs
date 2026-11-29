@@ -26,6 +26,9 @@ pub const GPX3: Bank = Bank::at(soc::GPX0_BASE + 0x60);
 /// function 3, `mach-exynos/setup-hs-i2c1.c`). Bank offsets: the order of
 /// `exynos5410_gpios_RT` in `drivers/gpio/gpio-samsung.c`, 0x20 apart.
 pub const GPA2: Bank = Bank::at(soc::GPIO_RT_BASE + 0x40);
+/// GPB3, "right top" +0xC0: I2C0, the touch screen's bus, on pins 0 (SDA) and 1 (SCL)
+/// (`GPIO_TSP_SDA_18V`/`SCL`, `gpio-v1-3g-rev00.h:54`).
+pub const GPB3: Bank = Bank::at(soc::GPIO_RT_BASE + 0xC0);
 /// GPF1, "right top" +0x200: pin 6 enables the panel's MIPI 1.8 V (`GPIO_MIPI_18V_EN`).
 pub const GPF1: Bank = Bank::at(soc::GPIO_RT_BASE + 0x200);
 /// GPG0, "right top" +0x220: pin 6 is `GPIO_OLED_ID`.

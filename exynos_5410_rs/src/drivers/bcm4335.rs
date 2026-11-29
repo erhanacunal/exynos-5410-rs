@@ -24,6 +24,7 @@ use crate::drivers::dw_mmc::{self, DwMmc};
 use crate::drivers::gpio::{self, Drive, Pin, Pull};
 use crate::drivers::mct::Mct;
 use crate::drivers::sdio::{self, Sdio};
+use crate::wpa::{self, Supplicant};
 
 /// `GPIO_WLAN_EN`, GPJ2(2): high runs the chip.
 pub const WLAN_ENABLE: Pin = gpio::GPJ2.pin(2);
@@ -227,6 +228,7 @@ const CHANNEL_SHIFT: u32 = 8;
 const CHANNEL_MASK: u32 = 0xF;
 const CHANNEL_CONTROL: u8 = 0;
 const CHANNEL_EVENT: u8 = 1;
+const CHANNEL_DATA: u8 = 2;
 const DATA_OFFSET_SHIFT: u32 = 24;
 const WINDOW_SEQUENCE_SHIFT: u32 = 8;
 const FIRST_TX_SEQUENCE: u8 = 255;
@@ -278,9 +280,13 @@ pub mod event_code {
     #[allow(missing_docs)]
     pub const DEAUTH: u32 = 5;
     #[allow(missing_docs)]
+    pub const DEAUTH_IND: u32 = 6;
+    #[allow(missing_docs)]
     pub const ASSOC: u32 = 7;
     #[allow(missing_docs)]
     pub const DISASSOC: u32 = 11;
+    #[allow(missing_docs)]
+    pub const DISASSOC_IND: u32 = 12;
     #[allow(missing_docs)]
     pub const LINK: u32 = 16;
     #[allow(missing_docs)]
@@ -294,12 +300,14 @@ const IOCTL_SET_INFRA: u32 = 20;
 const IOCTL_SET_PM: u32 = 86;
 const IOCTL_SCAN_TIMES: [(u32, u32); 3] = [(185, 40), (187, 40), (258, 120)];
 /// Events asked of the firmware for scanning and joining.
-const EVENTS: [u32; 7] = [
+const EVENTS: [u32; 9] = [
     event_code::SET_SSID,
     event_code::AUTH,
     event_code::DEAUTH,
+    event_code::DEAUTH_IND,
     event_code::ASSOC,
     event_code::DISASSOC,
+    event_code::DISASSOC_IND,
     event_code::LINK,
     event_code::ESCAN_RESULT,
 ];
@@ -402,6 +410,75 @@ fn parse_bss(bss: &[u8]) -> Option<(Bss, &[u8])> {
     Some((Bss { bssid, ssid, ssid_length, rssi: le16(BSS_RSSI) as i16, channel, security }, rsn))
 }
 
+/// `BRCMF_E_STATUS_SUCCESS`, and the link-up bit of an event's flags.
+const STATUS_SUCCESS: u32 = 0;
+const EVENT_FLAG_LINK: u16 = 1;
+
+/// `WLC_SET_SSID` (the older join), `WLC_DISASSOC` with reason 3 (the station leaves), and the
+/// `brcmf_scb_val_le` it takes.
+const IOCTL_SET_SSID: u32 = 26;
+const IOCTL_DISASSOC: u32 = 52;
+const REASON_LEAVING: u32 = 3;
+const SCB_VAL_BYTES: usize = 12;
+
+/// EAPOL's Ethernet type, the Ethernet header, the longest EAPOL frame taken, and how long
+/// message 4 gets to leave the chip before its key goes in (or the chip would encrypt it; a
+/// choice, not measured).
+pub const ETHERTYPE_EAPOL: u16 = 0x888E;
+const ETHERNET_HEADER: usize = 14;
+const EAPOL_MAX: usize = 512;
+const MESSAGE_4_SETTLE_MS: u64 = 20;
+
+/// `WPA2_AUTH_PSK`, `AES_ENABLED`, open authentication.
+const WPA2_AUTH_PSK: u32 = 0x80;
+const AES_ENABLED: u32 = 4;
+const AUTH_OPEN: u32 = 0;
+/// `struct brcmf_ext_join_params_le` without channels: the SSID, the scan type at 36, four
+/// defaults at 40-55 (-1 each), the BSSID at 56. The older `struct brcmf_join_params`: the
+/// SSID, the BSSID at 36.
+const JOIN_PARAMS_BYTES: usize = 68;
+const JOIN_SCAN_TYPE: usize = 36;
+const JOIN_SCAN_DEFAULTS: core::ops::Range<usize> = 40..56;
+const JOIN_BSSID: usize = 56;
+const OLD_JOIN_BYTES: usize = 52;
+const OLD_JOIN_BSSID: usize = 36;
+
+/// `struct brcmf_wsec_key_le` and its offsets (the 4412 crate's, checked by compiling it).
+const KEY_BYTES: usize = 164;
+const KEY_INDEX: usize = 0;
+const KEY_LENGTH: usize = 4;
+const KEY_DATA: usize = 8;
+const KEY_ALGORITHM: usize = 112;
+const KEY_FLAGS: usize = 116;
+const KEY_IV_INITIALIZED: usize = 132;
+const KEY_RX_IV_HIGH: usize = 140;
+const KEY_RX_IV_LOW: usize = 144;
+const KEY_PEER: usize = 156;
+const KEY_ALGORITHM_AES: u32 = 4;
+const KEY_FLAG_PRIMARY: u32 = 1 << 1;
+
+/// What [`Bcm4335::receive`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Incoming<'a> {
+    /// Nothing waits.
+    Nothing,
+    /// An event.
+    Event(Event),
+    /// An Ethernet frame, valid until the next call.
+    Ethernet(&'a [u8]),
+}
+
+/// What happened while serving a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    /// The firmware told of something.
+    Event(Event),
+    /// A handshake message came and was answered.
+    Handshake(wpa::Message),
+    /// A handshake message was ignored.
+    Ignored(wpa::Error),
+}
+
 /// What `cisdump` reads (`CIS_BUF_SIZE` for chips other than the 4330 and 4334).
 pub const CIS_BYTES: usize = 512;
 /// The CIS tuple tags `dhd_check_module_cid` looks for.
@@ -471,6 +548,25 @@ pub enum Error {
     Firmware(i32),
     /// A scan did not finish in the time given.
     ScanTimeout,
+    /// Joining did not finish in the time given.
+    JoinTimeout,
+    /// The firmware could not join: its status and reason.
+    JoinFailed {
+        /// `BRCMF_E_STATUS_*`.
+        status: u32,
+        /// `BRCMF_E_REASON_*`.
+        reason: u32,
+    },
+    /// The network ended the connection, or the link went down.
+    Disconnected {
+        /// The event that told.
+        event: u32,
+        /// The IEEE 802.11 reason; 15, a handshake that timed out, is how a wrong passphrase
+        /// looks from here.
+        reason: u32,
+    },
+    /// The handshake cannot go on.
+    Wpa(wpa::Error),
     /// The core table is not one this code reads.
     BadCoreTable,
 }
@@ -608,6 +704,7 @@ pub struct Bcm4335 {
     tx_limit: u8,
     request_id: u16,
     queued_events: [Option<Event>; MAX_QUEUED_EVENTS],
+    associated: bool,
 }
 
 /// What [`Bcm4335::load_firmware`] wrote.
@@ -683,6 +780,7 @@ impl Bcm4335 {
             tx_limit: 0,
             request_id: 0,
             queued_events: [None; MAX_QUEUED_EVENTS],
+            associated: false,
         };
         Ok((chip, rate))
     }
@@ -1546,6 +1644,254 @@ impl Bcm4335 {
             }
         }
         Err(Error::ScanTimeout)
+    }
+
+    /// Reads whatever waits: events kept from before first, then the next frame.
+    pub fn receive(&mut self) -> Result<Incoming<'_>, Error> {
+        if let Some(event) = self.queued_events[0].take() {
+            self.queued_events.copy_within(1.., 0);
+            self.queued_events[MAX_QUEUED_EVENTS - 1] = None;
+            return Ok(Incoming::Event(event));
+        }
+        let Some((channel, offset, length)) = self.receive_frame()? else {
+            return Ok(Incoming::Nothing);
+        };
+        if channel == CHANNEL_EVENT {
+            return Ok(self.parse_event(offset, length).map_or(Incoming::Nothing, Incoming::Event));
+        }
+        if channel != CHANNEL_DATA {
+            return Ok(Incoming::Nothing);
+        }
+        Ok(match self.payload_start(offset, length) {
+            Some(start) => Incoming::Ethernet(&self.frame[start..length]),
+            None => Incoming::Nothing,
+        })
+    }
+
+    /// Sends an Ethernet frame, with its header, on the data channel (`brcmf_proto_bcdc_hdrpush`:
+    /// version 2, interface 0, priority 0). It leaves unencrypted unless the chip holds a key
+    /// for its destination.
+    pub fn send_ethernet(&mut self, ethernet: &[u8]) -> Result<(), Error> {
+        let total = HEADER_LENGTH + BCDC_DATA_HEADER + ethernet.len();
+        let block = usize::from(FUNCTION2_BLOCK_SIZE);
+        let padded = if total > block { total.next_multiple_of(block) } else { total.next_multiple_of(4) };
+        if ethernet.len() < ETHERNET_HEADER || padded > FRAME_SIZE {
+            return Err(Error::BadLength);
+        }
+        let mct = Mct::new();
+        self.wait_to_send(mct.micros(), CONTROL_TIMEOUT_MS * 1000)?;
+        let sequence = self.tx_sequence;
+        let frame = &mut self.frame;
+        frame[..padded].fill(0);
+        frame[0..2].copy_from_slice(&(total as u16).to_le_bytes());
+        frame[2..4].copy_from_slice(&(!(total as u16)).to_le_bytes());
+        let software = u32::from(sequence)
+            | (u32::from(CHANNEL_DATA) << CHANNEL_SHIFT)
+            | ((HEADER_LENGTH as u32) << DATA_OFFSET_SHIFT);
+        frame[4..8].copy_from_slice(&software.to_le_bytes());
+        frame[HEADER_LENGTH] = BCDC_DATA_VERSION << BCDC_DATA_VERSION_SHIFT;
+        frame[HEADER_LENGTH + BCDC_DATA_HEADER..total].copy_from_slice(ethernet);
+        let address = self.frame_address()?;
+        self.card.write(FUNCTION2, address, false, block, &self.frame[..padded])?;
+        self.tx_sequence = sequence.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Asks the firmware to join a WPA2-Personal network at one access point, in the order of
+    /// `brcmf_cfg80211_connect`; [`connect`](Self::connect) follows it through. The security
+    /// element is [`wpa::OWN_RSN`].
+    fn join(&mut self, ssid: &[u8], bssid: [u8; 6]) -> Result<(), Error> {
+        if ssid.len() > 32 {
+            return Err(Error::BadLength);
+        }
+        // A firmware that refuses it writes its own element.
+        match self.set_variable_bytes("wpaie", &wpa::OWN_RSN) {
+            Ok(()) | Err(Error::Firmware(_)) => {}
+            Err(error) => return Err(error),
+        }
+        self.set_variable("wpa_auth", WPA2_AUTH_PSK)?;
+        self.set_variable("auth", AUTH_OPEN)?;
+        self.set_variable("wsec", AES_ENABLED)?;
+        let mut params = [0; JOIN_PARAMS_BYTES];
+        params[..4].copy_from_slice(&(ssid.len() as u32).to_le_bytes());
+        params[4..4 + ssid.len()].copy_from_slice(ssid);
+        params[JOIN_SCAN_TYPE] = 0xFF;
+        params[JOIN_SCAN_DEFAULTS].fill(0xFF);
+        params[JOIN_BSSID..JOIN_BSSID + 6].copy_from_slice(&bssid);
+        match self.set_variable_bytes("join", &params) {
+            Err(Error::Firmware(_)) => {}
+            other => return other,
+        }
+        // Firmware without `join`: `WLC_SET_SSID`, as the same function falls back.
+        let mut old = [0; OLD_JOIN_BYTES];
+        old[..36].copy_from_slice(&params[..36]);
+        old[OLD_JOIN_BSSID..OLD_JOIN_BSSID + 6].copy_from_slice(&bssid);
+        self.ioctl(IOCTL_SET_SSID, true, &mut old)?;
+        Ok(())
+    }
+
+    /// Hands a key to the chip (`wsec_key`, as `brcmf_add_keyext`): with `peer` for traffic
+    /// with the access point, without for broadcasts, as the primary key.
+    fn install_key(&mut self, index: u8, key: &[u8; 16], peer: Option<[u8; 6]>, rsc: [u8; 6]) -> Result<(), Error> {
+        let mut data = [0; KEY_BYTES];
+        data[KEY_INDEX..KEY_INDEX + 4].copy_from_slice(&u32::from(index).to_le_bytes());
+        data[KEY_LENGTH..KEY_LENGTH + 4].copy_from_slice(&(key.len() as u32).to_le_bytes());
+        data[KEY_DATA..KEY_DATA + key.len()].copy_from_slice(key);
+        data[KEY_ALGORITHM..KEY_ALGORITHM + 4].copy_from_slice(&KEY_ALGORITHM_AES.to_le_bytes());
+        data[KEY_IV_INITIALIZED..KEY_IV_INITIALIZED + 4].copy_from_slice(&1u32.to_le_bytes());
+        data[KEY_RX_IV_HIGH..KEY_RX_IV_HIGH + 4].copy_from_slice(&rsc[2..6]);
+        data[KEY_RX_IV_LOW..KEY_RX_IV_LOW + 2].copy_from_slice(&rsc[..2]);
+        match peer {
+            Some(peer) => data[KEY_PEER..KEY_PEER + 6].copy_from_slice(&peer),
+            None => data[KEY_FLAGS..KEY_FLAGS + 4].copy_from_slice(&KEY_FLAG_PRIMARY.to_le_bytes()),
+        }
+        self.set_variable_bytes("wsec_key", &data)
+    }
+
+    /// Joins a network and runs its handshake; returns once the traffic and broadcast keys are
+    /// in, telling of each step. [`prepare_radio`](Self::prepare_radio) goes first.
+    pub fn connect(
+        &mut self,
+        ssid: &[u8],
+        supplicant: &mut Supplicant,
+        timeout_ms: u64,
+        mut report: impl FnMut(Activity),
+    ) -> Result<(), Error> {
+        self.associated = false;
+        self.join(ssid, supplicant.access_point())?;
+        let mct = Mct::new();
+        let begin = mct.micros();
+        let result = loop {
+            if mct.micros() - begin >= timeout_ms * 1000 {
+                break Err(Error::JoinTimeout);
+            }
+            match self.serve(supplicant, &mut [], &mut report) {
+                Ok(_) if self.associated && supplicant.is_complete() => break Ok(()),
+                Ok(_) => {}
+                Err(error) => break Err(error),
+            }
+        };
+        if result.is_err() {
+            // Half joined, some access points time out the next try's handshake.
+            let _ = self.disassociate();
+        }
+        result
+    }
+
+    /// Leaves the network joined or being joined (`brcmf_link_down`).
+    pub fn disassociate(&mut self) -> Result<(), Error> {
+        self.associated = false;
+        let mut value = [0; SCB_VAL_BYTES];
+        value[..4].copy_from_slice(&REASON_LEAVING.to_le_bytes());
+        self.ioctl(IOCTL_DISASSOC, true, &mut value)?;
+        Ok(())
+    }
+
+    /// Serves a connection once: takes one thing that waits and answers the handshake. A network
+    /// frame other than the handshake's goes in `buffer` (dropped if too long), and its length is
+    /// returned. An error if the connection ends.
+    pub fn poll(
+        &mut self,
+        supplicant: &mut Supplicant,
+        buffer: &mut [u8],
+        mut report: impl FnMut(Activity),
+    ) -> Result<Option<usize>, Error> {
+        self.serve(supplicant, buffer, &mut report)
+    }
+
+    fn serve(
+        &mut self,
+        supplicant: &mut Supplicant,
+        buffer: &mut [u8],
+        report: &mut impl FnMut(Activity),
+    ) -> Result<Option<usize>, Error> {
+        let mut eapol = [0; EAPOL_MAX];
+        let mut eapol_length = None;
+        let mut received = None;
+        match self.receive()? {
+            Incoming::Nothing => {}
+            Incoming::Event(event) => {
+                report(Activity::Event(event));
+                self.follow_event(event)?;
+            }
+            Incoming::Ethernet(frame) if frame.len() >= ETHERNET_HEADER => {
+                let ethertype = u16::from_be_bytes([frame[12], frame[13]]);
+                if ethertype != ETHERTYPE_EAPOL {
+                    if let Some(space) = buffer.get_mut(..frame.len()) {
+                        space.copy_from_slice(frame);
+                        received = Some(frame.len());
+                    }
+                } else if frame[6..12] == supplicant.access_point() {
+                    let body = &frame[ETHERNET_HEADER..];
+                    if let Some(space) = eapol.get_mut(..body.len()) {
+                        space.copy_from_slice(body);
+                        eapol_length = Some(body.len());
+                    }
+                }
+            }
+            Incoming::Ethernet(_) => {}
+        }
+        if let Some(length) = eapol_length {
+            self.answer_handshake(supplicant, &eapol[..length], report)?;
+        }
+        Ok(received)
+    }
+
+    fn follow_event(&mut self, event: Event) -> Result<(), Error> {
+        let link_up = event.flags & EVENT_FLAG_LINK != 0;
+        match event.code {
+            event_code::SET_SSID if event.status != STATUS_SUCCESS => {
+                return Err(Error::JoinFailed { status: event.status, reason: event.reason });
+            }
+            event_code::SET_SSID => self.associated = true,
+            event_code::LINK if link_up => self.associated = true,
+            // Only an established connection can be lost; before that these may be the firmware
+            // clearing the way.
+            event_code::LINK
+            | event_code::DEAUTH
+            | event_code::DEAUTH_IND
+            | event_code::DISASSOC
+            | event_code::DISASSOC_IND
+                if self.associated =>
+            {
+                return Err(Error::Disconnected { event: event.code, reason: event.reason });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn answer_handshake(
+        &mut self,
+        supplicant: &mut Supplicant,
+        eapol: &[u8],
+        report: &mut impl FnMut(Activity),
+    ) -> Result<(), Error> {
+        let mut reply = [0; ETHERNET_HEADER + wpa::REPLY_MAX];
+        let step = match supplicant.handle(eapol, &mut reply[ETHERNET_HEADER..]) {
+            Ok(step) => step,
+            Err(error) if error.is_fatal() => return Err(Error::Wpa(error)),
+            Err(error) => {
+                report(Activity::Ignored(error));
+                return Ok(());
+            }
+        };
+        report(Activity::Handshake(step.message));
+        let access_point = supplicant.access_point();
+        reply[..6].copy_from_slice(&access_point);
+        reply[6..12].copy_from_slice(&supplicant.own());
+        reply[12..14].copy_from_slice(&ETHERTYPE_EAPOL.to_be_bytes());
+        self.send_ethernet(&reply[..ETHERNET_HEADER + step.reply_length])?;
+        if step.pairwise.is_some() || step.group.is_some() {
+            Mct::new().delay_ms(MESSAGE_4_SETTLE_MS);
+        }
+        if let Some(key) = step.pairwise {
+            self.install_key(0, &key, Some(access_point), [0; 6])?;
+        }
+        if let Some(group) = step.group {
+            self.install_key(group.index, &group.key, None, group.rsc)?;
+        }
+        Ok(())
     }
 
     /// One of the OTP dumps `dhd_custom_sec.c` reads: `cisdump` (the CIS) or `otpdump` (the raw

@@ -4,7 +4,8 @@
 //! Cortex-R4 halted, the RAM size), the firmware and NVRAM built in from `firmware/wifi/`
 //! written to its RAM and read back, the firmware started, and after [`WATCH_MS`] its console
 //! log; then the first commands over function 2 ([`query`]): the command interface's version,
-//! `ver`, the MAC address and the CIS, with the module it names; then a scan ([`scan`]). Key `a` runs the bus tests of
+//! `ver`, the MAC address and the CIS, with the module it names; then a scan ([`scan`]), and
+//! joining the network named in `firmware/wifi/network.txt` with WPA2 ([`join`]). Key `a` runs the bus tests of
 //! the earlier runs, described below.
 //!
 //! Bus tests: the pins and channel 1 as SBOOT left them; the chip powered ([`bcm4335::power_on`]);
@@ -16,19 +17,20 @@
 //! bits at 12 MHz with all of them, and the cores. Each setup also prints what the FIFO got from the failing read, the data lines' idle levels and a trace
 //! of the bus during a `CMD53` ([`trace`]).
 //!
-//! Keys: `f` the firmware again, `q` the queries, `s` a scan, `c` the console, `m` the mailbox, `a` the bus tests, `o` power
+//! Keys: `f` the firmware again, `q` the queries, `s` a scan, `j` join again, `c` the console, `m` the mailbox, `a` the bus tests, `o` power
 //! off, `r` restart, `d` download mode.
 
 #![no_std]
 #![no_main]
 
-use exynos_5410_rs::drivers::bcm4335::{self, Bcm4335};
+use exynos_5410_rs::drivers::bcm4335::{self, Activity, Bcm4335};
+use exynos_5410_rs::wpa::Supplicant;
 use exynos_5410_rs::drivers::dw_mmc::{DwMmc, Transfer};
 use exynos_5410_rs::drivers::gpio::{self, Pull};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::sdio::Sdio;
-use exynos_5410_rs::{BootArgs, console, mmu, println};
+use exynos_5410_rs::{BootArgs, console, crypto, mmu, println};
 
 exynos_5410_rs::entry!(main);
 
@@ -252,6 +254,8 @@ fn attach_with(host: DwMmc, four_bits: bool, hz: u32, scan: bool, pads: impl Fn(
 /// The B0 chip's firmware and NVRAM, from `firmware/wifi/` at build time (see `build.rs`).
 static FIRMWARE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bcmdhd_sta.bin"));
 static NVRAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nvram_net.txt"));
+/// The network to join: its name and passphrase on two lines, not committed.
+static NETWORK: &str = include_str!(concat!(env!("OUT_DIR"), "/network.txt"));
 
 /// How long [`firmware`] waits after starting the firmware before reading its console, ms.
 const WATCH_MS: u64 = 2000;
@@ -363,19 +367,27 @@ const MAX_NETWORKS: usize = 48;
 
 /// Readies the radio and scans all channels, listing each access point once, with the
 /// strongest signal seen.
-fn scan(chip: &mut Bcm4335) {
+fn scan(chip: &mut Bcm4335) -> Option<Target> {
     let mct = Mct::new();
     let begin = mct.micros();
     if let Err(error) = chip.prepare_radio() {
         println!("prepare_radio: {:?}", error);
-        return;
+        return None;
     }
+    let wanted = network().map(|(ssid, _)| ssid.as_bytes());
+    let mut target: Option<Target> = None;
     println!("radio ready in {} ms", (mct.micros() - begin) / 1000);
     let mut seen = [None::<bcm4335::Bss>; MAX_NETWORKS];
     let mut results = 0u32;
     let begin = mct.micros();
-    let status = chip.scan(SCAN_TIMEOUT_MS, |bss, _| {
+    let status = chip.scan(SCAN_TIMEOUT_MS, |bss, rsn| {
         results += 1;
+        let named = Some(&bss.ssid[..usize::from(bss.ssid_length)]) == wanted;
+        if named && rsn.len() <= RSN_MAX && target.is_none_or(|t| bss.rssi > t.bss.rssi) {
+            let mut copy = [0; RSN_MAX];
+            copy[..rsn.len()].copy_from_slice(rsn);
+            target = Some(Target { bss: *bss, rsn: copy, rsn_length: rsn.len() });
+        }
         match seen.iter_mut().find(|slot| slot.is_none_or(|s| s.bssid == bss.bssid)) {
             Some(slot @ None) => *slot = Some(*bss),
             Some(Some(old)) if bss.rssi > old.rssi => *old = *bss,
@@ -399,6 +411,111 @@ fn scan(chip: &mut Bcm4335) {
         if events == 16 {
             break;
         }
+    }
+    target
+}
+
+/// The network to join, from `firmware/wifi/network.txt`: its name and passphrase.
+fn network() -> Option<(&'static str, &'static str)> {
+    let mut lines = NETWORK.lines().map(str::trim);
+    let ssid = lines.next().filter(|s| !s.is_empty())?;
+    let passphrase = lines.next().filter(|s| (8..=63).contains(&s.len()))?;
+    Some((ssid, passphrase))
+}
+
+/// Bytes of the security element kept from a scan.
+const RSN_MAX: usize = 64;
+/// How long joining and the handshake may take.
+const JOIN_TIMEOUT_MS: u64 = 10_000;
+/// How long the connection is watched after joining.
+const WATCH_LINK_MS: u64 = 10_000;
+
+/// The access point to join, the strongest of the network's in the scan, with its RSN element.
+#[derive(Clone, Copy)]
+struct Target {
+    bss: bcm4335::Bss,
+    rsn: [u8; RSN_MAX],
+    rsn_length: usize,
+}
+
+fn report(activity: Activity) {
+    let mct = Mct::new();
+    println!("  {:>8} us {:x?}", mct.micros(), activity);
+}
+
+/// Joins the network the scan found, runs the WPA2 handshake on this side, then watches the
+/// connection: each frame that arrives (decrypted by the chip with the keys handed over).
+fn join(chip: &mut Bcm4335, target: Option<Target>) {
+    let Some((ssid, passphrase)) = network() else {
+        println!("no network: put its name and passphrase on two lines in firmware/wifi/network.txt");
+        return;
+    };
+    let Some(target) = target else {
+        println!("\"{}\" was not in the scan", ssid);
+        return;
+    };
+    let mct = Mct::new();
+    println!("crypto self-test: {}", if crypto::self_test() { "pass" } else { "FAIL" });
+    let begin = mct.micros();
+    let key = crypto::wpa_key(passphrase.as_bytes(), ssid.as_bytes());
+    println!("key from the passphrase in {} ms", (mct.micros() - begin) / 1000);
+    let own = match chip.mac_address() {
+        Ok(mac) => mac,
+        Err(error) => {
+            println!("cur_etheraddr: {:?}", error);
+            return;
+        }
+    };
+    // The nonce from what varies between runs: the time, the scan, the chip's frame count.
+    let pool = crypto::Hmac::new(&own).sign(&[
+        &mct.micros().to_le_bytes(),
+        &target.bss.rssi.to_le_bytes(),
+        &target.rsn[..target.rsn_length],
+        &chip.frames_read().to_le_bytes(),
+    ]);
+    let mut nonce = [0; 32];
+    crypto::prf(&pool, b"Init Counter", &mct.micros().to_le_bytes(), &mut nonce);
+    let rsn = &target.rsn[..target.rsn_length];
+    let Some(mut supplicant) = Supplicant::new(key, own, target.bss.bssid, rsn, nonce) else {
+        println!("the access point asks for what this cannot do: RSN {:02x?}", rsn);
+        return;
+    };
+    let b = target.bss.bssid;
+    println!(
+        "joining \"{}\" at {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, channel {}, {} dBm",
+        ssid, b[0], b[1], b[2], b[3], b[4], b[5], target.bss.channel, target.bss.rssi
+    );
+    let begin = mct.micros();
+    if let Err(error) = chip.connect(ssid.as_bytes(), &mut supplicant, JOIN_TIMEOUT_MS, report) {
+        println!("connect: {:?} after {} ms", error, (mct.micros() - begin) / 1000);
+        return;
+    }
+    println!("connected in {} ms: keys installed", (mct.micros() - begin) / 1000);
+
+    let mut buffer = [0u8; 2048];
+    let (mut frames, mut bytes) = (0u32, 0usize);
+    let mut types = [(0u16, 0u32); 8];
+    let begin = mct.micros();
+    while mct.micros() - begin < WATCH_LINK_MS * 1000 {
+        match chip.poll(&mut supplicant, &mut buffer, report) {
+            Ok(Some(length)) => {
+                frames += 1;
+                bytes += length;
+                let ethertype = u16::from_be_bytes([buffer[12], buffer[13]]);
+                if let Some(slot) = types.iter_mut().find(|(t, n)| *t == ethertype || *n == 0) {
+                    *slot = (ethertype, slot.1 + 1);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                println!("poll: {:?}", error);
+                break;
+            }
+        }
+    }
+    println!("in {} s: {} frames, {} bytes; by Ethernet type:", WATCH_LINK_MS / 1000, frames, bytes);
+    for (ethertype, count) in types.iter().filter(|(_, n)| *n != 0) {
+        println!("  {:04x}: {}", ethertype, count);
     }
 }
 
@@ -473,7 +590,8 @@ fn firmware(host: DwMmc) -> Option<Bcm4335> {
     mct.delay_ms(WATCH_MS);
     show_console(&mut chip);
     query(&mut chip);
-    scan(&mut chip);
+    let target = scan(&mut chip);
+    join(&mut chip, target);
     Some(chip)
 }
 
@@ -488,7 +606,7 @@ fn main(_args: BootArgs) -> ! {
     println!("channel 1 as SBOOT left it: {:x?}", host.state());
     let mut chip = firmware(host);
 
-    println!("Keys: f firmware again, q queries, s scan, c console, m mailbox, a bus tests, o power off, r restart, d download");
+    println!("Keys: f firmware again, q queries, s scan, j join, c console, m mailbox, a bus tests, o power off, r restart, d download");
     let uart = console::uart();
     loop {
         match uart.try_read_byte() {
@@ -498,7 +616,17 @@ fn main(_args: BootArgs) -> ! {
                 None => println!("no chip"),
             },
             Some(b's') => match chip.as_mut() {
-                Some(chip) => scan(chip),
+                Some(chip) => {
+                    scan(chip);
+                }
+                None => println!("no chip"),
+            },
+            Some(b'j') => match chip.as_mut() {
+                Some(chip) => {
+                    let _ = chip.disassociate();
+                    let target = scan(chip);
+                    join(chip, target);
+                }
                 None => println!("no chip"),
             },
             Some(b'q') => match chip.as_mut() {

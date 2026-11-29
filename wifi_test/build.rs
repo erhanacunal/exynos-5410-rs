@@ -5,8 +5,9 @@
 
 use std::{env, fs, path::PathBuf};
 
-/// The B0 chip's files, as `/system/etc/wifi/` holds them.
-const FILES: [&str; 2] = ["bcmdhd_sta.bin", "nvram_net.txt"];
+/// The B0 chip's files, as `/system/etc/wifi/` holds them, and the network to join: its name and
+/// passphrase on two lines.
+const FILES: [&str; 3] = ["bcmdhd_sta.bin", "nvram_net.txt", "network.txt"];
 
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));

@@ -176,8 +176,12 @@ core 1 started in 269 us
   running, it reads back fine until sleep out, then answers every read with SoT / SoT sync
   errors and stays dark. With the HS clock off during the reset, sleep out and display on alone
   light it again (power mode 0x08 -> 0x1c, 0x9c once FIMD runs); commands may stay in HS.
-  The software reset does not clear `CLKCTRL`, so `Dsim::init` now drops the HS clock request
+  The software reset does not clear `CLKCTRL`, so `Dsim::init` drops the HS clock request
   before the panel reset.
+- With that, the panel and the DSI link both come up from reset with this crate's code
+  (key 3: `Dsim::init` in 36 ms, power mode 0x1c, 0x9c with FIMD running, 60 frames per
+  second), with or without the brightness registers (keys 3, 5). FIMD, mDNIe and the supplies
+  are still SBOOT's.
 
 `pmic_test`:
 
@@ -193,6 +197,5 @@ core 1 started in 269 us
 
 ## Open questions
 
-- `panel_test` with the full bring-up (keys 1, 3): to be confirmed after the fix below.
 - Our own display bring-up (panel power and reset, DSIM PLL and lanes, the S6E8FA0 "I" panel's
   commands, FIMD and mDNIe), so that the image no longer depends on SBOOT's setup.

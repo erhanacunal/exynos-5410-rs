@@ -19,8 +19,8 @@
 //! Measured: a panel reset with the continuous HS clock on the clock lane (8) leaves the panel
 //! dark: it reads back fine until sleep out, then answers every read with SoT errors. With the
 //! clock lane in LP-11 during the reset (9) the picture comes back; LP commands (0) are not
-//! needed. 2, 6 and 7 work. 1 and 3-5 were dark before [`Dsim::init`] and step 1 turned the HS
-//! clock off around the reset. The panel's DCS power mode (0x0A) is printed around each step.
+//! needed. Since [`Dsim::init`] and step 1 turn the HS clock off around the reset, every key
+//! shows the picture (1, 3 and 5 checked: 60 frames per second). The panel's DCS power mode (0x0A) is printed around each step.
 //!
 //! Each reports frame activity before and after, the refresh rate, and redraws the bars and a
 //! moving square.

@@ -438,6 +438,90 @@ struct Target {
     rsn_length: usize,
 }
 
+/// How often a DHCP DISCOVER goes out while the connection is watched.
+const DISCOVER_EVERY_MS: u64 = 3000;
+/// Bytes of the DISCOVER: Ethernet, IPv4, UDP, BOOTP's fixed part, the magic cookie, options.
+const DISCOVER_BYTES: usize = 14 + 20 + 8 + 236 + 4 + 9;
+
+/// The ones' complement sum of RFC 791, over 16-bit words.
+fn ip_checksum(bytes: &[u8]) -> u16 {
+    let mut sum: u32 = bytes.chunks(2).map(|c| u32::from(u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)]))).sum();
+    while sum > 0xFFFF {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// A DHCP DISCOVER (RFC 2131), broadcast, asking for the answer to be broadcast too: from
+/// 0.0.0.0:68 to 255.255.255.255:67, without a UDP checksum (allowed for IPv4).
+fn dhcp_discover(own: [u8; 6], xid: u32) -> [u8; DISCOVER_BYTES] {
+    let mut f = [0u8; DISCOVER_BYTES];
+    f[0..6].fill(0xFF);
+    f[6..12].copy_from_slice(&own);
+    f[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+    let ip = &mut f[14..34];
+    ip[0] = 0x45;
+    ip[2..4].copy_from_slice(&((DISCOVER_BYTES - 14) as u16).to_be_bytes());
+    ip[8] = 64;
+    ip[9] = 17;
+    ip[16..20].fill(0xFF);
+    let checksum = ip_checksum(ip);
+    ip[10..12].copy_from_slice(&checksum.to_be_bytes());
+    let udp = &mut f[34..42];
+    udp[0..2].copy_from_slice(&68u16.to_be_bytes());
+    udp[2..4].copy_from_slice(&67u16.to_be_bytes());
+    udp[4..6].copy_from_slice(&((DISCOVER_BYTES - 34) as u16).to_be_bytes());
+    let bootp = &mut f[42..];
+    bootp[0] = 1;
+    bootp[1] = 1;
+    bootp[2] = 6;
+    bootp[4..8].copy_from_slice(&xid.to_be_bytes());
+    bootp[10..12].copy_from_slice(&0x8000u16.to_be_bytes());
+    bootp[28..34].copy_from_slice(&own);
+    bootp[236..240].copy_from_slice(&[0x63, 0x82, 0x53, 0x63]);
+    bootp[240..248].copy_from_slice(&[53, 1, 1, 55, 3, 1, 3, 6]);
+    // The end option: the last byte.
+    f[DISCOVER_BYTES - 1] = 255;
+    f
+}
+
+/// If `frame` is a DHCP answer to `xid`: its message type, the address offered, and the
+/// server's (option 54).
+fn dhcp_answer(frame: &[u8], xid: u32) -> Option<(u8, [u8; 4], [u8; 4])> {
+    if frame.len() < 42 + 240 || frame[12..14] != [0x08, 0x00] || frame[23] != 17 {
+        return None;
+    }
+    let ihl = usize::from(frame[14] & 0xF) * 4;
+    let udp = frame.get(14 + ihl..)?;
+    if udp.len() < 8 + 240 || udp[0..4] != [0, 67, 0, 68] {
+        return None;
+    }
+    let bootp = &udp[8..];
+    if bootp[0] != 2 || bootp[4..8] != xid.to_be_bytes() {
+        return None;
+    }
+    let offered = [bootp[16], bootp[17], bootp[18], bootp[19]];
+    let (mut kind, mut server) = (0, [0; 4]);
+    let mut options = &bootp[240..];
+    while let [code, rest @ ..] = options {
+        match *code {
+            0 => options = rest,
+            255 => break,
+            _ => {
+                let [length, rest @ ..] = rest else { break };
+                let Some(value) = rest.get(..usize::from(*length)) else { break };
+                match (*code, value) {
+                    (53, [k]) => kind = *k,
+                    (54, [a, b, c, d]) => server = [*a, *b, *c, *d],
+                    _ => {}
+                }
+                options = &rest[usize::from(*length)..];
+            }
+        }
+    }
+    Some((kind, offered, server))
+}
+
 fn report(activity: Activity) {
     let mct = Mct::new();
     println!("  {:>8} us {:x?}", mct.micros(), activity);
@@ -495,8 +579,19 @@ fn join(chip: &mut Bcm4335, target: Option<Target>) {
     let mut buffer = [0u8; 2048];
     let (mut frames, mut bytes) = (0u32, 0usize);
     let mut types = [(0u16, 0u32); 8];
+    let read_before = chip.frames_read();
+    let xid = u32::from_le_bytes([nonce[0], nonce[1], nonce[2], nonce[3]]);
+    let (mut sent, mut last_sent) = (0u32, None::<u64>);
     let begin = mct.micros();
     while mct.micros() - begin < WATCH_LINK_MS * 1000 {
+        let now = mct.micros();
+        if last_sent.is_none_or(|t| now - t >= DISCOVER_EVERY_MS * 1000) {
+            last_sent = Some(now);
+            match chip.send_ethernet(&dhcp_discover(own, xid)) {
+                Ok(()) => sent += 1,
+                Err(error) => println!("send DISCOVER: {:?}", error),
+            }
+        }
         match chip.poll(&mut supplicant, &mut buffer, report) {
             Ok(Some(length)) => {
                 frames += 1;
@@ -504,6 +599,13 @@ fn join(chip: &mut Bcm4335, target: Option<Target>) {
                 let ethertype = u16::from_be_bytes([buffer[12], buffer[13]]);
                 if let Some(slot) = types.iter_mut().find(|(t, n)| *t == ethertype || *n == 0) {
                     *slot = (ethertype, slot.1 + 1);
+                }
+                if let Some((kind, offered, server)) = dhcp_answer(&buffer[..length], xid) {
+                    println!(
+                        "  {:>8} us DHCP type {} (2 offer): {}.{}.{}.{} offered by {}.{}.{}.{}",
+                        mct.micros(), kind, offered[0], offered[1], offered[2], offered[3],
+                        server[0], server[1], server[2], server[3]
+                    );
                 }
             }
             Ok(None) => {}
@@ -513,7 +615,14 @@ fn join(chip: &mut Bcm4335, target: Option<Target>) {
             }
         }
     }
-    println!("in {} s: {} frames, {} bytes; by Ethernet type:", WATCH_LINK_MS / 1000, frames, bytes);
+    println!(
+        "in {} s: {} DISCOVERs sent; {} frames read from the chip, {} Ethernet frames, {} bytes; by Ethernet type:",
+        WATCH_LINK_MS / 1000,
+        sent,
+        chip.frames_read() - read_before,
+        frames,
+        bytes
+    );
     for (ethertype, count) in types.iter().filter(|(_, n)| *n != 0) {
         println!("  {:04x}: {}", ethertype, count);
     }

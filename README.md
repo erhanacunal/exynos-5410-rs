@@ -383,6 +383,10 @@ core 1 started in 269 us
 - A scan (`escan`, the firmware's defaults) of all channels: the radio ready in 59 ms, the scan
   done in 2.56 s with 25 results, 11 access points on 2.4 GHz (channels 1-12) and 5 GHz (36,
   40, 100), from -56 to -90 dBm, all WPA2.
+- Joining a WPA2-PSK network with the handshake on the host (the 4412 crate's supplicant): the
+  key from the passphrase in 75 ms (PBKDF2, 4096 rounds); then auth, assoc and link events,
+  messages 1 and 3 answered, both keys handed over, connected in 518 ms on 2.4 GHz (channel 11)
+  and in 685 ms on 5 GHz (channel 40).
 - A byte-mode `CMD53` of 64 bytes from function 0 gets no data (its block size is the limit);
   the host then refuses commands until it is reset, which it now does after any failed
   transfer.

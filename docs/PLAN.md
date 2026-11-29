@@ -24,8 +24,9 @@ bootloader left it first, then after our own setup) and has keys for each action
      (README). `cisdump` and `otpdump` are unsupported by this firmware (-23): the default
      `nvram_net.txt` stays, as with the stock kernel;
    - done: scan (`escan`), both bands (README);
-   - next: join and WPA2-PSK (the 4412 crate's join and its handshake), the network's name and
-     passphrase from a file that is not committed.
+   - done: join and WPA2-PSK, the handshake on the host, both bands (README); the network's
+     name and passphrase from `firmware/wifi/network.txt`;
+   - next: traffic: a DHCP DISCOVER and its offer, then an IP stack.
    - The firmware is Broadcom's and is not committed (`firmware/` is ignored). Its place on the
      phone is the eMMC's CACHE partition, read as ext4 (the 4412 crate has a reader to port);
      until then it is loaded another way (built in from `firmware/wifi/`, or over UART).

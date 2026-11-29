@@ -53,6 +53,7 @@ pub mod gpt;
 pub mod input;
 pub mod irq;
 pub mod mmu;
+pub mod nvram;
 #[cfg(feature = "panic-handler")]
 mod panic;
 pub mod smc;

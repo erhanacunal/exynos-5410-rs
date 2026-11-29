@@ -82,6 +82,7 @@ const CLOCK_FORCE_SETTLE_US: u64 = 65;
 
 /// The backplane window: 32 KiB, the high bits set through `REG_WINDOW_*`.
 const WINDOW_OFFSET_MASK: u32 = 0x7FFF;
+const WINDOW_SIZE: u32 = 0x8000;
 const WINDOW_ACCESS_32BIT: u32 = 0x8000;
 const WINDOW_MASK: u32 = 0xFFFF_8000;
 
@@ -136,6 +137,88 @@ pub mod core_id {
     pub const GCI: u16 = 0x840;
 }
 
+/// The 4335's RAM as the backplane sees it (`CR4_4335_RAM_BASE`, `bcmdhd/include/sbchipc.h`;
+/// Linux's `brcmf_chip_tcm_rambase` has the same). The Cortex-R4 sees it at 0.
+pub const RAM_BASE: u32 = 0x18_0000;
+
+/// Cortex-R4 core registers (`bcmdhd/include/siutils.h`, Linux `brcmfmac/chip.c`): its
+/// capabilities, with the numbers of A and B TCM banks, and a bank index and the selected bank's
+/// size in 8 KiB units.
+const ARMCR4_CAP: u32 = 0x04;
+const ARMCR4_BANK_INDEX: u32 = 0x40;
+const ARMCR4_BANK_INFO: u32 = 0x44;
+const ARMCR4_TCBANB_MASK: u32 = 0xF;
+const ARMCR4_TCBBNB_SHIFT: u32 = 4;
+const ARMCR4_BSZ_MASK: u32 = 0x3F;
+const ARMCR4_BSZ_MULT: u32 = 8192;
+/// The Cortex-R4's wrapper control bit that holds the processor while out of reset
+/// (`SICF_CPUHALT`).
+const CPU_HALT: u32 = 0x0020;
+
+/// Wrapper registers (`BCMA_IOCTL`, `BCMA_RESET_CTL`) and their bits.
+const WRAP_IOCTL: u32 = 0x0408;
+const IOCTL_CLOCK: u32 = 0x0001;
+const IOCTL_FORCE_GATED: u32 = 0x0002;
+const WRAP_RESET: u32 = 0x0800;
+const RESET_ASSERT: u32 = 0x0001;
+const RESET_RELEASE_TRIES: u32 = 50;
+const RESET_RELEASE_WAIT_US: u64 = 60;
+const RESET_ASSERT_WAIT_US: u64 = 300;
+/// The 802.11 core's PHY bits in its wrapper control.
+const D11_PHY_CLOCK: u32 = 0x0004;
+const D11_PHY_RESET: u32 = 0x0008;
+
+/// Chip common registers: capabilities, extended capabilities, PMU control and capabilities.
+const CC_CAPABILITIES: u32 = 0x04;
+const CC_CAPABILITIES_EXT: u32 = 0xAC;
+const CC_PMU_CONTROL: u32 = 0x600;
+const CC_PMU_CAPABILITIES: u32 = 0x604;
+const CC_CAP_PMU: u32 = 0x1000_0000;
+const CC_CAP_EXT_AOB: u32 = 0x40;
+const CC_REV_SEPARATE_PMU: u8 = 35;
+const PMU_CAP_REV_MASK: u32 = 0xFF;
+/// `PCTL_ResReload`: a backplane reset reloads the PMU's resource state.
+const PMU_CONTROL_RESOURCE_RELOAD: u32 = 0x2 << 13;
+
+/// Function 1: the sleep control register and its keep-on bit, for SDIO cores of revision 12
+/// and later (`SBSDIO_FUNC1_SLEEPCSR`, `SBSDIO_FUNC1_SLEEPCSR_KSO_MASK`).
+const REG_SLEEP: u32 = 0x1001F;
+const SLEEP_KEEP_ON: u8 = 1;
+const SDIO_CORE_REV_KEEP_ON: u8 = 12;
+/// The frame FIFO's watermark (`SBSDIO_WATERMARK`) and the value Linux gives it.
+const REG_WATERMARK: u32 = 0x10008;
+const DEFAULT_WATERMARK: u8 = 0x8;
+/// `SBSDIO_HT_AVAIL_REQ`, `SBSDIO_FORCE_HT`, `SBSDIO_HT_AVAIL`, `SBSDIO_ALP_AVAIL_REQ`.
+const CLOCK_REQUEST_HT: u8 = 0x10;
+const CLOCK_FORCE_HT: u8 = 0x02;
+const CLOCK_HT_AVAILABLE: u8 = 0x80;
+const CLOCK_ALP_ONLY: u8 = 0x08;
+/// Broadcom's card control register in the CCCR, and its bit that makes an SDIO reset reset
+/// the backplane too.
+const CCCR_BRCM_CARD_CONTROL: u32 = 0xF1;
+const CARD_CONTROL_WLAN_RESET: u8 = 1 << 1;
+
+/// SDIO core registers: interrupt status and mask, the mailbox data to the chip and to the host.
+const SDIO_INT_STATUS: u32 = 0x20;
+const SDIO_HOST_INT_MASK: u32 = 0x24;
+const SDIO_TO_CHIP_MAILBOX_DATA: u32 = 0x48;
+const SDIO_TO_HOST_MAILBOX_DATA: u32 = 0x4C;
+/// The mailbox interrupts and "chip active".
+const HOST_INT_MASK: u32 = 0xF0 | (1 << 29);
+/// `SDPCM_PROT_VERSION` 4 in the mailbox data's version field.
+const MAILBOX_PROTOCOL_VERSION: u32 = 4 << 16;
+/// How long the firmware gets to make function 2 ready, ms.
+const FUNCTION2_READY_MS: u64 = 3000;
+
+/// Firmware bytes checked per read-back.
+const VERIFY_CHUNK: usize = 2048;
+/// Room for the packed NVRAM.
+pub const NVRAM_MAX: usize = 4096;
+/// `sdpcm_shared`'s version (the low byte of its flags) that this reads at most.
+const SHARED_VERSION_MAX: u32 = 3;
+/// Console bytes [`Bcm4335::console`] reads at most.
+pub const CONSOLE_MAX: usize = 2048;
+
 /// Most cores a scan keeps.
 pub const MAX_CORES: usize = 16;
 
@@ -150,6 +233,21 @@ pub enum Error {
     ClockControl(u8, u8),
     /// The slow clock (ALP) did not come up: the register's last value.
     AlpTimeout(u8),
+    /// The fast clock (HT) did not come up after the firmware started: the register's last
+    /// value.
+    HtTimeout(u8),
+    /// The ID register is not a 4335's on an AXI backplane.
+    WrongChip(u32),
+    /// A core the chip should have is not in its table.
+    CoreMissing(u16),
+    /// The RAM size read from the Cortex-R4 is 0 or implausible.
+    BadRamSize(u32),
+    /// The firmware or NVRAM is empty or does not fit in RAM, or the NVRAM text has no entries.
+    BadImage,
+    /// What was written to the chip's RAM read back differently: the address, the byte read.
+    VerifyFailed(u32, u8),
+    /// [`attach`](Bcm4335::attach) or [`load_firmware`](Bcm4335::load_firmware) has not run.
+    NotAttached,
     /// The core table is not one this code reads.
     BadCoreTable,
 }
@@ -276,6 +374,48 @@ pub struct Bcm4335 {
     window: u32,
     cores: [Core; MAX_CORES],
     core_count: usize,
+    ram_size: u32,
+    pmu_revision: u8,
+    reset_vector: u32,
+    nvram_token: u32,
+}
+
+/// What [`Bcm4335::load_firmware`] wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadInfo {
+    /// Firmware bytes, at [`RAM_BASE`].
+    pub code_bytes: usize,
+    /// The first word of the firmware: the reset instruction, which goes to address 0.
+    pub reset_vector: u32,
+    /// Bytes of NVRAM after packing, and where they went.
+    pub nvram_bytes: usize,
+    #[allow(missing_docs)]
+    pub nvram_address: u32,
+    /// Time for the writes and for the read-back, µs.
+    pub write_us: u64,
+    #[allow(missing_docs)]
+    pub verify_us: u64,
+}
+
+/// The firmware's `sdpcm_shared` structure, whose address it leaves in the last word of RAM
+/// once it runs (`brcmf_sdio_readshared`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shared {
+    /// Where it is.
+    pub address: u32,
+    /// Its version (low byte) and flags (`SDPCM_SHARED_*`: 0x100 assert built, 0x200 assert
+    /// seen, 0x400 trap seen).
+    pub flags: u32,
+    /// Where a trap left its registers, and an assertion its expression, file and line.
+    pub trap_address: u32,
+    #[allow(missing_docs)]
+    pub assert_expression: u32,
+    #[allow(missing_docs)]
+    pub assert_file: u32,
+    #[allow(missing_docs)]
+    pub assert_line: u32,
+    /// The firmware's console (`hnd_cons_t`).
+    pub console_address: u32,
 }
 
 impl Bcm4335 {
@@ -302,6 +442,10 @@ impl Bcm4335 {
             window: u32::MAX,
             cores: [Core::default(); MAX_CORES],
             core_count: 0,
+            ram_size: 0,
+            pmu_revision: 0,
+            reset_vector: 0,
+            nvram_token: 0,
         };
         Ok((chip, rate))
     }
@@ -489,5 +633,323 @@ impl Bcm4335 {
             self.core_count += 1;
         }
         Err(Error::BadCoreTable)
+    }
+
+    /// The core of kind `id`, from [`scan_cores`](Self::scan_cores).
+    pub fn core(&self, id: u16) -> Result<Core, Error> {
+        self.cores().iter().find(|core| core.id == id).copied().ok_or(Error::CoreMissing(id))
+    }
+
+    /// Bytes of RAM, from [`attach`](Self::attach).
+    pub const fn ram_size(&self) -> u32 {
+        self.ram_size
+    }
+
+    /// The PMU's revision, from [`attach`](Self::attach).
+    pub const fn pmu_revision(&self) -> u8 {
+        self.pmu_revision
+    }
+
+    fn core_disable(&mut self, core: Core, pre_reset: u32, in_reset: u32) -> Result<(), Error> {
+        let wrapper = core.wrapper;
+        if self.read_register(wrapper + WRAP_RESET)? & RESET_ASSERT == 0 {
+            self.write_register(wrapper + WRAP_IOCTL, pre_reset | IOCTL_FORCE_GATED | IOCTL_CLOCK)?;
+            self.read_register(wrapper + WRAP_IOCTL)?;
+            self.write_register(wrapper + WRAP_RESET, RESET_ASSERT)?;
+            Mct::new().delay_us(RESET_ASSERT_WAIT_US);
+        }
+        self.write_register(wrapper + WRAP_IOCTL, in_reset | IOCTL_FORCE_GATED | IOCTL_CLOCK)?;
+        self.read_register(wrapper + WRAP_IOCTL)?;
+        Ok(())
+    }
+
+    /// Resets a core as `brcmf_chip_ai_resetcore` does: wrapper control `pre_reset` before the
+    /// reset, `in_reset` during it, `after` once out of it.
+    fn core_reset(&mut self, core: Core, pre_reset: u32, in_reset: u32, after: u32) -> Result<(), Error> {
+        self.core_disable(core, pre_reset, in_reset)?;
+        for _ in 0..RESET_RELEASE_TRIES {
+            if self.read_register(core.wrapper + WRAP_RESET)? & RESET_ASSERT == 0 {
+                break;
+            }
+            self.write_register(core.wrapper + WRAP_RESET, 0)?;
+            Mct::new().delay_us(RESET_RELEASE_WAIT_US);
+        }
+        self.write_register(core.wrapper + WRAP_IOCTL, after | IOCTL_CLOCK)?;
+        self.read_register(core.wrapper + WRAP_IOCTL)?;
+        Ok(())
+    }
+
+    /// The Cortex-R4's RAM, from its TCM banks (`brcmf_chip_tcm_ramsize`, `si_tcm_size`).
+    fn read_ram_size(&mut self, arm: Core) -> Result<u32, Error> {
+        let capabilities = self.read_register(arm.base + ARMCR4_CAP)?;
+        let banks =
+            (capabilities & ARMCR4_TCBANB_MASK) + ((capabilities >> ARMCR4_TCBBNB_SHIFT) & ARMCR4_TCBANB_MASK);
+        let mut size = 0;
+        for bank in 0..banks {
+            self.write_register(arm.base + ARMCR4_BANK_INDEX, bank)?;
+            let info = self.read_register(arm.base + ARMCR4_BANK_INFO)?;
+            size += ((info & ARMCR4_BSZ_MASK) + 1) * ARMCR4_BSZ_MULT;
+        }
+        if size == 0 || size > 4 * 1024 * 1024 {
+            return Err(Error::BadRamSize(size));
+        }
+        Ok(size)
+    }
+
+    /// Gets the chip ready for [`load_firmware`](Self::load_firmware), as `brcmf_sdio_probe_attach`
+    /// and `brcmf_chip_cr4_set_passive` (bcmdhd's `dhdsdio_download_state(TRUE)`) do: the slow
+    /// clock, the ID checked, the cores, the Cortex-R4 halted out of reset, the 802.11 core reset,
+    /// the RAM size, the SDIO core kept awake, an SDIO reset made to reset the backplane, a
+    /// backplane reset made to reload the PMU. Returns the ID register.
+    pub fn attach(&mut self) -> Result<ChipId, Error> {
+        self.start_slow_clock()?;
+        let id = self.chip_id()?;
+        if id.chip() != CHIP_ID_4335 || id.backplane_type() != 1 {
+            return Err(Error::WrongChip(id.0));
+        }
+        self.scan_cores()?;
+
+        let common = self.core(core_id::COMMON)?;
+        let capabilities = self.read_register(common.base + CC_CAPABILITIES)?;
+        let capabilities_ext = self.read_register(common.base + CC_CAPABILITIES_EXT)?;
+        let separate = common.revision >= CC_REV_SEPARATE_PMU && capabilities_ext & CC_CAP_EXT_AOB != 0;
+        let pmu = if separate { self.core(core_id::PMU).unwrap_or(common) } else { common };
+        if capabilities & CC_CAP_PMU != 0 {
+            self.pmu_revision = (self.read_register(pmu.base + CC_PMU_CAPABILITIES)? & PMU_CAP_REV_MASK) as u8;
+        }
+
+        let arm = self.core(core_id::ARM_CR4)?;
+        let control = self.read_register(arm.wrapper + WRAP_IOCTL)?;
+        self.core_reset(arm, control & CPU_HALT, CPU_HALT, CPU_HALT)?;
+        let radio = self.core(core_id::IEEE80211)?;
+        self.core_reset(radio, D11_PHY_RESET | D11_PHY_CLOCK, D11_PHY_CLOCK, D11_PHY_CLOCK)?;
+        self.ram_size = self.read_ram_size(arm)?;
+
+        let sdio = self.core(core_id::SDIO)?;
+        if sdio.revision >= SDIO_CORE_REV_KEEP_ON {
+            let sleep = self.card.read_byte(FUNCTION1, REG_SLEEP)?;
+            if sleep & SLEEP_KEEP_ON == 0 {
+                self.card.write_byte(FUNCTION1, REG_SLEEP, sleep | SLEEP_KEEP_ON)?;
+            }
+        }
+        let card_control = self.card.read_byte(0, CCCR_BRCM_CARD_CONTROL)?;
+        self.card.write_byte(0, CCCR_BRCM_CARD_CONTROL, card_control | CARD_CONTROL_WLAN_RESET)?;
+        let value = self.read_register(pmu.base + CC_PMU_CONTROL)?;
+        self.write_register(pmu.base + CC_PMU_CONTROL, value | PMU_CONTROL_RESOURCE_RELOAD)?;
+        Ok(id)
+    }
+
+    fn window_chunk(&mut self, address: u32, length: usize) -> Result<(usize, u32), Error> {
+        self.set_window(address)?;
+        let offset = address & WINDOW_OFFSET_MASK;
+        let chunk = length.min((WINDOW_SIZE - offset) as usize);
+        Ok((chunk, offset | WINDOW_ACCESS_32BIT))
+    }
+
+    /// Writes `data`, a whole number of words, to the chip's memory.
+    pub fn write_memory(&mut self, mut address: u32, mut data: &[u8]) -> Result<(), Error> {
+        while !data.is_empty() {
+            let (chunk, offset) = self.window_chunk(address, data.len())?;
+            self.card.write(FUNCTION1, offset, true, usize::from(FUNCTION1_BLOCK_SIZE), &data[..chunk])?;
+            data = &data[chunk..];
+            address += chunk as u32;
+        }
+        Ok(())
+    }
+
+    /// Reads `data`, a whole number of words, from the chip's memory.
+    pub fn read_memory(&mut self, mut address: u32, mut data: &mut [u8]) -> Result<(), Error> {
+        while !data.is_empty() {
+            let (chunk, offset) = self.window_chunk(address, data.len())?;
+            let (now, rest) = data.split_at_mut(chunk);
+            self.card.read(FUNCTION1, offset, true, usize::from(FUNCTION1_BLOCK_SIZE), now)?;
+            data = rest;
+            address += chunk as u32;
+        }
+        Ok(())
+    }
+
+    /// Writes `data` of any length, zero-padded to a word; returns the time it took in µs.
+    fn write_padded(&mut self, address: u32, data: &[u8]) -> Result<u64, Error> {
+        let mct = Mct::new();
+        let begin = mct.micros();
+        let whole = data.len() & !3;
+        self.write_memory(address, &data[..whole])?;
+        if whole != data.len() {
+            let mut tail = [0; 4];
+            tail[..data.len() - whole].copy_from_slice(&data[whole..]);
+            self.write_memory(address + whole as u32, &tail)?;
+        }
+        Ok(mct.micros() - begin)
+    }
+
+    /// Reads back what [`write_padded`](Self::write_padded) wrote and compares; returns µs.
+    fn verify(&mut self, address: u32, data: &[u8]) -> Result<u64, Error> {
+        let mct = Mct::new();
+        let begin = mct.micros();
+        let mut read = [0u8; VERIFY_CHUNK];
+        let mut at = 0;
+        while at < data.len() {
+            let now = (data.len() - at).min(VERIFY_CHUNK);
+            self.read_memory(address + at as u32, &mut read[..now.next_multiple_of(4)])?;
+            if let Some(i) = (0..now).find(|&i| read[i] != data[at + i]) {
+                return Err(Error::VerifyFailed(address + (at + i) as u32, read[i]));
+            }
+            at += now;
+        }
+        Ok(mct.micros() - begin)
+    }
+
+    /// Writes the firmware to RAM and the NVRAM (`nvram_text`, the file's text, packed here) to
+    /// its top, and reads both back, as `dhdsdio_download_code_file` and `dhdsdio_write_vars`
+    /// do, with only the slow clock meanwhile. Call [`attach`](Self::attach) first.
+    pub fn load_firmware(&mut self, code: &[u8], nvram_text: &[u8]) -> Result<LoadInfo, Error> {
+        if self.ram_size == 0 {
+            return Err(Error::NotAttached);
+        }
+        let mut packed = [0u8; NVRAM_MAX];
+        let nvram_bytes = crate::nvram::pack(nvram_text, &mut packed).ok_or(Error::BadImage)?;
+        if code.len() < 4 || code.len().next_multiple_of(4) + nvram_bytes > self.ram_size as usize {
+            return Err(Error::BadImage);
+        }
+        self.card.write_byte(FUNCTION1, REG_CHIP_CLOCK, CLOCK_ALP_ONLY)?;
+        self.wait_clock(CLOCK_ALP_AVAILABLE).map_err(Error::AlpTimeout)?;
+
+        let mut write_us = self.write_padded(RAM_BASE, code)?;
+        let nvram_address = RAM_BASE + self.ram_size - nvram_bytes as u32;
+        write_us += self.write_padded(nvram_address, &packed[..nvram_bytes])?;
+        let verify_us = self.verify(RAM_BASE, code)? + self.verify(nvram_address, &packed[..nvram_bytes])?;
+
+        self.reset_vector = u32::from_le_bytes([code[0], code[1], code[2], code[3]]);
+        let token = &packed[nvram_bytes - 4..nvram_bytes];
+        self.nvram_token = u32::from_le_bytes([token[0], token[1], token[2], token[3]]);
+        Ok(LoadInfo {
+            code_bytes: code.len(),
+            reset_vector: self.reset_vector,
+            nvram_bytes,
+            nvram_address,
+            write_us,
+            verify_us,
+        })
+    }
+
+    fn wait_clock(&self, available: u8) -> Result<u8, u8> {
+        let mct = Mct::new();
+        let begin = mct.micros();
+        let mut value = 0;
+        while mct.micros() - begin < CLOCK_TIMEOUT_MS * 1000 {
+            value = self.card.read_byte(FUNCTION1, REG_CHIP_CLOCK).map_err(|_| value)?;
+            if value & available != 0 {
+                return Ok(value);
+            }
+        }
+        Err(value)
+    }
+
+    /// Runs what [`load_firmware`](Self::load_firmware) loaded, as `brcmf_chip_cr4_set_active`
+    /// and bcmdhd's `dhdsdio_download_state(FALSE)` do (the SDIO core's interrupts cleared, the
+    /// reset instruction at address 0, the Cortex-R4 out of halt), then opens the frame channel
+    /// as `brcmf_sdio_bus_preinit` and `dhdsdio_init` do: the fast clock forced on, the protocol
+    /// version in the mailbox, function 2 enabled once the firmware makes it ready, the host
+    /// interrupt mask, the watermark. Returns the clock control register and the ms function 2
+    /// took to be ready.
+    pub fn start_firmware(&mut self) -> Result<(u8, u64), Error> {
+        if self.reset_vector == 0 {
+            return Err(Error::NotAttached);
+        }
+        let sdio = self.core(core_id::SDIO)?;
+        self.write_register(sdio.base + SDIO_INT_STATUS, u32::MAX)?;
+        self.write_memory(0, &self.reset_vector.to_le_bytes())?;
+        let arm = self.core(core_id::ARM_CR4)?;
+        self.core_reset(arm, CPU_HALT, 0, 0)?;
+
+        self.card.write_byte(FUNCTION1, REG_CHIP_CLOCK, 0)?;
+        self.card.write_byte(FUNCTION1, REG_CHIP_CLOCK, CLOCK_REQUEST_HT)?;
+        let clock = self.wait_clock(CLOCK_HT_AVAILABLE).map_err(Error::HtTimeout)?;
+        self.card.write_byte(FUNCTION1, REG_CHIP_CLOCK, clock | CLOCK_FORCE_HT)?;
+
+        self.write_register(sdio.base + SDIO_TO_CHIP_MAILBOX_DATA, MAILBOX_PROTOCOL_VERSION)?;
+        let mct = Mct::new();
+        let begin = mct.micros();
+        self.card.enable_function(FUNCTION2, FUNCTION2_READY_MS)?;
+        let ready_ms = (mct.micros() - begin) / 1000;
+        self.write_register(sdio.base + SDIO_HOST_INT_MASK, HOST_INT_MASK)?;
+        self.card.write_byte(FUNCTION1, REG_WATERMARK, DEFAULT_WATERMARK)?;
+        Ok((self.card.read_byte(FUNCTION1, REG_CHIP_CLOCK)?, ready_ms))
+    }
+
+    /// The last word of RAM, and the NVRAM length token written there: the same until the
+    /// firmware runs, then the address of its [`Shared`] structure.
+    pub fn last_ram_word(&mut self) -> Result<(u32, u32), Error> {
+        Ok((self.read_register(RAM_BASE + self.ram_size - 4)?, self.nvram_token))
+    }
+
+    /// The SDIO core's interrupt status and the mailbox data from the firmware.
+    pub fn mailbox(&mut self) -> Result<(u32, u32), Error> {
+        let sdio = self.core(core_id::SDIO)?;
+        let status = self.read_register(sdio.base + SDIO_INT_STATUS)?;
+        Ok((status, self.read_register(sdio.base + SDIO_TO_HOST_MAILBOX_DATA)?))
+    }
+
+    fn in_ram(&self, address: u32) -> bool {
+        (RAM_BASE..RAM_BASE + self.ram_size).contains(&address)
+    }
+
+    /// The firmware's [`Shared`] structure; `None` while the last word of RAM does not point
+    /// into RAM (the firmware has not got that far) or its version is not one this reads.
+    pub fn shared(&mut self) -> Result<Option<Shared>, Error> {
+        let (address, token) = self.last_ram_word()?;
+        if address == token || !self.in_ram(address) {
+            return Ok(None);
+        }
+        let mut bytes = [0u8; 24];
+        self.read_memory(address, &mut bytes)?;
+        let word = |i: usize| u32::from_le_bytes([bytes[4 * i], bytes[4 * i + 1], bytes[4 * i + 2], bytes[4 * i + 3]]);
+        let shared = Shared {
+            address,
+            flags: word(0),
+            trap_address: word(1),
+            assert_expression: word(2),
+            assert_file: word(3),
+            assert_line: word(4),
+            console_address: word(5),
+        };
+        if shared.flags & 0xFF > SHARED_VERSION_MAX {
+            return Ok(None);
+        }
+        Ok(Some(shared))
+    }
+
+    /// Reads the newest part of the firmware's console log that fits in `output`, oldest byte
+    /// first. The console (`hnd_cons_t` at [`Shared::console_address`]) starts with two words
+    /// of a virtual UART, then the log ring's address, size and write index. Returns the bytes
+    /// kept and the write index.
+    pub fn console(&mut self, shared: &Shared, output: &mut [u8; CONSOLE_MAX]) -> Result<(usize, u32), Error> {
+        if !self.in_ram(shared.console_address) {
+            return Ok((0, 0));
+        }
+        let mut header = [0u8; 20];
+        self.read_memory(shared.console_address, &mut header)?;
+        let word =
+            |i: usize| u32::from_le_bytes([header[4 * i], header[4 * i + 1], header[4 * i + 2], header[4 * i + 3]]);
+        let (buffer, size, index) = (word(2), word(3) as usize, word(4) as usize);
+        if !self.in_ram(buffer) || size == 0 || size > 64 * 1024 || index >= size || size % 4 != 0 {
+            return Ok((0, index as u32));
+        }
+        let keep = size.min(CONSOLE_MAX);
+        let start = (index + size - keep) % size;
+        // Whole words of the ring, from the word holding `start`.
+        let mut done = 0;
+        while done < keep {
+            let at = (start + done) % size;
+            let aligned = at & !3;
+            let mut chunk = [0u8; 256];
+            let span = (size - aligned).min(256);
+            self.read_memory(buffer + aligned as u32, &mut chunk[..span])?;
+            let usable = (span - (at - aligned)).min(keep - done);
+            output[done..done + usable].copy_from_slice(&chunk[at - aligned..at - aligned + usable]);
+            done += usable;
+        }
+        Ok((keep, index as u32))
     }
 }

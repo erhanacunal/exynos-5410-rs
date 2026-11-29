@@ -1,6 +1,11 @@
-//! Brings the BCM4335 WiFi chip up as far as its backplane, loading no firmware.
+//! Brings the BCM4335 WiFi chip up and runs its firmware.
 //!
-//! At start: the pins and channel 1 as SBOOT left them; the chip powered ([`bcm4335::power_on`]);
+//! At start ([`firmware`]): the chip powered, its card at 4 bits and 12 MHz, attached (the
+//! Cortex-R4 halted, the RAM size), the firmware and NVRAM built in from `firmware/wifi/`
+//! written to its RAM and read back, the firmware started, and after [`WATCH_MS`] its console
+//! log. Key `a` runs the bus tests of the earlier runs, described below.
+//!
+//! Bus tests: the pins and channel 1 as SBOOT left them; the chip powered ([`bcm4335::power_on`]);
 //! step by step at 1 bit and 400 kHz, the card's start and its CCCR (revisions, capabilities,
 //! bus interface, the CIS's manufacturer). Then the chip powered again and started at 1 bit and
 //! 12 MHz ([`Bcm4335::start`]): the CCCR read by `CMD52` and by `CMD53`, the slow clock, the ID
@@ -9,7 +14,8 @@
 //! bits at 12 MHz with all of them, and the cores. Each setup also prints what the FIFO got from the failing read, the data lines' idle levels and a trace
 //! of the bus during a `CMD53` ([`trace`]).
 //!
-//! Keys: `a` again, `o` power off, `r` restart, `d` download mode.
+//! Keys: `f` the firmware again, `c` the console, `m` the mailbox, `a` the bus tests, `o` power
+//! off, `r` restart, `d` download mode.
 
 #![no_std]
 #![no_main]
@@ -241,6 +247,115 @@ fn attach_with(host: DwMmc, four_bits: bool, hz: u32, scan: bool, pads: impl Fn(
     }
 }
 
+/// The B0 chip's firmware and NVRAM, from `firmware/wifi/` at build time (see `build.rs`).
+static FIRMWARE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bcmdhd_sta.bin"));
+static NVRAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nvram_net.txt"));
+
+/// How long [`firmware`] waits after starting the firmware before reading its console, ms.
+const WATCH_MS: u64 = 2000;
+
+/// Prints the firmware's shared structure and console log, as text.
+fn show_console(chip: &mut Bcm4335) {
+    match chip.shared() {
+        Ok(Some(shared)) => {
+            println!("shared: {:x?}", shared);
+            let mut log = [0u8; bcm4335::CONSOLE_MAX];
+            match chip.console(&shared, &mut log) {
+                Ok((length, index)) => {
+                    println!("console, write index {}, last {} bytes:", index, length);
+                    for line in log[..length].split(|&b| b == b'\n') {
+                        let text = line.strip_suffix(b"\r").unwrap_or(line);
+                        if text.iter().all(|&b| b == 0) {
+                            continue;
+                        }
+                        let printable = text.iter().all(|&b| (0x20..0x7F).contains(&b) || b == b'\t');
+                        match core::str::from_utf8(text) {
+                            Ok(text) if printable => println!("  | {}", text),
+                            _ => println!("  | {:x?}", text),
+                        }
+                    }
+                }
+                Err(error) => println!("console: {:?}", error),
+            }
+        }
+        Ok(None) => println!("shared: not yet, last RAM word and token {:x?}", chip.last_ram_word()),
+        Err(error) => println!("shared: {:?}", error),
+    }
+}
+
+/// Powers the chip, starts the card at 4 bits and 12 MHz, attaches, loads the firmware and
+/// NVRAM, starts it and reads its console. Returns the chip, to look at again.
+fn firmware(host: DwMmc) -> Option<Bcm4335> {
+    if FIRMWARE.is_empty() || NVRAM.is_empty() {
+        println!(
+            "firmware {} bytes, NVRAM {} bytes: put bcmdhd_sta.bin and nvram_net.txt in firmware/wifi/ and build again",
+            FIRMWARE.len(),
+            NVRAM.len()
+        );
+        return None;
+    }
+    println!(
+        "firmware {} bytes (crc32 {:08x}), NVRAM text {} bytes",
+        FIRMWARE.len(),
+        exynos_5410_rs::crc32::crc32(FIRMWARE),
+        NVRAM.len()
+    );
+    bcm4335::power_off();
+    Mct::new().delay_ms(50);
+    bcm4335::power_on();
+    let mct = Mct::new();
+    let (mut chip, rate) = match Bcm4335::start(host, 12_000_000, true) {
+        Ok(started) => started,
+        Err(error) => {
+            println!("Bcm4335::start: {:?}", error);
+            return None;
+        }
+    };
+    println!("card at {} Hz, 4 bits", rate);
+    match chip.attach() {
+        Ok(id) => println!(
+            "attached: chip id {:#010x}, RAM {} KiB at {:#x}, PMU revision {}",
+            id.0,
+            chip.ram_size() / 1024,
+            bcm4335::RAM_BASE,
+            chip.pmu_revision()
+        ),
+        Err(error) => {
+            println!("attach: {:?}", error);
+            return None;
+        }
+    }
+    match chip.load_firmware(FIRMWARE, NVRAM) {
+        Ok(info) => println!(
+            "loaded: {:x?}; writing {} KiB/s, reading back {} KiB/s",
+            info,
+            info.code_bytes as u64 * 1_000_000 / 1024 / info.write_us.max(1),
+            info.code_bytes as u64 * 1_000_000 / 1024 / info.verify_us.max(1)
+        ),
+        Err(error) => {
+            println!("load: {:?}", error);
+            return Some(chip);
+        }
+    }
+    println!("last RAM word and token before start: {:x?}", chip.last_ram_word());
+    let begin = mct.micros();
+    match chip.start_firmware() {
+        Ok((clock, ready_ms)) => {
+            println!("started: clock control {:#04x}, function 2 ready after {} ms", clock, ready_ms)
+        }
+        Err(error) => {
+            println!("start: {:?}, after {} ms", error, (mct.micros() - begin) / 1000);
+            println!("mailbox (int status, data): {:x?}", chip.mailbox());
+            show_console(&mut chip);
+            return Some(chip);
+        }
+    }
+    println!("mailbox (int status, data): {:x?}", chip.mailbox());
+    mct.delay_ms(WATCH_MS);
+    show_console(&mut chip);
+    Some(chip)
+}
+
 fn main(_args: BootArgs) -> ! {
     let mct = Mct::new();
     mct.start();
@@ -250,18 +365,28 @@ fn main(_args: BootArgs) -> ! {
     let host = DwMmc::wifi();
     println!("pins as SBOOT left them: {:x?}", bcm4335::pin_state());
     println!("channel 1 as SBOOT left it: {:x?}", host.state());
-    identify(host);
-    attach(host);
+    let mut chip = firmware(host);
 
-    println!("Keys: a again, o power off, r restart, d download");
+    println!("Keys: f firmware again, c console, m mailbox, a bus tests, o power off, r restart, d download");
     let uart = console::uart();
     loop {
         match uart.try_read_byte() {
+            Some(b'f') => chip = firmware(host),
+            Some(b'c') => match chip.as_mut() {
+                Some(chip) => show_console(chip),
+                None => println!("no chip"),
+            },
+            Some(b'm') => match chip.as_mut() {
+                Some(chip) => println!("mailbox (int status, data): {:x?}", chip.mailbox()),
+                None => println!("no chip"),
+            },
             Some(b'a') => {
+                chip = None;
                 identify(host);
                 attach(host);
             }
             Some(b'o') => {
+                chip = None;
                 bcm4335::power_off();
                 println!("off: {:x?}", bcm4335::pin_state());
             }

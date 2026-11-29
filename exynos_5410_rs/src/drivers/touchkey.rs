@@ -19,6 +19,7 @@
 //! bit 3 set on release. The kernel picks the decoding by the firmware version, not by whether
 //! dual detection took, and so does [`TouchKey::read_events`]: measured, firmware 0x12 reports
 //! two bits per key even when the dual detection flag did not read 1 after a power cycle.
+//! From power-on the flag reads 1 on the second try (measured, every time).
 
 use crate::drivers::gpio::{self, Pin, Pull};
 use crate::drivers::hsi2c;

@@ -26,7 +26,7 @@ cite its files.
   - `drivers::{i2c, synaptics}`: the I2C master (polled) and the Synaptics RMI4 touch screen on
     I2C0 (supplies, PDT scan, F01, F12 finger slots)
   - `drivers::{i2c_gpio, touchkey}`: a bit-banged I2C master and the Cypress touch keys (menu,
-    back) with their LEDs; not yet run on the phone
+    back) with their LEDs
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
   ATAGS, PMU core states, keys), then turns the MMU on and measures memory
@@ -245,6 +245,14 @@ core 1 started in 269 us
   flip needed), 28 rx and 16 tx electrodes, as the board file says. Touches are reported where
   they are pressed, all over the screen (contact width about 6 x 6). The attention line goes
   low with new data and high again when the interrupt status is read.
+- Touch keys: SBOOT leaves LDO30 and LDO38 off (0x14, 0x28) and the bus pins inputs. Powered
+  (LDO30 0xd4, LDO38 0xe8 at 2.8 V), the Cypress controller answers at 0x20 on the
+  bit-banged bus: firmware 0x12, module 0x09. Dual detection takes on the second try each
+  time from power-on (the first flag read is not 1), so the retries matter. Events: menu 0x01
+  down, 0x02 up; back 0x04 down, 0x08 up; the interrupt line falls with each. The LED command
+  turns the key lights on and off; power off and on (`k`) works again after the fix.
+- The phone gets warm running this (the battery, on a cable, stays cool): one core polls at
+  about 800 MHz without `wfi`, and SBOOT's clocks stay on.
 
 `pmic_test`:
 

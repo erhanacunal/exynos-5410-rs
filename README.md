@@ -487,6 +487,15 @@ core 1 started in 269 us
 - 0x0..0x4000 broadcasts writes to the cores (`CLKGATECTL` written at 0x0 reads back in all
   three banks); a read there stops the bus. The cores' own registers are at `0x8000 + n *
   0x4000`.
+- The GPU's MMU (`drivers::sgx_mmu`): SBOOT leaves `BIF_CTRL` at 0xef600, most requestors
+  bypassing the MMU. With a page directory of ours in all eight directory lists, `BIF_CTRL` 0,
+  and the EDM started (`EVENT_KICK2` on core 0, as the kernel starts the microkernel) at a PDS
+  program at 0xf2001000 in the kernel code heap: with nothing mapped, core 0's BIF faults at
+  exactly that page (`BIF_INT_STAT` 0x000d2000: requestor bit 13, type 5; `BIF_FAULT`
+  0xf2001017: directory list 7, the EDM's). With the page mapped to a page of zeros, it reads
+  through it and faults at the next one, 0xf2002000, type 1 (the table there, the entry not).
+  So the GPU walks our tables in DRAM, and fault type 5 is a missing directory entry, 1 a
+  missing table entry.
 
 `pmic_test`:
 

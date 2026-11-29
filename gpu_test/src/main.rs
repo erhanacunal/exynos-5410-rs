@@ -9,7 +9,11 @@
 //!    status. The registers below 0x4000 are never read: that stops the bus
 //!    ([`sgx::FIRST_READABLE`]).
 //!
-//! No microkernel, no GPU MMU: nothing runs on the GPU. Keys afterwards: `r` restart,
+//! 4. The GPU's MMU: a page directory of ours in every BIF directory list, then the EDM
+//!    started at a PDS program in the kernel code heap, unmapped (a fault expected there),
+//!    and after a new reset mapped to a page of zeros.
+//!
+//! No microkernel. Keys afterwards: `r` restart,
 //! `d` restart into download mode.
 
 #![no_std]
@@ -18,8 +22,9 @@
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::s2mps11::{self, S2mps11};
-use exynos_5410_rs::drivers::sgx::{self, CoreId, Revision};
-use exynos_5410_rs::{BootArgs, console, println};
+use exynos_5410_rs::drivers::sgx::{self, BifFault, CoreId, Revision};
+use exynos_5410_rs::drivers::sgx_mmu::{self, Mmu};
+use exynos_5410_rs::{BootArgs, console, print, println};
 
 exynos_5410_rs::entry!(main);
 
@@ -84,7 +89,85 @@ fn main(_args: BootArgs) -> ! {
             core, reg(sgx::CLKGATECTL), reg(sgx::CLKGATECTL2), reg(sgx::CLKGATESTATUS), reg(sgx::BIF_CTRL), reg(sgx::BIF_INT_STAT), reg(sgx::BIF_FAULT)
         );
     }
+    mmu_probe();
     done()
+}
+
+/// Whether the GPU walks our page tables: the EDM started at a PDS program in the kernel
+/// code heap, first with nothing mapped there (a BIF fault at that page is expected), then,
+/// after a new reset, with the page mapped to a page of zeros (no fault at that page).
+fn mmu_probe() {
+    let pages = sgx_mmu::take_pages().expect("pages taken");
+    let (directory, rest) = pages.split_first_mut().expect("pages");
+    let (data, tables) = rest.split_first_mut().expect("pages");
+    data.0.fill(0);
+    exynos_5410_rs::mmu::clean_dcache_range(data.address() as usize, sgx_mmu::PAGE_SIZE);
+    let exec = sgx_mmu::KERNEL_CODE_HEAP + 0x1000;
+
+    println!("
+GPU MMU, heaps of this build:");
+    for heap in sgx_mmu::HEAPS {
+        println!("  {:#010x}..{:#010x} {}", heap.base, heap.base + heap.size, heap.name);
+    }
+
+    let mut mmu = Mmu::new(directory, tables);
+    mmu.sync();
+    println!("page directory at {:#010x}, empty; data page at {:#010x}", mmu.directory_address(), data.address());
+    sgx::set_directory(mmu.directory_address());
+    sgx::init_part2_fixed();
+    print_bif("before the kick");
+    println!("kick: EDM PDS program at {:#010x} (unmapped)", exec);
+    sgx::kick_edm(exec, 1, 0x12001);
+    Mct::new().delay_us(2000);
+    print_bif("after the kick");
+
+    println!("
+reset, then {:#010x} mapped to the data page", exec);
+    sgx::init_part1();
+    sgx::reset();
+    match mmu.map(exec, data.address(), sgx_mmu::PTE_READ_ONLY) {
+        Ok(()) => {}
+        Err(error) => {
+            println!("map: {:?}", error);
+            return;
+        }
+    }
+    mmu.sync();
+    println!("  lookup {:#010x}: {:#010x?}, {} table(s)", exec, mmu.lookup(exec), mmu.tables_used());
+    sgx::set_directory(mmu.directory_address());
+    sgx::init_part2_fixed();
+    print_bif("before the kick");
+    sgx::kick_edm(exec, 1, 0x12001);
+    Mct::new().delay_us(2000);
+    print_bif("after the kick");
+}
+
+fn print_bif(when: &str) {
+    println!("BIF ({}):", when);
+    for core in [None, Some(0), Some(1), Some(2)] {
+        let name = match core {
+            None => "master",
+            Some(0) => "core 0",
+            Some(1) => "core 1",
+            _ => "core 2",
+        };
+        let Some(fault) = BifFault::read(core) else {
+            println!("  {:7} (power off)", name);
+            continue;
+        };
+        let events = core.map(|core| {
+            let reg = |offset| sgx::read(sgx::core_reg(offset, core)).unwrap_or(0);
+            (reg(sgx::EVENT_STATUS), reg(sgx::EVENT_STATUS2), reg(sgx::BIF_MEM_REQ_STAT))
+        });
+        print!(
+            "  {:7} INT_STAT {:#010x} (requestors {:#06x}, type {}), FAULT {:#010x} (page {:#010x})",
+            name, fault.int_stat, fault.requestors(), fault.fault_type(), fault.fault, fault.address()
+        );
+        match events {
+            Some((status, status2, req)) => println!(", EVENT_STATUS {:#010x} STATUS2 {:#010x}, MEM_REQ_STAT {:#x}", status, status2, req),
+            None => println!(),
+        }
+    }
 }
 
 fn print_master_clocks(when: &str) {

@@ -21,6 +21,7 @@ pub mod pwm;
 pub mod s2mps11;
 pub mod s6e8fa0;
 pub mod sgx;
+pub mod sgx_mmu;
 pub mod sdio;
 pub mod synaptics;
 pub mod touchkey;

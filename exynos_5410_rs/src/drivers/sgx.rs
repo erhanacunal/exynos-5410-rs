@@ -96,6 +96,32 @@ pub const BIF_BANK_SET: usize = 0x0C74;
 pub const BIF_BANK0: usize = 0x0C78;
 /// `EUR_CR_BIF_DIR_LIST_BASE0`.
 pub const BIF_DIR_LIST_BASE0: usize = 0x0C84;
+/// `EUR_CR_BIF_CTRL_INVAL`: invalidates the BIF's directory and table caches.
+pub const BIF_CTRL_INVAL: usize = 0x0C34;
+/// `EUR_CR_BIF_MEM_REQ_STAT`: outstanding reads in bits 7:0.
+pub const BIF_MEM_REQ_STAT: usize = 0x0CA8;
+/// `EUR_CR_EVENT_STATUS2`.
+pub const EVENT_STATUS2: usize = 0x0118;
+/// `EUR_CR_EVENT_STATUS`.
+pub const EVENT_STATUS: usize = 0x012C;
+/// `EUR_CR_EVENT_KICK2`: bit 0 starts the EDM's event PDS program (the kernel's microkernel
+/// start, on core 0).
+pub const EVENT_KICK2: usize = 0x0AC0;
+/// The event PDS program enable; init script part 2 writes 0x2200C000 in core 0's bank.
+/// Not in the GPL headers: the name is ours.
+pub const EVENT_PDS_ENABLE: usize = 0x0A58;
+/// The event PDS program's code address (bits 31:4); part 2 writes the `INIT_PRIM1` program's
+/// address in core 0's bank. The name is ours.
+pub const EVENT_PDS_EXEC: usize = 0x0A68;
+/// The event PDS program's data; part 2 writes 1 for `INIT_PRIM1`. The name is ours.
+pub const EVENT_PDS_DATA: usize = 0x0A6C;
+/// The event PDS program's info; part 2 writes 0x12001. The name is ours.
+pub const EVENT_PDS_INFO: usize = 0x0A70;
+/// The master's BIF fault status, assumed laid out as [`BIF_INT_STAT`] (the debug script
+/// prints 0x4C08 next to it).
+pub const MASTER_BIF_INT_STAT: usize = 0x4C04;
+/// The master's BIF fault address, as [`BIF_FAULT`].
+pub const MASTER_BIF_FAULT: usize = 0x4C08;
 /// `EUR_CR_MASTER_CORE`: cores enabled − 1 in bits 1:0.
 pub const MASTER_CORE: usize = 0x4000;
 /// `EUR_CR_MASTER_CORE_ID`: as [`CORE_ID`], for the master.
@@ -135,6 +161,12 @@ const CLKGATECTL_VALUE: u32 = 0x002A_AAAA;
 const CLKGATECTL2_VALUE: u32 = 0x0A8A_8AAA;
 /// `SGX_FEATURE_BIF_NUM_DIRLISTS`: 8.
 const DIR_LISTS: usize = 8;
+/// `SGX_BIF_DIR_LIST_INDEX_EDM`: the directory list the EDM (the microkernel) uses.
+pub const DIR_LIST_EDM: usize = 7;
+/// `EUR_CR_BIF_CTRL_INVAL_ALL`.
+const BIF_INVAL_ALL: u32 = 1 << 3;
+/// `EUR_CR_BIF_CTRL_CLEAR_FAULT`.
+const BIF_CLEAR_FAULT: u32 = 1 << 4;
 
 /// The offset of per-core register `reg` of core `core` (`SGX_MP_CORE_SELECT`).
 pub const fn core_reg(reg: usize, core: usize) -> usize {
@@ -343,6 +375,127 @@ pub fn reset() {
         write_cores(BIF_DIR_LIST_BASE1 + 4 * (list - 1), 0);
     }
     write_cores(POWER, 0);
+}
+
+/// Points every BIF directory list of every core at the page directory at `directory`
+/// (physical), the EDM's bank at list [`DIR_LIST_EDM`] as `SGXResetSetupBIFContexts` does,
+/// the MMU on for all requestors (`BIF_CTRL` 0: the bootloader leaves 0xEF600, most of them
+/// bypassing it), and the directory caches invalidated (`SGXResetInvalDC`). Pointing all lists
+/// at one directory means that whichever a requestor uses, it walks this one.
+///
+/// # Panics
+///
+/// With the power domain off, or `directory` not on a page boundary.
+pub fn set_directory(directory: u32) {
+    assert!(directory & 0xFFF == 0, "page directory {directory:#x} not on a page");
+    write_cores(BIF_DIR_LIST_BASE0, directory);
+    for list in 1..DIR_LISTS {
+        write_cores(BIF_DIR_LIST_BASE1 + 4 * (list - 1), directory);
+    }
+    write_cores(BIF_BANK0, DIR_LIST_EDM as u32);
+    write_cores(BIF_CTRL, 0);
+    write_cores(BIF_CTRL_INVAL, BIF_INVAL_ALL);
+}
+
+/// Clears the BIF's fault state on every core (`BIF_CTRL.CLEAR_FAULT` up and down).
+pub fn clear_bif_fault() {
+    write_cores(BIF_CTRL, BIF_CLEAR_FAULT);
+    write_cores(BIF_CTRL, 0);
+}
+
+/// Init script part 2 without what needs the microkernel (its PDS programs' addresses, the
+/// event kicker): the PDS, USE and DMS set-up the stock driver writes after loading it, and
+/// the `USE_CODE_BASE` registers at the shader heaps. Interrupts stay off
+/// (`EVENT_HOST_ENABLE` 0).
+///
+/// # Panics
+///
+/// With the power domain off.
+pub fn init_part2_fixed() {
+    use super::sgx_mmu::{HEAPS, KERNEL_CODE_HEAP};
+    for (offset, value) in [
+        (0x0130, 0),
+        (0x0110, 0),
+        (0x013C, 0),
+        (0x0A7C, 0),
+        (0x0A80, 0),
+        (0x0A74, 0x0020_8200),
+        (0x0ABC, 0x40),
+        (0x0AB8, 1),
+        (0x0800, 0x10),
+        (0x0818, 0),
+        (0x0804, 0xC00),
+        (0x0814, 0xFFFF),
+        (0x0A00, 0x0007_C000),
+    ] {
+        write(offset, value);
+    }
+    let pixel = HEAPS.iter().find(|h| h.name == "PixelShaderUSSE").map_or(0, |h| h.base);
+    let vertex = HEAPS.iter().find(|h| h.name == "VertexShaderUSSE").map_or(0, |h| h.base);
+    for i in 0..10 {
+        write(0x0A0C + 4 * i, ((pixel + (i as u32) * (8 << 20)) >> 6) | 0x0400_0000);
+    }
+    for i in 0..4 {
+        write(0x0A34 + 4 * i, (vertex + (i as u32) * (8 << 20)) >> 6);
+    }
+    write(0x0A48, (KERNEL_CODE_HEAP >> 6) | 0x0C00_0000);
+    write(0x0B30, 0x100);
+    write(0x0BB4, 0);
+}
+
+/// Starts an event PDS program on core 0 the way the kernel starts the microkernel: the
+/// program's address, data and info in core 0's event PDS registers, the event enable
+/// `libsrv_init.so` writes there, then `EVENT_KICK2`.
+///
+/// # Panics
+///
+/// With the power domain off.
+pub fn kick_edm(exec: u32, data: u32, info: u32) {
+    write(core_reg(EVENT_PDS_EXEC, 0), exec & !0xF);
+    write(core_reg(EVENT_PDS_DATA, 0), data);
+    write(core_reg(EVENT_PDS_INFO, 0), info);
+    write(core_reg(EVENT_PDS_ENABLE, 0), 0x2200_C000);
+    write(core_reg(EVENT_KICK2, 0), 1);
+}
+
+/// A BIF's fault registers, decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BifFault {
+    /// `BIF_INT_STAT` as read.
+    pub int_stat: u32,
+    /// `BIF_FAULT` as read.
+    pub fault: u32,
+}
+
+impl BifFault {
+    /// Core `core`'s, or the master's with `None`; `None` with the power off.
+    pub fn read(core: Option<usize>) -> Option<Self> {
+        let (stat, fault) = match core {
+            Some(core) => (core_reg(BIF_INT_STAT, core), core_reg(BIF_FAULT, core)),
+            None => (MASTER_BIF_INT_STAT, MASTER_BIF_FAULT),
+        };
+        Some(BifFault { int_stat: read(stat)?, fault: read(fault)? })
+    }
+
+    /// `FAULT_REQ`, bits 13:0: which requestors faulted.
+    pub fn requestors(&self) -> u32 {
+        self.int_stat & 0x3FFF
+    }
+
+    /// `FAULT_TYPE`, bits 18:16.
+    pub fn fault_type(&self) -> u32 {
+        (self.int_stat >> 16) & 0x7
+    }
+
+    /// The faulting page's device virtual address (`BIF_FAULT` bits 31:12).
+    pub fn address(&self) -> u32 {
+        self.fault & 0xFFFF_F000
+    }
+
+    /// Whether a fault is reported.
+    pub fn faulted(&self) -> bool {
+        self.requestors() != 0
+    }
 }
 
 /// `EUR_CR_CORE_ID` decoded.

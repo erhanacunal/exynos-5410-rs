@@ -261,12 +261,48 @@ What bare metal still needs that is not in this document: the GPU MMU page table
 `mmu.c`: page directory, page tables, the heap layout in `sgxconfig.h`) so that the device
 virtual addresses above resolve, and memory for all the buffers.
 
+## The GPU's MMU
+
+From `hwdefs/sgxmmu.h`, `devices/sgx/mmu.c`, `sgxconfig.h` (this build: 32-bit address
+space, no BRN 31620, no 36-bit MMU, no general mapping heap, no tiling, per-context PB);
+driver in `drivers::sgx_mmu`.
+
+- Two levels, 4 KiB pages. Directory entry (1024, 4 MiB each): table address in bits 31:12,
+  page size in 3:1 (0 = 4 KiB), valid bit 0. Table entry (1024): page address in 31:12,
+  `EDMPROTECT` 0x10, `CACHECONSISTENT` 0x8, `READONLY` 0x4, `WRITEONLY` 0x2, valid 0x1.
+- Device physical = CPU physical (`SysCpuPAddrToDevPAddr`). The GPU does not snoop the CPU's
+  caches: clean the tables out, then `BIF_CTRL_INVAL` (0xc34) = 8 (all).
+- The directory goes in `BIF_DIR_LIST_BASE0` (0xc84) / `BASE1..7` (0xc38..0xc50); the EDM
+  uses list 7 (`BIF_BANK0` = 7). `BIF_CTRL` (0xc00) bits 9-19 make requestors bypass the MMU;
+  SBOOT leaves 0xef600 there, the kernel's reset writes 0.
+- Faults: `BIF_INT_STAT` (0xc04) requestors in 13:0, type in 18:16; `BIF_FAULT` (0xc08) page in
+  31:12, SB in 8:4, directory list (CID) in 3:0. Measured: the EDM's PDS fetch is requestor
+  bit 13; type 5 = no directory entry, type 1 = no table entry. `BIF_CTRL` bit 4 clears.
+
+Heaps (`SGXBuildDeviceMemoryInfo`):
+
+| Heap | Base | Size |
+|---|---|---|
+| 2D (not created with PTLA) | 0x00100000 | 0x07eff000 |
+| General | 0x10000000 | 0xc1fff000 |
+| Percontext 3DParameters | 0xd2000000 | 0x0ffff000 |
+| TA Data | 0xe2000000 | 0x0cfff000 |
+| CacheCoherent (sync objects) | 0xef000000 | 0x00fff000 |
+| PDSPixelCodeData | 0xf0000000 | 0x01fff000 |
+| Kernel Code (microkernel, its PDS programs) | 0xf2000000 | 0x0007f000 |
+| PDSVertexCodeData | 0xf2400000 | 0x01bff000 |
+| KernelData | 0xf4000000 | 0x04fff000 |
+| PixelShaderUSSE (10 × 8 MiB code segments) | 0xf9000000 | 0x04fff000 |
+| VertexShaderUSSE (4 × 8 MiB) | 0xfe000000 | 0x01fff000 |
+
+The shared 3D parameters heap is empty (`SUPPORT_PERCONTEXT_PB`).
+
 ## Next
 
 - Extract the blobs above from the ELF to files (outside the repo) for G2.
 - G0 is done (`gpu_test`): measured, part 1 is not optional. SBOOT leaves 0x4004 at 0, the
   cores' clocks off, and any access to a core's bank stops the bus until part 1 has run.
   0x0..0x4000 broadcasts writes to all cores and must not be read.
-- The GPU MMU from `mmu.c` and the heaps from `sgxconfig.h`.
+- The GPU MMU and the heaps: done, see "The GPU's MMU" above.
 - Disassemble the microkernel's USSE: the encoders in `libusc.so` (`Encode*Instruction`, one
   per opcode, with DWARF) give the bit layout.

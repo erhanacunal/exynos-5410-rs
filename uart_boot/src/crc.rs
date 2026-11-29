@@ -31,3 +31,8 @@ pub fn update(crc: u32, bytes: &[u8]) -> u32 {
 pub const fn finish(crc: u32) -> u32 {
     !crc
 }
+
+/// The CRC-32 of `bytes`.
+pub fn crc32(bytes: &[u8]) -> u32 {
+    finish(update(START, bytes))
+}

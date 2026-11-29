@@ -1,9 +1,10 @@
-//! A loader for the BOOT partition: waits for an application image over UART2, checks it and
-//! runs it from RAM, so that trying a new build needs no Odin or Heimdall. After the
-//! application, a restart (its `r` key, or holding power + volume down) comes back here.
+//! A loader for the BOOT partition: waits for an application image over UART2 or, once it has
+//! joined WiFi, over HTTP ([`net`]), checks it and runs it from RAM, so that trying a new build
+//! needs no Odin or Heimdall. After the application, a restart (its `r` key, or holding power +
+//! volume down) comes back here.
 //!
-//! Images are `make bin` outputs, `<app>.bin`, sent by `tools/uartboot.py`. On the wire, from
-//! the host:
+//! Images are `make bin` outputs, `<app>.bin`, sent by `tools/uartboot.py`, or over WiFi by
+//! `tools/httpboot.py` (or `curl`). On the UART wire, from the host:
 //!
 //! | Bytes | Content |
 //! |---|---|
@@ -15,12 +16,21 @@
 //! and back, a line each: `uart_boot: receiving <length> bytes`, then `uart_boot: CRC OK` or
 //! `uart_boot: ERROR ...`. A gap of [`GAP_MS`] in the image gives it up, and this waits again.
 //!
+//! # At power-on
+//!
+//! 1. For [`UART_FIRST_MS`], the UART only, with the MMU and caches off.
+//! 2. With WiFi built in (`build.rs`: the chip's firmware and `network.txt` from
+//!    `firmware/wifi/`), the MMU and caches on, the chip joins the network, and [`net`] serves
+//!    HTTP and the UART together, for good. Its address is printed, with `send a .bin` again.
+//! 3. Without WiFi, or if it does not come up, the UART alone.
+//!
 //! # Starting an image
 //!
 //! The image goes to [`STAGE`], above every application's link address, and runs from there
 //! with the MMU and caches off, as SBOOT starts a kernel: its startup moves it down to its link
 //! address. The bootloader's `r0`-`r2` are passed on, so the application sees the same ATAGS.
-//! This program never turns the MMU or the caches on, so there is nothing to leave first.
+//! With WiFi the MMU and caches are on: [`start`] powers the chip off, writes everything out to
+//! DRAM and turns them off first, so the application finds the state the UART path leaves.
 //!
 //! Keys while waiting: `r` restart, `d` restart into download mode, `p` power off, `i` print
 //! the boot state again.
@@ -29,13 +39,15 @@
 #![no_main]
 
 mod crc;
+mod net;
 
 use core::arch::asm;
 
 use exynos_5410_rs::atags::{Atags, Tag};
+use exynos_5410_rs::drivers::bcm4335;
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
-use exynos_5410_rs::{BootArgs, chipid, console, cpu, println, soc};
+use exynos_5410_rs::{BootArgs, chipid, console, cpu, mmu, println, soc};
 
 exynos_5410_rs::entry!(main);
 
@@ -51,6 +63,8 @@ const MAGIC_BOOT: &[u8; 8] = b"EXYNBOOT";
 const ZIMAGE_MAGIC_OFFSET: usize = 0x24;
 const ZIMAGE_MAGIC: u32 = 0x016f_2818;
 const GAP_MS: u64 = 2000;
+/// The UART alone at power-on, before WiFi takes some seconds to come up.
+const UART_FIRST_MS: u64 = 2000;
 /// Time for the host's sender to exit and a terminal to take the port back before the
 /// application speaks.
 const HANDOVER_MS: u64 = 300;
@@ -104,6 +118,27 @@ fn wait_magic(args: &BootArgs) {
     }
 }
 
+/// The UART protocol for `ms`, polled: an image that comes starts.
+fn uart_for(mct: Mct, ms: u64, args: &BootArgs) {
+    let uart = console::uart();
+    let begin = mct.count();
+    let mut window = [0u8; 8];
+    while mct.count() - begin < ms * COUNTS_PER_MS {
+        let Some(byte) = uart.try_read_byte() else { continue };
+        window.copy_within(1.., 0);
+        window[7] = byte;
+        if &window != MAGIC_BOOT {
+            key(byte, args);
+            continue;
+        }
+        window = [0; 8];
+        match receive(mct) {
+            Ok(len) => start(len, args),
+            Err(_) => println!("uart_boot: waiting again"),
+        }
+    }
+}
+
 /// One image after its magic: its length, if it arrived whole and right.
 fn receive(mct: Mct) -> Result<usize, &'static str> {
     let len = word(mct).ok_or("no length")? as usize;
@@ -130,22 +165,38 @@ fn receive(mct: Mct) -> Result<usize, &'static str> {
         println!("uart_boot: ERROR CRC {:#010x}, sent {:#010x}", got, want);
         return Err("CRC");
     }
-    // SAFETY: inside the image just placed at STAGE, which is longer than this word's end.
-    let magic = unsafe { ((STAGE + ZIMAGE_MAGIC_OFFSET) as *const u32).read_volatile() };
-    if magic != ZIMAGE_MAGIC {
-        println!("uart_boot: ERROR no zImage magic at {:#x}: {:#010x}; send a .bin", ZIMAGE_MAGIC_OFFSET, magic);
+    if !has_zimage_magic() {
+        println!("uart_boot: ERROR no zImage magic at {:#x}; send a .bin", ZIMAGE_MAGIC_OFFSET);
         return Err("magic");
     }
     println!("uart_boot: CRC OK");
     Ok(len)
 }
 
+/// Whether the image at [`STAGE`] has the zImage magic of `startup.s`.
+fn has_zimage_magic() -> bool {
+    // SAFETY: inside STAGE..STAGE + MAX_LEN, which only the image being loaded uses.
+    let magic = unsafe { ((STAGE + ZIMAGE_MAGIC_OFFSET) as *const u32).read_volatile() };
+    magic == ZIMAGE_MAGIC
+}
+
+/// The `len` bytes at [`STAGE`]. One user at a time: everything here runs on one core, polled.
+fn staged(len: usize) -> &'static mut [u8] {
+    // SAFETY: STAGE..STAGE + MAX_LEN is DRAM that only the image being loaded uses (see
+    // `receive`), and the length is capped to it.
+    unsafe { core::slice::from_raw_parts_mut(STAGE as *mut u8, len.min(MAX_LEN)) }
+}
+
 /// Runs the image at [`STAGE`], `len` bytes, with the bootloader's registers.
-fn start(mct: Mct, len: usize, args: &BootArgs) -> ! {
+fn start(len: usize, args: &BootArgs) -> ! {
+    bcm4335::power_off();
     console::flush();
-    mct.delay_ms(HANDOVER_MS);
+    Mct::new().delay_ms(HANDOVER_MS);
     println!("uart_boot: starting {} bytes at {:#x}", len, STAGE);
     console::flush();
+    if mmu::is_enabled() {
+        leave_mmu(args);
+    }
     // SAFETY: the MMU and caches have stayed off since startup, so the image is in DRAM as
     // written; the barriers order it before the jump, and the instruction cache and branch
     // predictor hold nothing of it. STAGE holds a checked image whose first instruction is ARM
@@ -164,6 +215,44 @@ fn start(mct: Mct, len: usize, args: &BootArgs) -> ! {
             in("r0") args.r0,
             in("r1") args.r1,
             in("r2") args.r2,
+            options(noreturn),
+        )
+    }
+}
+
+/// [`start`] after WiFi: every data cache level written out to DRAM (the image, and all else
+/// this program wrote), then, in one block that touches no memory, the MMU, the caches and
+/// branch prediction off, the instruction cache, the predictor and the TLB invalidated, and the
+/// jump. What the stack dirties after the clean stays in the disabled caches, never written
+/// back: the application's `mmu::enable` invalidates them before it turns them on.
+fn leave_mmu(args: &BootArgs) -> ! {
+    cpu::disable_irq();
+    mmu::clean_dcache_all();
+    // SAFETY: identity mapping, so execution carries on at the same addresses with the MMU off.
+    // From the SCTLR write on the block uses registers only, and it never returns. STAGE holds
+    // a checked image, now in DRAM; the jump is as in `start`.
+    unsafe {
+        asm!(
+            "cpsid aif",
+            "dsb",
+            "mrc p15, 0, r4, c1, c0, 0",  // SCTLR
+            "bic r4, r4, #(1 << 0)",      // M
+            "bic r4, r4, #(1 << 2)",      // C
+            "bic r4, r4, #(1 << 11)",     // Z
+            "bic r4, r4, #(1 << 12)",     // I
+            "mcr p15, 0, r4, c1, c0, 0",
+            "isb",
+            "mov r4, #0",
+            "mcr p15, 0, r4, c7, c5, 0",  // ICIALLU
+            "mcr p15, 0, r4, c7, c5, 6",  // BPIALL
+            "mcr p15, 0, r4, c8, c7, 0",  // TLBIALL
+            "dsb",
+            "isb",
+            "bx r3",
+            in("r0") args.r0,
+            in("r1") args.r1,
+            in("r2") args.r2,
+            in("r3") STAGE,
             options(noreturn),
         )
     }
@@ -200,10 +289,18 @@ fn main(args: BootArgs) -> ! {
     println!();
     report(&args);
     println!("uart_boot: send a .bin (tools/uartboot.py) to {:#x}; keys r d p i", STAGE);
+    if net::configured() {
+        uart_for(mct, UART_FIRST_MS, &args);
+        println!("uart_boot: joining WiFi (UART still served after it)");
+        console::flush();
+        mmu::enable();
+        net::run(&args);
+        println!("uart_boot: send a .bin (UART)");
+    }
     loop {
         wait_magic(&args);
         match receive(mct) {
-            Ok(len) => start(mct, len, &args),
+            Ok(len) => start(len, &args),
             Err(_) => {
                 println!("uart_boot: waiting again");
                 console::flush();

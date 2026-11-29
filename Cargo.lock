@@ -160,6 +160,7 @@ name = "uart_boot"
 version = "0.1.0"
 dependencies = [
  "exynos_5410_rs",
+ "smoltcp",
 ]
 
 [[package]]

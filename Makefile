@@ -12,7 +12,9 @@ TOOLS       = $(shell rustc --print sysroot)/lib/rustlib/$(shell rustc -vV | sed
 # The BOOT partition is 8 MiB, one 2048-byte header page first.
 MAX_SIZE   := $$(( 8 * 1024 * 1024 - 2048 ))
 # make send APP=cpu_test PORT=/dev/ttyUSB0 [WAIT=30] [MONITOR=1]
+# make send APP=cpu_test HOST=192.168.88.160 [WAIT=30]   (over WiFi: tools/httpboot.py)
 PORT       ?= $(EXYNOS_PORT)
+HOST       ?= $(EXYNOS_HOST)
 
 .PHONY: build bin img tar flash send disasm clean
 
@@ -36,7 +38,12 @@ flash: img
 	heimdall flash --BOOT $(IMG)
 
 send: bin
+ifneq ($(HOST),)
+	python3 tools/httpboot.py --host $(HOST) $(if $(WAIT),--wait $(WAIT)) $(BIN)
+	$(if $(MONITOR),python3 tools/uartboot.py --port $(PORT) --monitor)
+else
 	python3 tools/uartboot.py --port $(PORT) $(if $(WAIT),--wait $(WAIT)) $(if $(MONITOR),--monitor) $(BIN)
+endif
 
 disasm: build
 	@$(TOOLS)/llvm-nm $(ELF) | grep -E ' (_start|__exynos_vectors|__image_end|__bss_start|__stacks_end)$$'

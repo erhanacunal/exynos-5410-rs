@@ -65,7 +65,9 @@ cite its files.
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART
-- `tools/`: `uartboot.py` (sender), `mkbootimg.py` (boot image laid out as the stock one),
+  or, with WiFi built in, over HTTP
+- `tools/`: `uartboot.py` and `httpboot.py` (senders), `mkbootimg.py` (boot image laid out as the
+  stock one),
   `odintar.py` (Odin `.tar.md5`)
 
 **Next steps:** [docs/PLAN.md](docs/PLAN.md).
@@ -146,6 +148,26 @@ typed, so the applications' keys work from the same window; Ctrl-C or Ctrl-] qui
 
 Keys in `uart_boot`: `r` restart, `d` restart into download mode, `p` power off, `i` print the
 boot state again.
+
+### Over WiFi
+
+With the WiFi chip's firmware and a network in `firmware/wifi/` (`bcmdhd_sta.bin`,
+`nvram_net.txt` from the stock system, and `network.txt`: the network's name and passphrase on
+two lines; none of them committed), `uart_boot` is built with WiFi. 2 s after power-on (the UART
+alone meanwhile) it joins the network with WPA2, gets an address by DHCP and prints it, then
+takes images over HTTP and the UART together:
+
+```sh
+make send APP=cpu_test HOST=192.168.88.160 PORT=/dev/ttyUSB0 MONITOR=1
+.\make.ps1 send -App cpu_test -Http 192.168.88.160 -Port COM5 -Monitor     # Windows
+curl --data-binary @target/armv7a-none-eabihf/release/cpu_test.bin http://192.168.88.160/boot
+```
+
+`tools/httpboot.py` sends `POST /boot` with the image's CRC-32 in `X-CRC32`, which `uart_boot`
+checks before it answers and starts the image; `-Monitor` then opens the UART monitor alone. The
+name `exynos5410` goes with the DHCP request, which many routers resolve. `$EXYNOS_HOST` sets
+the default host. Before the jump `uart_boot` powers the chip off and turns the MMU and caches
+off, so the application starts as it does from the UART.
 
 ## How an image starts
 

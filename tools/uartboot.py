@@ -8,6 +8,7 @@ stderr. Needs pyserial (`pip install pyserial`).
     uartboot.py --port COM5 IMAGE              send, then exit (frees the port for other tools)
     uartboot.py --port COM5 --monitor IMAGE    send, then print what the phone says and send it
                                                what is typed, a key at a time (Ctrl-C or Ctrl-] ends)
+    uartboot.py --port COM5 --monitor          the monitor alone (after tools/httpboot.py)
     uartboot.py --port COM5 --wait 30 IMAGE    wait up to 30 s for uart_boot: start the script,
                                                then power on or restart the phone
     uartboot.py --port /dev/ttyUSB0 IMAGE      the same on Linux
@@ -265,14 +266,17 @@ def main():
     parser.add_argument("--wait", "-w", type=float, default=0.0, metavar="SECONDS",
                         help="wait this long for uart_boot to start (power on or restart the phone meanwhile)")
     parser.add_argument("--debug", "-d", action="store_true", help="print every byte received")
-    parser.add_argument("image", help="<app>.bin or boot.img")
+    parser.add_argument("image", nargs="?", help="<app>.bin or boot.img; without one, --monitor alone")
     args = parser.parse_args()
+    if args.image is None and not args.monitor:
+        parser.error("give an IMAGE, or --monitor")
     global DEBUG
     DEBUG = args.debug
 
     link = SerialLink(args.port, args.baud)
     try:
-        send(link, args.image, args.baud, wait=args.wait)
+        if args.image is not None:
+            send(link, args.image, args.baud, wait=args.wait)
         if args.monitor:
             monitor(link)
     finally:

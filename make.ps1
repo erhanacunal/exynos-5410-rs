@@ -11,7 +11,8 @@
       img      bin, then <app>.img, an Android boot image laid out as the stock BOOT.img
       tar      img, then <app>.tar.md5 for Odin's AP slot (boot.img inside)
       flash    img, then heimdall flash --BOOT <app>.img (phone in download mode)
-      send     bin, then tools/uartboot.py to uart_boot over the UART: runs it from RAM
+      send     bin, then tools/uartboot.py to uart_boot over the UART: runs it from RAM;
+               with -Http, tools/httpboot.py over WiFi instead
       disasm   build, then the entry code and vector table (llvm-nm / llvm-objdump)
       clean    cargo clean
 
@@ -24,18 +25,23 @@
 .PARAMETER Port
     'send': the serial port (e.g. COM5). Default: $env:EXYNOS_PORT.
 
+.PARAMETER Http
+    'send': the phone's address or name, to send over WiFi (HTTP) instead of the UART. Default:
+    $env:EXYNOS_HOST; give -Http uart to force the UART when that is set.
+
 .PARAMETER Wait
-    'send': seconds to wait for uart_boot's banner (restart the phone meanwhile). Default: 0.
+    'send': seconds to wait for uart_boot (restart the phone meanwhile). Default: 0.
 
 .PARAMETER Monitor
     'send': after sending, print the phone's output and send it the keys typed,
-    one at a time (Enter as CR), until Ctrl-C or Ctrl-].
+    one at a time (Enter as CR), until Ctrl-C or Ctrl-]. With -Http, needs -Port too.
 
 .EXAMPLE
     .\make.ps1 img -App uart_boot
     .\make.ps1 flash -App uart_boot
     .\make.ps1 send -App cpu_test -Port COM5 -Monitor
     .\make.ps1 send -App smp_test -Port COM5 -Wait 30 -Monitor
+    .\make.ps1 send -App wifi_test -Http 192.168.88.160 -Port COM8 -Monitor
 #>
 param(
     [Parameter(Position = 0)]
@@ -43,6 +49,7 @@ param(
     [string] $Target = 'bin',
     [string] $App = 'hello_world',
     [string] $Port = $env:EXYNOS_PORT,
+    [string] $Http = $env:EXYNOS_HOST,
     [int] $Wait = 0,
     [switch] $Monitor
 )
@@ -136,6 +143,17 @@ function Step-Flash {
 
 function Step-Send {
     Step-Bin
+    if ($Http -and $Http -ne 'uart') {
+        $httpArgs = @((Join-Path $Root 'tools\httpboot.py'), '--host', $Http)
+        if ($Wait -gt 0) { $httpArgs += @('--wait', "$Wait") }
+        $httpArgs += $Bin
+        Invoke-Python $httpArgs
+        if ($Monitor) {
+            if (-not $Port) { Fail '-Monitor with -Http needs the serial port: -Port COM5' }
+            Invoke-Python @((Join-Path $Root 'tools\uartboot.py'), '--port', $Port, '--monitor')
+        }
+        return
+    }
     if (-not $Port) { Fail 'give the serial port: -Port COM5 (or set $env:EXYNOS_PORT)' }
     $toolArgs = @((Join-Path $Root 'tools\uartboot.py'), '--port', $Port)
     if ($Wait -gt 0) { $toolArgs += @('--wait', "$Wait") }

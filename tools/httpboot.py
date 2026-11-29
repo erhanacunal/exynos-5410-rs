@@ -9,6 +9,11 @@ skipped. The image goes with its CRC-32 in `X-CRC32`, which the phone checks.
     httpboot.py --host 192.168.88.160 IMAGE      run it from RAM
     httpboot.py --wait 30 IMAGE                  retry for up to 30 s: start the script, then
                                                  power on or restart the phone
+    httpboot.py --system FILE [--system FILE]    save files in system/ on USERDATA (its ext4)
+
+`--system` takes the WiFi files under their names in `firmware/wifi/` and saves them as
+uart_boot reads them: bcmdhd_sta.bin as wififw.bin, nvram_net.txt as wifinv.txt, network.txt
+as wifi.txt; any other file under its own name, in lower case. NAME=FILE gives the name.
 
 The host defaults to $EXYNOS_HOST, else `exynos5410`, the name uart_boot gives DHCP (many
 routers resolve it, often as `exynos5410.lan` or `exynos5410.local`). Plain curl works too,
@@ -71,14 +76,32 @@ def connect(host, wait_s):
             time.sleep(RETRY_S)
 
 
-def send(host, data, wait_s):
+SYSTEM_NAMES = {"bcmdhd_sta.bin": "wififw.bin", "nvram_net.txt": "wifinv.txt", "network.txt": "wifi.txt"}
+NAME_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789.-_")
+
+
+def system_file(argument):
+    """(name in system/, bytes) for a --system argument: FILE or NAME=FILE."""
+    if "=" in argument and not os.path.exists(argument):
+        name, path = argument.split("=", 1)
+    else:
+        path = argument
+        base = os.path.basename(path)
+        name = SYSTEM_NAMES.get(base, base.lower())
+    if not name or len(name) > 32 or name[0] == "." or set(name) - NAME_CHARS:
+        raise SystemExit("httpboot: %r: a name of lower case letters, digits, . - _, at most 32" % name)
+    with open(path, "rb") as file:
+        return name, file.read()
+
+
+def send(host, data, wait_s, path="/boot"):
     crc = zlib.crc32(data) & 0xFFFFFFFF
     connection = http.client.HTTPConnection(host, PORT, timeout=ANSWER_TIMEOUT_S)
     connection.sock = connect(host, wait_s)
     connection.sock.settimeout(ANSWER_TIMEOUT_S)
-    log("httpboot: %d bytes, CRC %08x, to http://%s/boot" % (len(data), crc, host))
+    log("httpboot: %d bytes, CRC %08x, to http://%s%s" % (len(data), crc, host, path))
     begin = time.monotonic()
-    connection.request("POST", "/boot", body=data, headers={
+    connection.request("POST", path, body=data, headers={
         "Content-Type": "application/octet-stream",
         "X-CRC32": "%08x" % crc,
     })
@@ -92,13 +115,23 @@ def send(host, data, wait_s):
 
 def main():
     parser = argparse.ArgumentParser(description="Send an image to uart_boot over HTTP.")
-    parser.add_argument("image", help="a make bin output, <app>.bin, or a boot.img")
+    parser.add_argument("image", nargs="?", help="a make bin output, <app>.bin, or a boot.img")
+    parser.add_argument("--system", action="append", default=[], metavar="[NAME=]FILE",
+                        help="save FILE in system/ on USERDATA (repeatable), before IMAGE if both")
     parser.add_argument("--host", default=os.environ.get("EXYNOS_HOST") or "exynos5410",
                         help="the phone's address or name (default $EXYNOS_HOST, else exynos5410)")
     parser.add_argument("--wait", type=float, default=0.0, metavar="SECONDS",
                         help="retry connecting for this long, while the phone starts")
     args = parser.parse_args()
-    sys.exit(0 if send(args.host, load(args.image), args.wait) else 1)
+    if args.image is None and not args.system:
+        parser.error("give an IMAGE, or --system FILE")
+    ok = True
+    for argument in args.system:
+        name, data = system_file(argument)
+        ok = send(args.host, data, args.wait, "/system/" + name) and ok
+    if args.image is not None:
+        ok = send(args.host, load(args.image), args.wait) and ok
+    sys.exit(0 if ok else 1)
 
 
 if __name__ == "__main__":

@@ -166,6 +166,17 @@ make send APP=cpu_test HOST=192.168.88.160 PORT=/dev/ttyUSB0 MONITOR=1
 curl --data-binary @target/armv7a-none-eabihf/release/cpu_test.bin http://192.168.88.160/boot
 ```
 
+The three files can live on USERDATA instead, once it is our ext4 (`ext4_test` formats it):
+`uart_boot` reads `system/wififw.bin`, `system/wifinv.txt` and `system/wifi.txt` first, each
+falling back to the build's copy, and `POST /system/<NAME>` saves one:
+
+```sh
+python3 tools/httpboot.py --host 192.168.88.160 --system firmware/wifi/bcmdhd_sta.bin     --system firmware/wifi/nvram_net.txt --system firmware/wifi/network.txt
+```
+
+(`wifi.txt` takes the two lines of `network.txt`, or `ssid=` and `password=` lines.) Then a
+`uart_boot` built without `firmware/wifi/` still joins the network.
+
 `tools/httpboot.py` sends `POST /boot` with the image's CRC-32 in `X-CRC32`, which `uart_boot`
 checks before it answers and starts the image; `-Monitor` then opens the UART monitor alone. The
 name `exynos5410` goes with the DHCP request, which many routers resolve. `$EXYNOS_HOST` sets

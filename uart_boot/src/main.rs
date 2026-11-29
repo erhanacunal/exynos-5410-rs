@@ -19,9 +19,11 @@
 //! # At power-on
 //!
 //! 1. For [`UART_FIRST_MS`], the UART only, with the MMU and caches off.
-//! 2. With WiFi built in (`build.rs`: the chip's firmware and `network.txt` from
-//!    `firmware/wifi/`), the MMU and caches on, the chip joins the network, and [`net`] serves
-//!    HTTP and the UART together, for good. Its address is printed, with `send a .bin` again.
+//! 2. The MMU and caches on. The chip's firmware, its NVRAM and the network to join are read
+//!    from USERDATA's `system/` ([`storage`], when USERDATA is ours), each falling back to the
+//!    build's copy (`build.rs`, from `firmware/wifi/`). With all three, the chip joins the
+//!    network, and [`net`] serves HTTP and the UART together, for good. Its address is printed,
+//!    with `send a .bin` again.
 //! 3. Without WiFi, or if it does not come up, the UART alone.
 //!
 //! # Starting an image
@@ -38,8 +40,11 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod crc;
 mod net;
+mod storage;
 
 use core::arch::asm;
 
@@ -289,14 +294,16 @@ fn main(args: BootArgs) -> ! {
     println!();
     report(&args);
     println!("uart_boot: send a .bin (tools/uartboot.py) to {:#x}; keys r d p i", STAGE);
-    if net::configured() {
-        uart_for(mct, UART_FIRST_MS, &args);
+    uart_for(mct, UART_FIRST_MS, &args);
+    // The MMU first: the allocator USERDATA's ext4 needs takes a lock with exclusive accesses.
+    mmu::enable();
+    storage::init();
+    if let Some(settings) = net::settings() {
         println!("uart_boot: joining WiFi (UART still served after it)");
         console::flush();
-        mmu::enable();
-        net::run(&args);
-        println!("uart_boot: send a .bin (UART)");
+        net::run(&settings, &args);
     }
+    println!("uart_boot: send a .bin (UART)");
     loop {
         wait_magic(&args);
         match receive(mct) {

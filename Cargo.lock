@@ -214,7 +214,9 @@ dependencies = [
 name = "uart_boot"
 version = "0.1.0"
 dependencies = [
+ "exynos_5410_ext4",
  "exynos_5410_rs",
+ "linked_list_allocator",
  "smoltcp",
 ]
 

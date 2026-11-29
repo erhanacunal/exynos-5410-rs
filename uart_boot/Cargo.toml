@@ -7,4 +7,6 @@ license = "MIT"
 
 [dependencies]
 exynos_5410_rs = { path = "../exynos_5410_rs" }
+exynos_5410_ext4 = { path = "../exynos_5410_ext4" }
+linked_list_allocator = "0.10.6"
 smoltcp = { version = "0.14", default-features = false, features = ["medium-ethernet", "proto-ipv4", "proto-dhcpv4", "socket-dhcpv4", "socket-tcp", "auto-icmp-echo-reply"] }

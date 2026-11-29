@@ -1,6 +1,7 @@
-//! Images over WiFi: the chip brought up as in `wifi_test` (its firmware built in, SDIO at
-//! 50 MHz), the network of `firmware/wifi/network.txt` joined with WPA2, `smoltcp` with DHCP,
-//! and an HTTP server on port 80, polled together with the UART protocol of [`crate`].
+//! Images over WiFi: the chip brought up as in `wifi_test` (SDIO at 50 MHz), its firmware and
+//! the network to join from USERDATA's `system/` ([`crate::storage`]) or else built in, WPA2,
+//! `smoltcp` with DHCP, and an HTTP server on port 80, polled together with the UART protocol
+//! of [`crate`].
 //!
 //! # HTTP
 //!
@@ -8,8 +9,9 @@
 //! |---|---|
 //! | `GET /` | a page saying what is here |
 //! | `POST /boot` (or `PUT`) | runs the body from RAM, like `EXYNBOOT` |
+//! | `POST /system/<NAME>` (or `PUT`) | saves the body as `system/<NAME>` on USERDATA: `wifi.txt`, `wififw.bin`, `wifinv.txt` |
 //!
-//! The body is a `.bin`, or a `boot.img` whose kernel is then taken. It needs a
+//! For `/boot` the body is a `.bin`, or a `boot.img` whose kernel is then taken. A body needs a
 //! `Content-Length`; `Expect: 100-continue` is answered. An `X-CRC32` header (8 hex digits, the
 //! CRC-32 of the body as sent) is checked when present: TCP's own checksums are weak, and
 //! `tools/httpboot.py` always sends it. The answer comes once the image is checked, then the
@@ -20,8 +22,7 @@
 //! ```
 //!
 //! The address comes by DHCP and is printed; the name [`HOSTNAME`] goes with the request, which
-//! many routers then resolve. Saving to the eMMC (the 4412 crate's `/save`, `/flash`,
-//! `/system/…`) waits for the eMMC's filesystem.
+//! many routers then resolve. The 4412 crate's `/save` and `/flash` are not here yet.
 //!
 //! # State
 //!
@@ -33,13 +34,16 @@ use exynos_5410_rs::drivers::dw_mmc::DwMmc;
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::wifi_device::WifiDevice;
 use exynos_5410_rs::wpa::Supplicant;
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use exynos_5410_rs::{console, crypto, println};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet, SocketStorage};
 use smoltcp::socket::{dhcpv4, tcp};
 use smoltcp::time::{Duration, Instant};
 use smoltcp::wire::{DhcpOption, EthernetAddress, HardwareAddress, IpCidr};
 
-use crate::{MAX_LEN, crc};
+use crate::{MAX_LEN, crc, storage};
 
 static FIRMWARE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bcmdhd_sta.bin"));
 static NVRAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nvram_net.txt"));
@@ -72,19 +76,69 @@ const BAD_FRAMES_SHOWN: u32 = 2;
 
 const USAGE: &[u8] = b"uart_boot on the Exynos 5410 (Galaxy S4 GT-I9500)\n\
 POST (or PUT) a .bin, or a boot.img, to /boot to run it from RAM.\n\
+POST (or PUT) a file to /system/<NAME> to save it on USERDATA (wifi.txt, wififw.bin, wifinv.txt).\n\
 Optional header X-CRC32: <8 hex digits>, the CRC-32 of the body.\n\
 curl --data-binary @app.bin http://<this address>/boot\n";
 
-/// Whether WiFi is built in: the firmware, the NVRAM and a network to join.
-pub fn configured() -> bool {
-    !FIRMWARE.is_empty() && !NVRAM.is_empty() && network().is_some()
+/// What WiFi needs, and where each came from.
+pub struct Settings {
+    firmware: &'static [u8],
+    nvram: &'static [u8],
+    ssid: String,
+    passphrase: String,
 }
 
-fn network() -> Option<(&'static str, &'static str)> {
-    let mut lines = NETWORK.lines().map(str::trim);
-    let ssid = lines.next().filter(|s| !s.is_empty())?;
-    let passphrase = lines.next().filter(|s| (8..=63).contains(&s.len()))?;
-    Some((ssid, passphrase))
+/// A name and passphrase from `wifi.txt`: `ssid=` and `password=` lines (`#` comments), or
+/// the two on two lines.
+fn parse_network(text: &str) -> Option<(String, String)> {
+    let lines = || text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let keyed = |key: &str| lines().find_map(|line| line.strip_prefix(key).map(str::trim));
+    let (ssid, passphrase) = match (keyed("ssid="), keyed("password=")) {
+        (Some(ssid), Some(passphrase)) => (ssid, passphrase),
+        _ => {
+            let mut plain = lines();
+            (plain.next()?, plain.next()?)
+        }
+    };
+    (!ssid.is_empty() && (8..=63).contains(&passphrase.len())).then(|| (String::from(ssid), String::from(passphrase)))
+}
+
+/// One file of `system/`, else the build's copy; `None` if neither has it.
+fn file(name: &str, built_in: &'static [u8]) -> Option<&'static [u8]> {
+    match storage::read_file(name) {
+        Ok(data) if !data.is_empty() => {
+            println!("uart_boot: {}/{} from USERDATA, {} bytes", storage::DIR, name, data.len());
+            return Some(Vec::leak(data));
+        }
+        Ok(_) => println!("uart_boot: {}/{} is empty", storage::DIR, name),
+        Err(storage::Error::NotFound) => {}
+        Err(error) => println!("uart_boot: {}/{}: {:?}", storage::DIR, name, error),
+    }
+    (!built_in.is_empty()).then(|| {
+        println!("uart_boot: {} built in, {} bytes", name, built_in.len());
+        built_in
+    })
+}
+
+/// The firmware, the NVRAM and the network: from USERDATA, else built in. `None`, and why
+/// printed, when one is missing.
+pub fn settings() -> Option<Settings> {
+    let firmware = file(storage::FIRMWARE_FILE, FIRMWARE);
+    let nvram = file(storage::NVRAM_FILE, NVRAM);
+    let network = file(storage::WIFI_FILE, NETWORK.as_bytes())
+        .and_then(|text| parse_network(core::str::from_utf8(text).ok()?));
+    match (firmware, nvram, network) {
+        (Some(firmware), Some(nvram), Some((ssid, passphrase))) => Some(Settings { firmware, nvram, ssid, passphrase }),
+        (firmware, nvram, network) => {
+            println!(
+                "uart_boot: no WiFi: missing{}{}{} (POST /system/<NAME> them over WiFi from a build that has them)",
+                if firmware.is_none() { " wififw.bin" } else { "" },
+                if nvram.is_none() { " wifinv.txt" } else { "" },
+                if network.is_none() { " wifi.txt (a name and an 8-63 character passphrase)" } else { "" }
+            );
+            None
+        }
+    }
 }
 
 fn now() -> Instant {
@@ -103,7 +157,7 @@ fn report(activity: Activity) {
 }
 
 /// Powers the chip and starts its firmware, at the fastest clock that loads it.
-fn chip() -> Option<Bcm4335> {
+fn chip(settings: &Settings) -> Option<Bcm4335> {
     for (hz, from_epll) in RATES {
         let host = if from_epll { DwMmc::wifi().with_epll(EPLL_INTO_HOST_HZ) } else { DwMmc::wifi() };
         bcm4335::power_off();
@@ -111,7 +165,7 @@ fn chip() -> Option<Bcm4335> {
         bcm4335::power_on();
         let loaded = Bcm4335::start(host, hz, true).and_then(|(mut chip, _)| {
             chip.attach()?;
-            chip.load_firmware(FIRMWARE, NVRAM)?;
+            chip.load_firmware(settings.firmware, settings.nvram)?;
             Ok(chip)
         });
         match loaded {
@@ -146,10 +200,10 @@ fn find_network(chip: &mut Bcm4335, ssid: &str) -> Result<Option<(Bss, [u8; RSN_
 
 /// Brings WiFi up and serves HTTP and the UART until an image starts. Returns if WiFi does not
 /// come up, for the UART alone.
-pub fn run(args: &exynos_5410_rs::BootArgs) {
-    let Some((ssid, passphrase)) = network() else { return };
+pub fn run(settings: &Settings, args: &exynos_5410_rs::BootArgs) {
+    let (ssid, passphrase) = (settings.ssid.as_str(), settings.passphrase.as_str());
     let begin = Mct::new().micros();
-    let Some(mut chip) = chip() else { return };
+    let Some(mut chip) = chip(settings) else { return };
     let own = match chip.mac_address() {
         Ok(mac) => mac,
         Err(error) => {
@@ -202,11 +256,37 @@ pub fn run(args: &exynos_5410_rs::BootArgs) {
 enum Http {
     /// Reading the request head: bytes so far.
     Head(usize),
-    /// Taking a body into the stage: its length, bytes so far, the CRC sent, when it began.
-    Body { length: usize, done: usize, want: Option<u32>, begin: u64 },
+    /// Taking a body into the stage: its length, bytes so far, the CRC sent, when it began, and
+    /// the file of `system/` it goes to (an image to run when `None`).
+    Body { length: usize, done: usize, want: Option<u32>, begin: u64, save: Option<Name> },
     /// The answer is out; closing. With an image to start, its length.
     Closing { start: Option<usize>, since: u64 },
 }
+
+/// A file name of `system/`.
+#[derive(Clone, Copy)]
+struct Name {
+    bytes: [u8; storage::NAME_MAX],
+    len: usize,
+}
+
+impl Name {
+    fn new(name: &[u8]) -> Option<Self> {
+        if !storage::valid_name(name) {
+            return None;
+        }
+        let mut bytes = [0; storage::NAME_MAX];
+        bytes[..name.len()].copy_from_slice(name);
+        Some(Self { bytes, len: name.len() })
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("?")
+    }
+}
+
+/// The prefix of `POST /system/<NAME>`.
+const SYSTEM_PATH: &[u8] = b"/system/";
 
 struct Server<'a> {
     device: WifiDevice<'a>,
@@ -357,7 +437,7 @@ impl Server<'_> {
                 }
                 None
             }
-            Http::Body { length, done, want, begin } => {
+            Http::Body { length, done, want, begin, save } => {
                 let stage = crate::staged(length);
                 let read = socket.recv_slice(&mut stage[done..]).unwrap_or(0);
                 let done = done + read;
@@ -367,11 +447,11 @@ impl Server<'_> {
                         socket.abort();
                         self.state = Http::Head(0);
                     } else {
-                        self.state = Http::Body { length, done, want, begin };
+                        self.state = Http::Body { length, done, want, begin, save };
                     }
                     return None;
                 }
-                self.body(length, want, begin);
+                self.body(length, want, begin, save);
                 None
             }
         }
@@ -384,12 +464,22 @@ impl Server<'_> {
         let mut words = head[..line_end].split(|&byte| byte == b' ');
         let method = words.next().unwrap_or(b"");
         let path = words.next().unwrap_or(b"");
-        match (method, path) {
-            (b"POST" | b"PUT", b"/boot") => {}
+        let save = match (method, path) {
+            (b"POST" | b"PUT", b"/boot") => None,
+            (b"POST" | b"PUT", path) if path.starts_with(SYSTEM_PATH) => match Name::new(&path[SYSTEM_PATH.len()..]) {
+                Some(name) => Some(name),
+                None => {
+                    return self.answer(
+                        "400 Bad Request",
+                        b"POST /system/<NAME>: lower case letters, digits, . - _, at most 32 (wifi.txt, wififw.bin, wifinv.txt)\n",
+                        None,
+                    );
+                }
+            },
             (b"GET", b"/") => return self.answer("200 OK", USAGE, None),
-            (b"GET", _) => return self.answer("404 Not Found", b"Not found: GET /, POST /boot\n", None),
-            _ => return self.answer("405 Method Not Allowed", b"GET /, POST /boot\n", None),
-        }
+            (b"GET", _) => return self.answer("404 Not Found", b"Not found: GET /, POST /boot, POST /system/<NAME>\n", None),
+            _ => return self.answer("405 Method Not Allowed", b"GET /, POST /boot, POST /system/<NAME>\n", None),
+        };
         let length = header(head, b"content-length").and_then(parse_decimal);
         let want = header(head, b"x-crc32").and_then(parse_hex);
         let expect = header(head, b"expect").is_some_and(|value| value.eq_ignore_ascii_case(b"100-continue"));
@@ -404,19 +494,22 @@ impl Server<'_> {
             let _ = socket.send_slice(CONTINUE);
         }
         let peer = socket.remote_endpoint().map(|endpoint| endpoint.addr);
-        println!("uart_boot: receiving {} bytes over HTTP from {:?}", length, peer);
+        match &save {
+            Some(name) => println!("uart_boot: receiving {}/{}, {} bytes over HTTP from {:?}", storage::DIR, name.as_str(), length, peer),
+            None => println!("uart_boot: receiving {} bytes over HTTP from {:?}", length, peer),
+        }
         let stage = crate::staged(length);
         let early = (filled - head_end).min(length);
         stage[..early].copy_from_slice(&self.request[head_end..head_end + early]);
         let begin = Mct::new().micros();
         if early == length {
-            return self.body(length, want, begin);
+            return self.body(length, want, begin, save);
         }
-        self.state = Http::Body { length, done: early, want, begin };
+        self.state = Http::Body { length, done: early, want, begin, save };
     }
 
     /// The whole body is at the stage: check it and answer.
-    fn body(&mut self, length: usize, want: Option<u32>, begin: u64) {
+    fn body(&mut self, length: usize, want: Option<u32>, begin: u64, save: Option<Name>) {
         let stage = crate::staged(length);
         let ms = ms_since(begin).max(1);
         let got = crc::crc32(stage);
@@ -434,6 +527,19 @@ impl Server<'_> {
         {
             println!("uart_boot: ERROR CRC {:#010x}, sent {:#010x}", got, want);
             return self.answer("400 Bad Request", b"CRC mismatch: X-CRC32 does not match the body\n", None);
+        }
+        if let Some(name) = save {
+            let begin = Mct::new().micros();
+            return match storage::write_file(name.as_str(), stage) {
+                Ok(()) => {
+                    println!("uart_boot: saved {}/{}, {} bytes, in {} ms", storage::DIR, name.as_str(), length, ms_since(begin));
+                    self.answer("200 OK", b"CRC OK; saved\n", None)
+                }
+                Err(error) => {
+                    println!("uart_boot: ERROR saving {}/{}: {:?}", storage::DIR, name.as_str(), error);
+                    self.answer("500 Internal Server Error", b"Not saved: see the UART\n", None)
+                }
+            };
         }
         let Some(len) = kernel_of(stage) else {
             return self.answer("400 Bad Request", b"boot.img header out of range\n", None);

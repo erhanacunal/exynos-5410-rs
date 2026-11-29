@@ -377,7 +377,7 @@ core 1 started in 269 us
   up 59 ms after start. PMU revision 18.
 - Commands over function 2 (SDPCM frames, BCDC): `WLC_GET_VERSION` answers 2 in 258 us (152
   us the second time); `ver` is `wl0: Mar  5 2015 16:46:55 version 6.30.171.24.64 (B0
-  Station/P2P)`; `cur_etheraddr` is the chip's own 40:f3:08:c4:dd:05 (Samsung's OUI). This
+  Station/P2P)`; `cur_etheraddr` is the chip's own 40:f3:08:c4:dd:05. This
   firmware refuses `cisdump` (-23, `BCME_UNSUPPORTED`), so the stock kernel's CIS check also
   fails here and it falls back to the default NVRAM, which is the one used.
 - A byte-mode `CMD53` of 64 bytes from function 0 gets no data (its block size is the limit);

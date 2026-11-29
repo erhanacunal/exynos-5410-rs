@@ -18,7 +18,7 @@ cite its files.
   - `irq`: interrupt handlers per GIC ID, dispatched from the IRQ exception; `wfi` idling
   - `input`: the touch screen, touch keys, keys and console as one queue of timestamped
     events (touch down / move / up per slot, button down / up, console bytes), from
-    interrupts; not yet run on the phone
+    interrupts
   - `drivers::{combiner, eint}`: the interrupt combiner, and GPIO pins as interrupts (GPX
     wake-up interrupts, grouped interrupts of the other banks)
   - `chipid`, `drivers::{uart, mct, gic, gpio, pmu}` (PMU: restart, restart into download mode, power off)
@@ -279,6 +279,15 @@ core 1 started in 269 us
   low after power-on (F01's interrupt status 0x02) and the first interrupt clears it.
 - The touch keys' line (GPH1(3), grouped interrupt 20 of the "right top" block, ID 77),
   falling edge: one per key down and one per key up.
+
+`input_test`:
+
+- `Input::start` brings everything up in 0.31 s (mostly the touch screen's 150 ms and the touch
+  keys' start-up and dual detection). Five fingers down and up at once give five downs and
+  five ups; keys and touch keys one event per press and release, about 110-210 ms apart.
+- Brightness from the volume keys, brush size from the touch keys.
+- The display off and on with its supplies (power key) leaves the touch screen working: LDO25,
+  which the board file also calls `touch_1.8v_s`, going off and on does not stop it.
 
 `pmic_test`:
 

@@ -8,6 +8,9 @@
 //!   pressing either again turns them on.
 //! - On the console: `s` statistics, `c` clear, `r` restart, `d` download mode.
 //!
+//! Measured: all of it works; the touch screen keeps working after the display's power cycle
+//! (README).
+//!
 //! Each finger going down or up and each key is printed with its time; moves are counted.
 
 #![no_std]

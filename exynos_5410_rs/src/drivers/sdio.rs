@@ -183,7 +183,7 @@ impl Sdio {
 
     /// Stops a `CMD53` of `function` the card may still be in, after the host has given up on
     /// it (the host has already recovered). Failures are ignored: there is nothing more to do.
-    fn abort(&self, function: u8) {
+    pub fn abort(&self, function: u8) {
         let _ = self.write_byte(0, CCCR_ABORT, function);
     }
 

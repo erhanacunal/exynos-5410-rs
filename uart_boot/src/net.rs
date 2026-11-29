@@ -253,6 +253,7 @@ fn serve(
     let dhcp_begin = Mct::new().micros();
     let uart = console::uart();
     let mut window = [0u8; 8];
+    let mut bad_frames = 0;
     loop {
         server.interface.poll(now(), &mut server.device, &mut server.sockets);
         if let Some(error) = server.device.failure() {
@@ -282,6 +283,16 @@ fn serve(
             println!("uart_boot: no address by DHCP in {} ms; still trying", DHCP_TIMEOUT_MS);
             println!("uart_boot: send a .bin (UART)");
             address = Some(smoltcp::wire::Ipv4Address::UNSPECIFIED);
+        }
+        let bad = server.device.chip().bad_frames();
+        if bad != bad_frames {
+            bad_frames = bad;
+            let (history, last) = server.device.chip().frame_history();
+            println!("uart_boot: WiFi bad frame {} (recovered); headers before, oldest first:", bad);
+            for (hardware, software, read) in history {
+                println!("  {:08x} {:08x} read {}", hardware, software, read);
+            }
+            println!("  bad frame's first bytes: {:02x?}", last);
         }
         if let Some(len) = server.http_step() {
             crate::start(len, args);

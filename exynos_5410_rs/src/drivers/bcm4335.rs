@@ -212,6 +212,17 @@ const MAILBOX_PROTOCOL_VERSION: u32 = 4 << 16;
 const FUNCTION2_READY_MS: u64 = 3000;
 
 const SDIO_TO_CHIP_MAILBOX: u32 = 0x40;
+/// `SMB_NAK`: the frame being read is thrown away, send it again; `HMB_DATA_NAKHANDLED`: done.
+const MAILBOX_NAK: u32 = 1 << 0;
+const MAILBOX_NAK_HANDLED: u32 = 1 << 0;
+/// Function 1's frame control (`SBSDIO_FUNC1_FRAMECTRL`, `SFC_RF_TERM`: ends the frame being
+/// read) and the bytes of it still to read (`SBSDIO_FUNC1_RFRAMEBCLO`, `_HI`).
+const REG_FRAME_CONTROL: u32 = 0x1000D;
+const FRAME_TERMINATE: u8 = 1 << 0;
+const REG_FRAME_BYTES_LOW: u32 = 0x1001B;
+const REG_FRAME_BYTES_HIGH: u32 = 0x1001C;
+/// Frame headers kept, for when the stream goes wrong.
+pub const FRAME_HISTORY: usize = 8;
 /// Interrupt status bits: a frame waits, a mailbox message waits.
 const INT_FRAME: u32 = 1 << 6;
 const INT_MAILBOX: u32 = 1 << 7;
@@ -700,6 +711,13 @@ pub struct Bcm4335 {
     frame: [u8; FRAME_SIZE],
     frames_pending: bool,
     frames_read: u32,
+    /// After a NAK, frames are not read until the chip says it has handled it.
+    rx_skip: bool,
+    bad_frames: u32,
+    /// The last frames' first two words and the bytes read of each, oldest first.
+    history: [(u32, u32, usize); FRAME_HISTORY],
+    /// The first bytes of the last bad frame.
+    last_bad: [u8; FIRST_READ],
     tx_sequence: u8,
     tx_limit: u8,
     request_id: u16,
@@ -776,6 +794,10 @@ impl Bcm4335 {
             frame: [0; FRAME_SIZE],
             frames_pending: false,
             frames_read: 0,
+            rx_skip: false,
+            bad_frames: 0,
+            history: [(0, 0, 0); FRAME_HISTORY],
+            last_bad: [0; FIRST_READ],
             tx_sequence: FIRST_TX_SEQUENCE,
             tx_limit: 0,
             request_id: 0,
@@ -1311,8 +1333,11 @@ impl Bcm4335 {
                 if data & MAILBOX_FIRMWARE_HALTED != 0 {
                     return Err(Error::FirmwareHalted(data));
                 }
+                if data & MAILBOX_NAK_HANDLED != 0 {
+                    self.rx_skip = false;
+                }
             }
-            if status & INT_FRAME == 0 {
+            if status & INT_FRAME == 0 || self.rx_skip {
                 return Ok(None);
             }
             self.frames_pending = true;
@@ -1329,14 +1354,22 @@ impl Bcm4335 {
             self.frames_pending = false;
             return Ok(None);
         }
-        if (length as u32 ^ check) != 0xFFFF || !(HEADER_LENGTH..=FRAME_SIZE).contains(&length) {
-            return Err(Error::BadFrame(hardware));
-        }
         let software = word(&self.frame[4..]);
         let channel = ((software >> CHANNEL_SHIFT) & CHANNEL_MASK) as u8;
         let offset = (software >> DATA_OFFSET_SHIFT) as usize;
-        if !(HEADER_LENGTH..=length).contains(&offset) {
-            return Err(Error::BadFrame(hardware));
+        let read = if length > FIRST_READ { FIRST_READ + (length - FIRST_READ).next_multiple_of(4) } else { FIRST_READ };
+        self.history.copy_within(1.., 0);
+        self.history[FRAME_HISTORY - 1] = (hardware, software, read);
+        if (length as u32 ^ check) != 0xFFFF
+            || !(HEADER_LENGTH..=FRAME_SIZE).contains(&length)
+            || !(HEADER_LENGTH..=length).contains(&offset)
+        {
+            self.last_bad.copy_from_slice(&self.frame[..FIRST_READ]);
+            self.bad_frames = self.bad_frames.wrapping_add(1);
+            self.frames_pending = false;
+            self.recover_frame()?;
+            // Not an error to the caller: the firmware sends the frame again.
+            return Ok(None);
         }
         self.tx_limit = (word(&self.frame[8..]) >> WINDOW_SEQUENCE_SHIFT) as u8;
         if length > FIRST_READ {
@@ -1346,6 +1379,37 @@ impl Bcm4335 {
         }
         self.frames_read = self.frames_read.wrapping_add(1);
         Ok(Some((channel, offset, length)))
+    }
+
+    /// What `brcmf_sdio_rxfail` does when a frame's header makes no sense: abort the read, end
+    /// the frame in the chip (`SFC_RF_TERM`) and wait for its byte count to empty, then NAK it,
+    /// so that the firmware sends it again; nothing more is read until it says it has.
+    fn recover_frame(&mut self) -> Result<(), Error> {
+        self.card.abort(FUNCTION2);
+        self.card.write_byte(FUNCTION1, REG_FRAME_CONTROL, FRAME_TERMINATE)?;
+        for _ in 0..0xFFFF {
+            let high = self.card.read_byte(FUNCTION1, REG_FRAME_BYTES_HIGH)?;
+            let low = self.card.read_byte(FUNCTION1, REG_FRAME_BYTES_LOW)?;
+            if high == 0 && low == 0 {
+                break;
+            }
+        }
+        let sdio = self.core(core_id::SDIO)?;
+        self.write_register(sdio.base + SDIO_TO_CHIP_MAILBOX, MAILBOX_NAK)?;
+        self.rx_skip = true;
+        Ok(())
+    }
+
+    /// Frames whose header made no sense, each recovered as [`recover_frame`] says.
+    pub const fn bad_frames(&self) -> u32 {
+        self.bad_frames
+    }
+
+    /// The last [`FRAME_HISTORY`] frames' first two words (length and its complement; sequence,
+    /// channel, flags, data offset) and the bytes read of each, oldest first; and the first bytes
+    /// of the last bad one.
+    pub const fn frame_history(&self) -> ([(u32, u32, usize); FRAME_HISTORY], [u8; FIRST_READ]) {
+        (self.history, self.last_bad)
     }
 
     /// Frames read from the firmware so far, of any channel.

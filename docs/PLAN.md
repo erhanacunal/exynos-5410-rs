@@ -40,6 +40,59 @@ bootloader left it first, then after our own setup) and has keys for each action
      and comparing with the dumps in `E:\repo\galaxy_s4` (read them, never write them).
    - Never write to the eMMC until reading is solid and the user agrees to it.
 
+## Graphics: 2D first, the GPU as a research track
+
+The UI should not wait for the GPU. Graphics in layers, each usable on its own:
+
+1. **CPU drawing with NEON** into our framebuffer (fills, blits, alpha blending, glyphs): four
+   Cortex-A15 cores at about 800 MHz, the caches on. Measure fill and blend rates for a full
+   1080x1920 frame first; that sets what the UI can afford per frame.
+2. **FIMD's hardware windows**: FIMD1 has five windows with per-window alpha and colour keys
+   (`drivers::fimd` sets up window 2 only). Layers (background, content, cursor, overlays)
+   composed by the display controller for free, each its own buffer.
+3. **FIMG2D, the 2D engine** (`0x10850000`, `EXYNOS5_PA_FIMG2D`): blits, fills, scaling,
+   rotation, alpha blending, ROPs. Its whole driver is in the kernel and GPL, no userspace
+   blob: `drivers/media/video/exynos/fimg2d/` (`fimg2d4x_hw.c`, `fimg2d4x_blt.c`,
+   `fimg2d_clk.c`; about 4900 lines). This is the realistic hardware acceleration.
+
+**The PowerVR SGX544MP3** (`0x11800000`, `SGX544_BASEADDR`), what is known:
+
+- The kernel half of the driver is in the tree and GPL: `drivers/gpu/pvr/` (about 120 000
+  lines): register definitions (`services4/srvkm/hwdefs/sgx544defs.h`, `sgxdefs.h`,
+  `sgxmpdefs.h`; built with `SGX_CORE_REV`, `SGX_FEATURE_MP_CORE_COUNT=3`), the GPU's MMU
+  (`devices/sgx/mmu.c`), reset and power (`sgxreset.c`, `sgxpower.c`), this SoC's clocks,
+  power domain and DVFS (`system/exynos5410/sec_*.c`), command submission to the GPU's
+  firmware (`sgxkick.c`, `sgxtransfer.c`, the kernel CCB).
+- What is not: the GPU runs a microkernel (firmware on its own shader cores), and it, the
+  register init scripts and the EDM task registers come from userspace (`pvrsrvinit`, through
+  `SGX_BRIDGE_INIT_INFO`; `sgxinit.c:211-293`). The command streams (tile accelerator and 3D
+  control streams, parameter buffers) are built by the userspace blobs (`libsrv_um`,
+  `libIMGegl`, `libGLESv2_POWERVR_SGX544_*`), and shaders by its compiler (`libusc`,
+  `libglslcompiler`). None of that is in the eMMC dumps we have (no SYSTEM partition); it is in
+  the stock firmware's SYSTEM image.
+- The shader ISA (USSE2) is undocumented. The most reverse-engineered relative is the PS Vita's
+  SGX543MP4+ (the same Series 5XT family): the Vita3K emulator decodes and translates USSE
+  programs, and the Vita homebrew SDK has notes. Whether SGX544 encodes the same way needs
+  checking against code from this phone. The kernel driver itself contains no shaders.
+- Getting real shader binaries without writing a compiler: on the phone's stock Android,
+  compile shaders and save them with `glGetProgramBinaryOES` (if the driver offers program
+  binaries); or run the blob compiler on a PC under an ARM emulator. Either gives USSE code to
+  study and to embed.
+
+A full GPU driver is a reverse-engineering project of many months (mainline efforts for other
+GPUs took teams years). Phases, each a stopping point:
+
+- **G0 (days): wake it.** Power domain and clocks as `sec_control_pwr_clk.c` does, reset as
+  `sgxreset.c`, read the core ID and revision registers (`EUR_CR_CORE_ID`,
+  `EUR_CR_CORE_REVISION`) and the MP core count. Proves the register map and that the GPU is
+  reachable from the Non-secure world.
+- **G1 (weeks): look at real traffic.** Get the stock SYSTEM image (the user's choice where
+  from), find `pvrsrvinit` and the microkernel in it, and the init scripts; on stock Android,
+  dump compiled shaders. Decide from what is there whether G2 is worth it.
+- **G2 (months): first triangle.** Microkernel loaded, MMU page tables, one kick of a hand-built
+  control stream with harvested shaders.
+- **G3: a usable 3D path.** Only if G2 succeeds.
+
 ## Open items, smaller
 
 - HBM (400 nit): needs the panel's calibration at `0xC8` offset 72 (`s6e8fa0` and `aid`).

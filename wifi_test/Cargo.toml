@@ -2,8 +2,9 @@
 name = "wifi_test"
 version = "0.1.0"
 edition = "2024"
-description = "Powers the BCM4335 WiFi chip, starts its SDIO card on DW MMC channel 1 and reads its ID and cores"
+description = "Runs the BCM4335 WiFi chip: its firmware, a scan, a WPA2 join, DHCP, ping and HTTP"
 license = "MIT"
 
 [dependencies]
 exynos_5410_rs = { path = "../exynos_5410_rs" }
+smoltcp = { version = "0.14", default-features = false, features = ["medium-ethernet", "proto-ipv4", "proto-dhcpv4", "socket-dhcpv4", "socket-icmp", "socket-tcp", "auto-icmp-echo-reply"] }

@@ -25,3 +25,4 @@ pub mod synaptics;
 pub mod touchkey;
 pub mod uart;
 pub mod vibrator;
+pub mod wifi_device;

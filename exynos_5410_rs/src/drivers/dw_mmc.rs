@@ -45,6 +45,11 @@ const HCON: usize = 0x070;
 const UHS_REG: usize = 0x074;
 const BMOD: usize = 0x080;
 const CLKSEL: usize = 0x09C;
+/// Exynos additions (`mach-exynos/dev-dwmci.c:31-50`): `DDR200_RDDQS_EN` holds, besides the
+/// HS400-style strobe enable (bit 0), `RXDATA_START_BIT_SEL` (bit 1) and the transmit CRC timer;
+/// `DDR200_DLINE_CTRL` the delay lines.
+const DDR200_RDDQS_EN: usize = 0x110;
+const DDR200_DLINE_CTRL: usize = 0x118;
 
 const CLKSRC_FSYS: usize = soc::CMU_BASE + 0x1_0244;
 const CLKSRC_MASK_FSYS: usize = soc::CMU_BASE + 0x1_0340;
@@ -100,6 +105,14 @@ const VERID_240A: u32 = 0x240A;
 const FIFO_DEPTH: u32 = 0x80;
 /// `dw_mci_init`'s default: burst 8 (`MSIZE` 2), receive watermark depth/2 - 1, transmit depth/2.
 const FIFOTH_DEFAULT: u32 = (2 << 28) | ((FIFO_DEPTH / 2 - 1) << 16) | (FIFO_DEPTH / 2);
+/// What the kernel writes to `DDR200_RDDQS_EN` for every timing but HS200 DDR
+/// (`DWMCI_DDR200_RDDQS_EN_DEF`): CRC timer fast limit 0x12 and initial value 0x14, start bit
+/// select and strobe off. Without it a 4-bit read started four clocks early: the bytes arrived
+/// two late after `ff f0`, with a CRC error, though a trace of the pins showed a clean bus
+/// (`wifi_test`); the start bit select is the suspect.
+pub const RDDQS_EN_DEFAULT: u32 = (0x12 << 16) | (0x14 << 8);
+/// `DWMCI_DDR200_DLINE_CTRL_DEF`: FIFO clock delay 2, read strobe delay 0x40.
+pub const DLINE_CTRL_DEFAULT: u32 = (2 << 16) | 0x40;
 /// Channel 1's `sdr_timing`.
 pub const WIFI_CLKSEL: u32 = 0x8102_0000;
 
@@ -162,9 +175,9 @@ pub struct State {
     pub clksrc_mask_fsys: u32,
     #[allow(missing_docs)]
     pub clkdiv_fsys1: u32,
-    /// `VERID`, `HCON`, `CTRL`, `CLKENA`, `CLKDIV`, `CLKSEL`, `CTYPE`, `STATUS`, `UHS_REG`; zeros
-    /// if the gate is closed.
-    pub registers: [u32; 9],
+    /// `VERID`, `HCON`, `CTRL`, `CLKENA`, `CLKDIV`, `CLKSEL`, `CTYPE`, `STATUS`, `UHS_REG`,
+    /// `DDR200_RDDQS_EN`, `DDR200_DLINE_CTRL`; zeros if the gate is closed.
+    pub registers: [u32; 11],
 }
 
 /// One DW MMC channel used as a host this code sets up.
@@ -223,10 +236,10 @@ impl DwMmc {
     pub fn state(&self) -> State {
         let gate_open = mmio::read(CLKGATE_IP_FSYS) & self.gate_bit() != 0;
         let registers = if gate_open {
-            [VERID, HCON, CTRL, CLKENA, CLKDIV, CLKSEL, CTYPE, STATUS, UHS_REG]
+            [VERID, HCON, CTRL, CLKENA, CLKDIV, CLKSEL, CTYPE, STATUS, UHS_REG, DDR200_RDDQS_EN, DDR200_DLINE_CTRL]
                 .map(|r| mmio::read(self.reg(r)))
         } else {
-            [0; 9]
+            [0; 11]
         };
         State {
             gate_open,
@@ -269,6 +282,8 @@ impl DwMmc {
         mmio::write(self.reg(FIFOTH), FIFOTH_DEFAULT);
         mmio::write(self.reg(CLKSEL), self.clksel);
         mmio::write(self.reg(UHS_REG), self.uhs);
+        mmio::write(self.reg(DDR200_RDDQS_EN), RDDQS_EN_DEFAULT);
+        mmio::write(self.reg(DDR200_DLINE_CTRL), DLINE_CTRL_DEFAULT);
         mmio::write(self.reg(CLKSRC), 0);
         mmio::write(self.reg(CTYPE), 0);
         mmio::write(self.reg(PWREN), 1);

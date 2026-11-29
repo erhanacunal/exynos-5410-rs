@@ -149,13 +149,14 @@ fn trace(host: DwMmc) {
 
 fn attach(host: DwMmc) {
     println!("--- 1 bit, 12 MHz");
-    attach_with(host, false, 12_000_000, true, || {});
-    println!("--- 1 bit, 400 kHz");
-    attach_with(host, false, 400_000, false, || {});
+    attach_with(host, false, 12_000_000, false, || {});
     for v in &VARIANTS {
         println!("--- 4 bits, 400 kHz, {}: CLKSEL {:#010x}, UHS_REG {}", v.name, v.clksel, v.uhs);
         attach_with(host.with_clksel(v.clksel).with_uhs(v.uhs), true, 400_000, false, || apply(v));
     }
+    println!("--- 4 bits, 12 MHz");
+    attach_with(host, true, 12_000_000, true, || {});
+    println!("host: {:x?}", host.state());
 }
 
 /// One bus setup: start, a `CMD53` of the CCCR (function 0, compared with the `CMD52` reads),

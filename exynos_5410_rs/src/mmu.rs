@@ -42,9 +42,7 @@ pub const DRAM_UNCACHED: usize = 0xC000_0000;
 /// How much of DRAM it covers, from [`soc::DRAM_BASE`]: up to the top of the address space.
 pub const DRAM_UNCACHED_SIZE: usize = 1 << 30;
 
-const _: () = assert!(
-    DRAM_UNCACHED >= soc::DRAM_BASE + soc::DRAM_SIZE && DRAM_UNCACHED_SIZE <= soc::DRAM_SIZE
-);
+const _: () = assert!(DRAM_UNCACHED >= soc::DRAM_BASE + soc::DRAM_SIZE && DRAM_UNCACHED_SIZE <= soc::DRAM_SIZE);
 const _: () = assert!(DRAM_UNCACHED as u64 + DRAM_UNCACHED_SIZE as u64 <= 1 << 32);
 
 /// The uncached address of a DRAM address, if [`DRAM_UNCACHED`] covers it.
@@ -73,9 +71,7 @@ const NORMAL_WBWA: u32 = SECT | SECT_AP_FULL | SECT_TEX1 | SECT_C | SECT_B | SEC
 /// TEX 1, C 0, B 0: Normal, non-cacheable.
 const NORMAL_UNCACHED: u32 = SECT | SECT_AP_FULL | SECT_TEX1 | SECT_S | SECT_XN;
 
-const _: () = assert!(
-    soc::DRAM_BASE.is_multiple_of(SECTION_SIZE) && soc::DRAM_NS_END.is_multiple_of(SECTION_SIZE)
-);
+const _: () = assert!(soc::DRAM_BASE.is_multiple_of(SECTION_SIZE) && soc::DRAM_NS_END.is_multiple_of(SECTION_SIZE));
 const _: () = assert!(soc::DRAM_NS_END <= soc::DRAM_BASE + soc::DRAM_SIZE);
 
 const SCTLR_M: u32 = 1 << 0;
@@ -91,19 +87,14 @@ const fn build_table() -> TranslationTable {
     let dram_end = soc::DRAM_NS_END / SECTION_SIZE;
     let mut index = 1;
     while index < dram_end {
-        let attributes = if index < dram_start {
-            DEVICE
-        } else {
-            NORMAL_WBWA
-        };
+        let attributes = if index < dram_start { DEVICE } else { NORMAL_WBWA };
         entries[index] = (index * SECTION_SIZE) as u32 | attributes;
         index += 1;
     }
     let alias_start = DRAM_UNCACHED / SECTION_SIZE;
     let mut section = 0;
     while section < DRAM_UNCACHED_SIZE / SECTION_SIZE {
-        entries[alias_start + section] =
-            (soc::DRAM_BASE + section * SECTION_SIZE) as u32 | NORMAL_UNCACHED;
+        entries[alias_start + section] = (soc::DRAM_BASE + section * SECTION_SIZE) as u32 | NORMAL_UNCACHED;
         section += 1;
     }
     TranslationTable(entries)
@@ -163,12 +154,7 @@ pub fn enable() {
             out("lr") _,
         );
     }
-    assert!(
-        failed == 0,
-        "ACTLR.SMP cannot be set: ACTLR {:#x}, NSACR {:#x}",
-        cpu::read_actlr(),
-        cpu::read_nsacr()
-    );
+    assert!(failed == 0, "ACTLR.SMP cannot be set: ACTLR {:#x}, NSACR {:#x}", cpu::read_actlr(), cpu::read_nsacr());
     crate::console::enable_locking();
 }
 
@@ -178,9 +164,7 @@ pub fn enable() {
 pub fn clean_dcache_range(start: usize, len: usize) {
     by_line(start, len, |line| {
         // SAFETY: cleaning changes no data in the view of any observer.
-        unsafe {
-            asm!("mcr p15, 0, {}, c7, c10, 1", in(reg) line, options(nostack, preserves_flags))
-        }
+        unsafe { asm!("mcr p15, 0, {}, c7, c10, 1", in(reg) line, options(nostack, preserves_flags)) }
     });
 }
 
@@ -188,9 +172,7 @@ pub fn clean_dcache_range(start: usize, len: usize) {
 pub fn flush_dcache_range(start: usize, len: usize) {
     by_line(start, len, |line| {
         // SAFETY: clean and invalidate keeps every observer's view of the data.
-        unsafe {
-            asm!("mcr p15, 0, {}, c7, c14, 1", in(reg) line, options(nostack, preserves_flags))
-        }
+        unsafe { asm!("mcr p15, 0, {}, c7, c14, 1", in(reg) line, options(nostack, preserves_flags)) }
     });
 }
 
@@ -203,18 +185,11 @@ pub fn flush_dcache_range(start: usize, len: usize) {
 /// data would lose that data.
 pub fn invalidate_dcache_range(start: usize, len: usize) {
     let line = cpu::dcache_line();
-    assert!(
-        start.is_multiple_of(line) && len.is_multiple_of(line),
-        "invalidate of {:#x}+{:#x}: not whole lines",
-        start,
-        len
-    );
+    assert!(start.is_multiple_of(line) && len.is_multiple_of(line), "invalidate of {:#x}+{:#x}: not whole lines", start, len);
     by_line(start, len, |line| {
         // SAFETY: the range is whole lines, so only data in the range is discarded, which the
         // caller asks for.
-        unsafe {
-            asm!("mcr p15, 0, {}, c7, c6, 1", in(reg) line, options(nostack, preserves_flags))
-        }
+        unsafe { asm!("mcr p15, 0, {}, c7, c6, 1", in(reg) line, options(nostack, preserves_flags)) }
     });
 }
 

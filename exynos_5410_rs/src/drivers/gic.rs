@@ -67,11 +67,7 @@ impl AckedIrq {
 
     /// The core that sent this interrupt, if it is an SGI.
     pub const fn source_cpu(&self) -> Option<usize> {
-        if self.id() < SGI_COUNT {
-            Some(((self.raw >> IAR_SOURCE_SHIFT) & 7) as usize)
-        } else {
-            None
-        }
+        if self.id() < SGI_COUNT { Some(((self.raw >> IAR_SOURCE_SHIFT) & 7) as usize) } else { None }
     }
 }
 
@@ -133,17 +129,9 @@ impl Gic {
     /// configured as level-sensitive. An SGI or a PPI is enabled for the calling core only.
     pub fn enable(&self, id: u16) {
         let index = id as usize;
-        write_byte_field(
-            dist(GICD_IPRIORITYR + index / 4 * 4),
-            index % 4,
-            DEFAULT_PRIORITY,
-        );
+        write_byte_field(dist(GICD_IPRIORITYR + index / 4 * 4), index % 4, DEFAULT_PRIORITY);
         if id >= FIRST_SPI {
-            write_byte_field(
-                dist(GICD_ITARGETSR + index / 4 * 4),
-                index % 4,
-                1 << cpu::id(),
-            );
+            write_byte_field(dist(GICD_ITARGETSR + index / 4 * 4), index % 4, 1 << cpu::id());
             let edge_bit = 1 << (index % 16 * 2 + 1);
             mmio::modify(dist(GICD_ICFGR + index / 16 * 4), edge_bit, 0);
         }
@@ -187,10 +175,7 @@ impl Gic {
         unsafe {
             asm!("dsb", options(nostack, preserves_flags));
         }
-        mmio::write(
-            dist(GICD_SGIR),
-            (1 << (SGIR_TARGET_SHIFT + target as u32)) | u32::from(id),
-        );
+        mmio::write(dist(GICD_SGIR), (1 << (SGIR_TARGET_SHIFT + target as u32)) | u32::from(id));
     }
 
     /// The ID of the highest priority interrupt pending for this core, without taking it.

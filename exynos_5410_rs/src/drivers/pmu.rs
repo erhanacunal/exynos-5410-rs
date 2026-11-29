@@ -79,11 +79,7 @@ pub(crate) const CORE_LOCAL_PWR_EN: u32 = 3;
 /// MPIDR cluster 0 are PMU cores 0-3 and those of cluster 1 PMU cores 4-7; before it, the other
 /// way round.
 pub fn core_index(cluster: usize, cpu: usize, chip_revision: u8) -> usize {
-    let second_half = if chip_revision >= crate::chipid::REV_1_0 {
-        cluster != 0
-    } else {
-        cluster == 0
-    };
+    let second_half = if chip_revision >= crate::chipid::REV_1_0 { cluster != 0 } else { cluster == 0 };
     cpu + if second_half { 4 } else { 0 }
 }
 

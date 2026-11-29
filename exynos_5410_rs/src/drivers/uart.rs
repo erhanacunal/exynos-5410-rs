@@ -213,11 +213,7 @@ impl Uart {
     /// short timeout for fewer (`UCON` level interrupt, receive timeout; `UINTM` receive
     /// unmasked; the kernel's `S3C2410_UCON_DEFAULT`). The other interrupts stay masked.
     pub fn enable_rx_interrupt(&self) {
-        mmio::modify(
-            self.reg(UCON),
-            0,
-            UCON_RX_IRQ_MODE | UCON_RX_TIMEOUT | UCON_RX_LEVEL,
-        );
+        mmio::modify(self.reg(UCON), 0, UCON_RX_IRQ_MODE | UCON_RX_TIMEOUT | UCON_RX_LEVEL);
         mmio::write(self.reg(UINTM), INT_ALL & !INT_RX);
         mmio::write(self.reg(UINTP), INT_ALL);
     }

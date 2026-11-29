@@ -91,12 +91,7 @@ macro_rules! entry {
             #[unsafe(no_mangle)]
             extern "C" fn __exynos_main(r0: u32, r1: u32, r2: u32, load_addr: u32) -> ! {
                 let main: fn($crate::BootArgs) -> ! = $main;
-                main($crate::BootArgs {
-                    r0,
-                    r1,
-                    r2,
-                    load_addr,
-                })
+                main($crate::BootArgs { r0, r1, r2, load_addr })
             }
         };
     };

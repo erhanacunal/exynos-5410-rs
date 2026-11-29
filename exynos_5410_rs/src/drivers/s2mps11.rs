@@ -103,9 +103,7 @@ impl Default for S2mps11 {
 impl S2mps11 {
     /// The GT-I9500's PMIC, on [`soc::PMIC_I2C`].
     pub const fn new() -> Self {
-        Self {
-            bus: Hsi2c::new(soc::PMIC_I2C),
-        }
+        Self { bus: Hsi2c::new(soc::PMIC_I2C) }
     }
 
     /// The bus it is on.
@@ -132,23 +130,14 @@ impl S2mps11 {
 
     /// Decodes LDO `number`'s control register value `raw`.
     pub fn decode_ldo(number: u8, raw: u8) -> Ldo {
-        let (step, max) = if FINE_LDOS.contains(&number) {
-            (25, 2375)
-        } else {
-            (50, 3950)
-        };
+        let (step, max) = if FINE_LDOS.contains(&number) { (25, 2375) } else { (50, 3950) };
         let mode = match raw >> 6 {
             0 => Mode::Off,
             1 => Mode::OnWithPwren,
             2 => Mode::LowPower,
             _ => Mode::On,
         };
-        Ldo {
-            number,
-            raw,
-            mode,
-            millivolts: (800 + u32::from(raw & 0x3F) * step).min(max),
-        }
+        Ldo { number, raw, mode, millivolts: (800 + u32::from(raw & 0x3F) * step).min(max) }
     }
 
     /// The state of LDO `number`, 1 to [`LDOS`].
@@ -158,10 +147,7 @@ impl S2mps11 {
     /// If `number` is out of range.
     pub fn ldo(&self, number: u8) -> Result<Ldo, hsi2c::Error> {
         assert!((1..=LDOS).contains(&number));
-        Ok(Self::decode_ldo(
-            number,
-            self.read(REG_L1CTRL + number - 1)?,
-        ))
+        Ok(Self::decode_ldo(number, self.read(REG_L1CTRL + number - 1)?))
     }
 
     /// Sets LDO `number`'s mode, keeping its voltage (`s2mps11_reg_enable` /
@@ -176,21 +162,14 @@ impl S2mps11 {
     /// If `number` is out of range.
     pub fn set_ldo_mode(&self, number: u8, mode: Mode) -> Result<Ldo, hsi2c::Error> {
         let ldo = self.ldo(number)?;
-        self.write(
-            REG_L1CTRL + number - 1,
-            (ldo.raw & 0x3F) | (mode.bits() << 6),
-        )?;
+        self.write(REG_L1CTRL + number - 1, (ldo.raw & 0x3F) | (mode.bits() << 6))?;
         self.ldo(number)
     }
 
     /// The voltage selector (bits 0-5) of LDO `number` for `millivolts`, rounded down to its
     /// step; `None` below 0.8 V or above its range.
     pub fn ldo_selector(number: u8, millivolts: u32) -> Option<u8> {
-        let (step, max) = if FINE_LDOS.contains(&number) {
-            (25, 2375)
-        } else {
-            (50, 3950)
-        };
+        let (step, max) = if FINE_LDOS.contains(&number) { (25, 2375) } else { (50, 3950) };
         if !(800..=max).contains(&millivolts) {
             return None;
         }

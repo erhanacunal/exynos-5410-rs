@@ -148,10 +148,7 @@ pub fn state() -> State {
 impl Vibrator {
     /// The motor, not yet set up; strength [`DEFAULT_STRENGTH`].
     pub const fn new() -> Self {
-        Self {
-            strength: DEFAULT_STRENGTH,
-            running: false,
-        }
+        Self { strength: DEFAULT_STRENGTH, running: false }
     }
 
     /// Sets everything up with the motor stopped, as the kernel's probe and `haptic_work`'s
@@ -180,12 +177,7 @@ impl Vibrator {
         };
         PWM.config(PERIOD_NS, duty_ns(self.strength))?;
         PWM_PIN.set_function(PWM_FUNCTION, Pull::None);
-        chip.update(
-            max77803::PMIC_ADDRESS,
-            max77803::REG_LSCNFG,
-            0,
-            LSCNFG_HAPTIC,
-        )?;
+        chip.update(max77803::PMIC_ADDRESS, max77803::REG_LSCNFG, 0, LSCNFG_HAPTIC)?;
         chip.write(max77803::HAPTIC_ADDRESS, haptic::REG_CONFIG2, CONFIG2)?;
         self.running = false;
         Ok(info)
@@ -214,17 +206,8 @@ impl Vibrator {
             return Ok(());
         }
         let chip = Max77803::new();
-        chip.update(
-            max77803::PMIC_ADDRESS,
-            max77803::REG_LSCNFG,
-            LSCNFG_HAPTIC,
-            LSCNFG_HAPTIC,
-        )?;
-        chip.write(
-            max77803::HAPTIC_ADDRESS,
-            haptic::REG_CONFIG2,
-            CONFIG2 | haptic::MOTOR_EN,
-        )?;
+        chip.update(max77803::PMIC_ADDRESS, max77803::REG_LSCNFG, LSCNFG_HAPTIC, LSCNFG_HAPTIC)?;
+        chip.write(max77803::HAPTIC_ADDRESS, haptic::REG_CONFIG2, CONFIG2 | haptic::MOTOR_EN)?;
         PWM.config(PERIOD_NS, duty_ns(self.strength))?;
         PWM.start();
         self.running = true;
@@ -238,29 +221,15 @@ impl Vibrator {
     /// Stops the motor: LDO14, the PWM, then the haptic driver. Tries every step even when one
     /// fails, and returns the first error.
     pub fn off(&mut self) -> Result<(), Error> {
-        let supply = S2mps11::new()
-            .set_ldo_mode(LDO_MOTOR, Mode::Off)
-            .map_err(Error::from)
-            .and_then(|supply| {
-                if supply.mode == Mode::Off {
-                    Ok(())
-                } else {
-                    Err(Error::Supply(supply))
-                }
-            });
+        let supply = S2mps11::new().set_ldo_mode(LDO_MOTOR, Mode::Off).map_err(Error::from).and_then(
+            |supply| if supply.mode == Mode::Off { Ok(()) } else { Err(Error::Supply(supply)) },
+        );
         PWM.stop();
         let chip = Max77803::new();
-        let lscnfg = chip.update(
-            max77803::PMIC_ADDRESS,
-            max77803::REG_LSCNFG,
-            0,
-            LSCNFG_HAPTIC,
-        );
+        let lscnfg = chip.update(max77803::PMIC_ADDRESS, max77803::REG_LSCNFG, 0, LSCNFG_HAPTIC);
         let config2 = chip.write(max77803::HAPTIC_ADDRESS, haptic::REG_CONFIG2, CONFIG2);
         self.running = false;
-        supply
-            .and(lscnfg.map(|_| ()).map_err(Error::from))
-            .and(config2.map_err(Error::from))
+        supply.and(lscnfg.map(|_| ()).map_err(Error::from)).and(config2.map_err(Error::from))
     }
 
     /// Runs the motor for `ms` milliseconds, waiting meanwhile.

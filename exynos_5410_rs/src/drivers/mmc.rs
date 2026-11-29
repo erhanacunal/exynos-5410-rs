@@ -152,13 +152,7 @@ impl Command {
             Self::ReadSingleBlock => (17, CMD_DAT_EXP),
             Self::ReadMultipleBlock => (18, CMD_DAT_EXP | CMD_SEND_STOP),
         };
-        index
-            | extra
-            | CMD_START
-            | CMD_USE_HOLD_REG
-            | CMD_PRV_DAT_WAIT
-            | CMD_RESP_EXP
-            | CMD_RESP_CRC
+        index | extra | CMD_START | CMD_USE_HOLD_REG | CMD_PRV_DAT_WAIT | CMD_RESP_EXP | CMD_RESP_CRC
     }
 }
 
@@ -284,15 +278,8 @@ impl Mmc {
         mmio::write(INTMASK, 0);
         mmio::modify(CTRL, CTRL_USE_IDMAC | CTRL_DMA_ENABLE | CTRL_INT_ENABLE, 0);
         mmio::modify(BMOD, BMOD_IDMAC_ENABLE, 0);
-        let offset = if mmio::read(VERID) & 0xFFFF < VERID_240A {
-            FIFO_OFFSET
-        } else {
-            FIFO_240A_OFFSET
-        };
-        Ok(Self {
-            fifo: soc::MMC0_BASE + offset,
-            fifo_64: hdata == HDATA_64,
-        })
+        let offset = if mmio::read(VERID) & 0xFFFF < VERID_240A { FIFO_OFFSET } else { FIFO_240A_OFFSET };
+        Ok(Self { fifo: soc::MMC0_BASE + offset, fifo_64: hdata == HDATA_64 })
     }
 
     /// Whether the FIFO is 64 bits wide, rather than 32.
@@ -325,17 +312,10 @@ impl Mmc {
     /// Reads whole blocks into `buffer` from block `lba` of the user area. Addresses by block,
     /// as every card over 2 GiB does.
     pub fn read_blocks(&self, lba: u32, buffer: &mut [u8]) -> Result<(), Error> {
-        if buffer.is_empty()
-            || !buffer.len().is_multiple_of(BLOCK_SIZE)
-            || buffer.len() > u32::MAX as usize
-        {
+        if buffer.is_empty() || !buffer.len().is_multiple_of(BLOCK_SIZE) || buffer.len() > u32::MAX as usize {
             return Err(Error::BadLength);
         }
-        let command = if buffer.len() == BLOCK_SIZE {
-            Command::ReadSingleBlock
-        } else {
-            Command::ReadMultipleBlock
-        };
+        let command = if buffer.len() == BLOCK_SIZE { Command::ReadSingleBlock } else { Command::ReadMultipleBlock };
         self.transfer(command, lba, buffer)
     }
 

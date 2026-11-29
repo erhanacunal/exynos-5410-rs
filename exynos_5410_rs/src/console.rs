@@ -70,10 +70,7 @@ impl Locked {
                 hint::spin_loop();
             }
         }
-        Self {
-            irq_was_masked,
-            reentered,
-        }
+        Self { irq_was_masked, reentered }
     }
 }
 

@@ -154,12 +154,7 @@ impl TouchKey {
         mct.delay_ms(POWER_UP_MS);
         let mut data = [0u8; 3];
         BUS.write_read(ADDRESS, &[KEYCODE_REG], &mut data)?;
-        let mut info = Info {
-            firmware: data[1],
-            module: data[2],
-            dual: None,
-            dual_flag: 0,
-        };
+        let mut info = Info { firmware: data[1], module: data[2], dual: None, dual_flag: 0 };
         self.multi = info.firmware > MULTI_FIRMWARE;
         if self.multi {
             let mut command = [0u8; 4];
@@ -172,10 +167,7 @@ impl TouchKey {
                 }
                 mct.delay_ms(50);
                 let mut flag = [0u8];
-                if BUS
-                    .write_read(ADDRESS, &[DUAL_FLAG_REG], &mut flag)
-                    .is_err()
-                {
+                if BUS.write_read(ADDRESS, &[DUAL_FLAG_REG], &mut flag).is_err() {
                     mct.delay_ms(30);
                     continue;
                 }
@@ -209,10 +201,7 @@ impl TouchKey {
         if on {
             set_supply(&pmic, LDO_LED, Mode::On)?;
         }
-        BUS.write(
-            ADDRESS,
-            &[KEYCODE_REG, if on { CMD_LED_ON } else { CMD_LED_OFF }],
-        )?;
+        BUS.write(ADDRESS, &[KEYCODE_REG, if on { CMD_LED_ON } else { CMD_LED_OFF }])?;
         if !on {
             set_supply(&pmic, LDO_LED, Mode::Off)?;
         }
@@ -233,12 +222,7 @@ impl TouchKey {
             for (i, key) in [Key::Menu, Key::Back].into_iter().enumerate() {
                 match (byte >> (2 * i)) & 3 {
                     1 => events[i] = Some(Event { key, pressed: true }),
-                    2 => {
-                        events[i] = Some(Event {
-                            key,
-                            pressed: false,
-                        })
-                    }
+                    2 => events[i] = Some(Event { key, pressed: false }),
                     _ => {}
                 }
             }
@@ -248,10 +232,7 @@ impl TouchKey {
                 2 => Key::Back,
                 _ => return events,
             };
-            events[0] = Some(Event {
-                key,
-                pressed: byte & 0x8 == 0,
-            });
+            events[0] = Some(Event { key, pressed: byte & 0x8 == 0 });
         }
         events
     }

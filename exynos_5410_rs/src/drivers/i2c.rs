@@ -157,14 +157,7 @@ impl I2c {
     /// Sets the ACK enable. A pending flag read as 1 is written back as 1, which leaves it.
     fn set_ack(&self, on: bool) {
         let con = self.read_reg(IICCON);
-        self.write_reg(
-            IICCON,
-            if on {
-                con | CON_ACKEN
-            } else {
-                con & !CON_ACKEN
-            },
-        );
+        self.write_reg(IICCON, if on { con | CON_ACKEN } else { con & !CON_ACKEN });
     }
 
     fn stop(&self, mode: u32) {

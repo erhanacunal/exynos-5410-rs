@@ -158,10 +158,7 @@ fn set_supply(pmic: &S2mps11, number: u8, mode: Mode) -> Result<(), Error> {
 impl Touch {
     /// The GT-I9500's touch controller on I2C0.
     pub const fn new() -> Self {
-        Self {
-            bus: I2c::new(0),
-            page: Cell::new(None),
-        }
+        Self { bus: I2c::new(0), page: Cell::new(None) }
     }
 
     /// The bus.
@@ -300,11 +297,7 @@ impl Touch {
 
     /// Reads the finger slots (`synaptics_rmi4_f12_abs_report`); returns how many are down.
     /// A slot with a status but no width is left out, as the kernel does.
-    pub fn read_fingers(
-        &self,
-        f12: &F12,
-        fingers: &mut [Finger; MAX_FINGERS],
-    ) -> Result<usize, Error> {
+    pub fn read_fingers(&self, f12: &F12, fingers: &mut [Finger; MAX_FINGERS]) -> Result<usize, Error> {
         let mut raw = [0u8; MAX_FINGERS * F12_FINGER_SIZE];
         let length = f12.fingers * F12_FINGER_SIZE;
         if length > 0 {

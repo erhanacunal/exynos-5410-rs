@@ -69,7 +69,7 @@ GPUs took teams years). Phases, each a stopping point:
 - **G1 (weeks): look at real traffic.** Get the stock SYSTEM image (the user's choice where
   from), find `pvrsrvinit` and the microkernel in it, and the init scripts; on stock Android,
   dump compiled shaders. Decide from what is there whether G2 is worth it. A `system.img`
-  (Android sparse format, 2.5 GB) is now in `E:epo\galaxy_s4`; the phone's own SYSTEM
+  (Android sparse format, 2.5 GB) is now in `E:\repo\galaxy_s4`; the phone's own SYSTEM
   partition (2764 MiB) can also be read with `drivers::mmc`.
 - **G2 (months): first triangle.** Microkernel loaded, MMU page tables, one kick of a hand-built
   control stream with harvested shaders.

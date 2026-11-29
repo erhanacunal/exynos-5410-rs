@@ -40,7 +40,7 @@ cite its files.
     commands only, polled), the GUID partition table, zlib's CRC-32
   - `drivers::{dw_mmc, sdio, bcm4335}`: DW MMC channel 1 set up from reset as an SDIO host
     (polled), the SDIO card protocol, and the BCM4335 WiFi chip's power, card start, backplane,
-    ID and cores (no firmware yet)
+    ID and cores (no firmware yet), 1 or 4 bits up to 12 MHz
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
   ATAGS, PMU core states, keys), then turns the MMU on and measures memory
@@ -350,6 +350,27 @@ core 1 started in 269 us
 - The first MiB of EFS, m9kefs1-3, CARRIER, PARAM, RECOVERY, RADIO and PERSDATA reads the same as
   the dumps in `galaxy_s4` (zlib CRC-32). BOOT's is `uart_boot.img` padded with zeros, as
   flashed.
+
+`wifi_test`:
+
+- SBOOT leaves the WiFi chip off (`WLAN_EN` GPJ2(2) an input, low), its SDIO pins inputs, and
+  DW MMC channel 1's gate open but the controller unused. Powered as the kernel does (`BT_EN`
+  raised 100 ms first, the B0 workaround), the card answers `CMD5` (OCR 0xffff00, 3 functions)
+  and `CMD3` (address 1); the CIS gives vendor 0x02d0 (Broadcom), device 0x4335.
+- The chip ID register reads 0x16014335: a BCM4335, revision 1 (B0, so `bcmdhd_sta.bin`, not
+  `_a0`), on an AXI backplane. Its core table lists 8 cores, among them chip common (rev 43),
+  802.11 (rev 44), the ARM Cortex-R4 (0x83e, rev 1) and the SDIO core (rev 15); no internal
+  memory core, the R4 has its own RAM.
+- The card clock from the 24 MHz crystal: 400 kHz and 12 MHz, 1 and 4 bits, all read the CCCR
+  by `CMD53` as `CMD52` does, and the chip ID.
+- 4 bits needs the channel's other pins as the kernel sets them, D4-D7 (GPD1(4-7)) on function
+  2 above all. With them inputs, as SBOOT leaves them, every 4-bit read starts four clocks early:
+  the bytes arrive two late after `ff f0`, with a data CRC and end-bit error. A trace of GPC1
+  through its `DAT` register (which shows the pads also on function 2) has the card sending a
+  clean block; `CLKSEL` phases, `UHS_REG`, `DDR200_RDDQS_EN` and pull-ups change nothing.
+- A byte-mode `CMD53` of 64 bytes from function 0 gets no data (its block size is the limit);
+  the host then refuses commands until it is reset, which it now does after any failed
+  transfer.
 
 `pmic_test`:
 

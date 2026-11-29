@@ -42,6 +42,7 @@ const STATUS: usize = 0x048;
 const FIFOTH: usize = 0x04C;
 const VERID: usize = 0x06C;
 const HCON: usize = 0x070;
+const UHS_REG: usize = 0x074;
 const BMOD: usize = 0x080;
 const CLKSEL: usize = 0x09C;
 
@@ -161,9 +162,9 @@ pub struct State {
     pub clksrc_mask_fsys: u32,
     #[allow(missing_docs)]
     pub clkdiv_fsys1: u32,
-    /// `VERID`, `HCON`, `CTRL`, `CLKENA`, `CLKDIV`, `CLKSEL`, `CTYPE`, `STATUS`; zeros if the gate
-    /// is closed.
-    pub registers: [u32; 8],
+    /// `VERID`, `HCON`, `CTRL`, `CLKENA`, `CLKDIV`, `CLKSEL`, `CTYPE`, `STATUS`, `UHS_REG`; zeros
+    /// if the gate is closed.
+    pub registers: [u32; 9],
 }
 
 /// One DW MMC channel used as a host this code sets up.
@@ -172,6 +173,7 @@ pub struct DwMmc {
     base: usize,
     channel: u8,
     clksel: u32,
+    uhs: u32,
 }
 
 fn wait(mut ready: impl FnMut() -> bool) -> bool {
@@ -192,7 +194,21 @@ impl DwMmc {
             base: soc::MMC0_BASE + 0x1_0000,
             channel: 1,
             clksel: WIFI_CLKSEL,
+            uhs: 0,
         }
+    }
+
+    /// The same channel with another `CLKSEL` (sample phase bits 0-2, drive phase 16-18, divider
+    /// 24-26) for [`init`](Self::init) to write.
+    pub const fn with_clksel(self, clksel: u32) -> Self {
+        Self { clksel, ..self }
+    }
+
+    /// The same channel with a `UHS_REG` (bit 0: 1.8 V signalling, which the kernel sets for this
+    /// channel since its capabilities name UHS modes; bit 16: DDR) for [`init`](Self::init) to
+    /// write.
+    pub const fn with_uhs(self, uhs: u32) -> Self {
+        Self { uhs, ..self }
     }
 
     fn reg(&self, offset: usize) -> usize {
@@ -207,10 +223,10 @@ impl DwMmc {
     pub fn state(&self) -> State {
         let gate_open = mmio::read(CLKGATE_IP_FSYS) & self.gate_bit() != 0;
         let registers = if gate_open {
-            [VERID, HCON, CTRL, CLKENA, CLKDIV, CLKSEL, CTYPE, STATUS]
+            [VERID, HCON, CTRL, CLKENA, CLKDIV, CLKSEL, CTYPE, STATUS, UHS_REG]
                 .map(|r| mmio::read(self.reg(r)))
         } else {
-            [0; 8]
+            [0; 9]
         };
         State {
             gate_open,
@@ -252,6 +268,7 @@ impl DwMmc {
         mmio::write(self.reg(TMOUT), u32::MAX);
         mmio::write(self.reg(FIFOTH), FIFOTH_DEFAULT);
         mmio::write(self.reg(CLKSEL), self.clksel);
+        mmio::write(self.reg(UHS_REG), self.uhs);
         mmio::write(self.reg(CLKSRC), 0);
         mmio::write(self.reg(CTYPE), 0);
         mmio::write(self.reg(PWREN), 1);

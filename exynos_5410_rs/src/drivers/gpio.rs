@@ -36,6 +36,9 @@ pub const GPB3: Bank = Bank::at(soc::GPIO_RT_BASE + 0xC0);
 /// clock pin 0, command pin 1, data pins 3-6 (`GPIO_WLAN_SDIO_*`, function 2,
 /// `gpio-exynos5410-3g-rev00.h:63-74`).
 pub const GPC1: Bank = Bank::at(soc::GPIO_RT_BASE + 0x120);
+/// GPD1, "right top" +0x180 (after GPC2 and GPM5): pin 1 is set to function 2 for DW MMC
+/// channel 1 by the kernel's `exynos_dwmci1_cfg_gpio`, pins 4-7 are its data lines 4-7.
+pub const GPD1: Bank = Bank::at(soc::GPIO_RT_BASE + 0x180);
 /// GPF1, "right top" +0x200: pin 6 enables the panel's MIPI 1.8 V (`GPIO_MIPI_18V_EN`).
 pub const GPF1: Bank = Bank::at(soc::GPIO_RT_BASE + 0x200);
 /// GPG0, "right top" +0x220: pin 6 is `GPIO_OLED_ID`.

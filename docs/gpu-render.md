@@ -1,0 +1,372 @@
+# SGX544MP3: a render (TA and 3D kick)
+
+What the userspace driver builds so that the microkernel runs the tile accelerator (TA) and
+then the 3D (ISP/TSP/USSE pixel) pass over a frame, and what bare metal has to build in its
+place. The microkernel itself is loaded as in [gpu-srvinit.md](gpu-srvinit.md).
+
+Sources: the stock `libsrv_um.so` (render contexts, render targets, the parameter buffer,
+`SGXKickTA`) and `libGLESv2_POWERVR_SGX544_115.so` (what goes into a kick for a frame), read
+with Ghidra; both carry full DWARF. The structure layouts below are printed from the DWARF by
+`tools/dwarf_structs.py` (`python -I tools/dwarf_structs.py <lib.so> NAME --deep`); their
+sizes match the `sSGXStructSizes` that `SGXInit` hands the kernel (CMDTA 0x518, CMDTA shared
+0x468, 3D registers 0x104, HWPBDESC 0x3c, HWRENDERCONTEXT 0x5c, HWRENDERDETAILS 0x49c,
+HWRTDATA 0x74, HWRTDATASET 0x8c).
+
+## The path of a kick
+
+1. The client writes an `SGXMKIF_CMDTA` (0x518 bytes, plus 8 per 3D register update,
+   rounded up to 64) into the render context's own **TA CCB** (a circular buffer of
+   commands in GPU memory, separate from the kernel CCB) and advances that CCB's write offset.
+2. The kernel (`SGXDoKickKM`, `sgxkick.c`) fills the command's `sShared` part (sync objects,
+   status values; at CMDTA + 0x50) and sets `sShared.ui32CtrlFlags |=
+   SGXMKIF_CMDTA_CTRLFLAGS_READY` (1).
+3. The kernel puts an `SGXMKIF_CMD_TA` command in the kernel CCB: `ui32Data[1]` = the device
+   virtual address of the `SGXMKIF_HWRENDERCONTEXT`; the rest of `ui32Data` is 0. The
+   microkernel finds the TA CCB from the render context (`sTACCBBaseDevAddr`,
+   `sTACCBCtlDevAddr`).
+4. `bLastInScene` (bit 1 of the command's `ui32Flags`) means the scene is complete: after the
+   TA, the 3D render of it follows.
+
+## `SGXMKIF_CMDTA` as `SGXKickTA` fills it
+
+| Offset | Field | Value |
+|---|---|---|
+| 0x000 | `ui32Size` | (0xa3 + number of 3D register updates) × 8, then rounded up to 64 |
+| 0x004 | `ui32Flags` | see below |
+| 0x008 | `aui32SpecObject[3]` | from the kick (`SGX_KICKTA_COMMON.aui32SpecObject`) |
+| 0x014 | `ui32NumVertexPartitions` | (render context's vertex partitions, 3 if 0) << 26 |
+| 0x018 | `ui32SPMNumVertexPartitions` | 0x0c000000 |
+| 0x01c | `ui32RenderFlags` | see below |
+| 0x020 | `ui32FrameNum` | the kick's frame number |
+| 0x024 | `sHWPBDescDevVAddr` | the parameter buffer's `SGXMKIF_HWPBDESC` |
+| 0x028 | `sHWPBDescUpdate` | 0 |
+| 0x038 | `sHWRenderDetailsDevAddr` | the render details in use |
+| 0x03c | `sHWDstSyncListDevAddr` | 0 without a destination sync list |
+| 0x040 | `sHWRTDataSetDevAddr` | the RT data set |
+| 0x044 | `sHWRTDataDevAddr` | RT data set + 0x18 + 0x74 × selected RT data |
+| 0x048 | `ui32VisTestCount` | with visibility tests only |
+| 0x04c | `ui32Num3DRegs` | 3D register updates appended at 0x510 |
+| 0x050 | `sShared` | the kernel's (`SGXMKIF_CMDTA_SHARED`, 0x468) |
+| 0x4b8 | `sTARegs.ui32TEAA` | 0x80000000 with 2 samples in X, 0x40000000 in Y |
+| 0x4bc | `ui32TEMTile1` | `MTileNumber << 31 \| MTileX1 << 22 \| MTileX2 << 12 \| MTileX3` |
+| 0x4c0 | `ui32TEMTile2` | `MTileY1 << 22 \| MTileY2 << 12 \| MTileY3` |
+| 0x4c4 | `ui32TEScreen` | `ScreenXMax \| ScreenYMax << 12` |
+| 0x4c8 | `ui32TEMTileStride` | `MTileStride` |
+| 0x4cc | `ui32TEPSG` | 0x800000 (kick flags 0x200 or 0x800 without 1) or 0x400000 (with 1), else 0; `\| 0x80000` with the context's reg flag 2; `\| 0x2000000` with `ZLSCtl` bit 20 |
+| 0x4d0 | `ui32VDMCtrlStreamBase` | the kick's `sTABufferCtlStreamBase` |
+| 0x4d4 | `ui32MTECtrl` | the kick's `ui32MTECtrl` |
+| 0x4d8 | `aui32TEPSGRgnBase[3]` | the selected RT data's region headers, one per core |
+| 0x4e4 | `aui32TETPCBase[3]` | the RT data set's tail pointers, one per core |
+| 0x4f0 | `ui32MTEWCompare` | 0x358637bd (1e-6 as a float) |
+| 0x4f4 | `ui32MTEWClamp` | 0x358637bd |
+| 0x4f8 | `ui32MTEScreen` | `(width − 1) \| (height − 1) << 12` |
+| 0x4fc | `ui32USELDRedirect` | the kick's |
+| 0x500 | `ui32USESTRange` | the kick's |
+| 0x504 | `ui32BIFTAReqBase` | a parameter buffer base address `& 0xfff00000` |
+| 0x508 | `ui32MTEFixedPoint` | 1 above 2048 pixels in either direction, else 0 |
+| 0x50c | `ui32MTEMSCtrl` | the RT data set's `ui32MTEMultiSampleCtl` |
+| 0x510 | `s3DRegUpdates[]` | {address in the HW render details, value} for each 3D register that changed since the last kick |
+
+`ui32Flags`, from the kick's `ui32KickFlags` (*K*): bit 0 when the kick takes new render
+details (*K* & 4, the start of a render); 0xc when *K* & 0x90 = 0x10, 4 if also *K* & 0x100;
+2 when *K* & 0xa00 (the scene ends here: `bLastInScene`); 0x40, 0x20, 0x10, 0x80, 0x1000
+from *K* bits 16, 17, 18, 25, 29; 0x400 from *K* bit 23. `bFirstKickOrResume` = flags & 5.
+
+`ui32RenderFlags`: 0x80 (*K* bit 19), 0x100 (bit 20), 1 unless *K* & 2, 2 (*K* & 0x800), 8
+(*K* & 0x3000), 0x10 unless *K* & 0x5008 = 8, 0x1000 (*K* & 0x400), 0x800 (bit 26); with
+*K* & 0xa00 also 0x400 (0x404 with *K* & 0x8000) and the frame number << 14; with
+visibility tests (*K* & 0x20) 0x20, and 0x40 unless *K* & 0x40; 0x200 with a TA/3D
+dependency (*K* bit 24).
+
+### The 3D registers (`SGXMKIF_HWRENDERDETAILS.s3DRegs`) at the start of a render
+
+| Field | Value |
+|---|---|
+| `aui32VisRegBase[i]` | visibility test results + i × count × 4, or 0 |
+| `ui32BIF3DReqBase` | the parameter buffer base `& 0xfff00000` (as `ui32BIFTAReqBase`) |
+| `ui32BIFZLSReqBase` | the lowest of the depth/stencil load/store addresses, `& 0xfff00000` (the parameter base without them) |
+| `ui32PixelBE` | the kick's `ui32PixelBE \| 0x80` |
+| `ui32ISPIPFMisc` | `ui32ISPValidId \| ui32ISPIPFMisc` |
+| `ui323DAAMode` | the RT data set's |
+| `ui32ISPDBias` | the kick's |
+| `ui324KRender` | 1 above 2048 pixels, else 0 |
+| `aui32ISPRgnBase[3]` | the selected RT data's region headers |
+| `ui32ISPRgn` | the size of core 0's region header buffer |
+| `ui32ISPMTile` | `MTileStride` |
+| `ui32ISPMTile1` / `2` | as `ui32TEMTile1` / `2` |
+| `ui32DoublePixelPartitions`, `ui32ISPPerpendicular`, `ui32ISPCullValue`, `ui32ISPZLSCtl`, `ui32ISPBgObjDepth` | the kick's |
+| `ui32ISPOGLMode` | the RT data set's flags & 1 |
+| `aui32ZLSExtZRgnBase[3]` | the next RT data's core 0 region headers |
+| `ui32ISPZLoadBase` etc. | each address − `ui32BIFZLSReqBase`, `& ~0xf` (`\| 1` for separate stencil) |
+| `ui32ISPBgObj` | `ui32ISPSceneBGObj \| ui32ISPBGObj` |
+| `ui32ISPBgObjTag` | the RT data's `ui32BGObjPtr1` |
+| `ui32ISPMultisampleCtl`, `2` | the RT data set's |
+| `ui32ISPTAGCtrl` | (2 if the context forces PT off, else 0) `\|` (threshold << 4, or 8 without one) |
+| `ui32PDSPPState` | 1 without a triangle split threshold |
+| `ui32TSPConfig` | 0x10 |
+| `ui32EDMPixelPDSExec`, `Data`, `Info` | the kick's `ui32EDMPixelPDSAddr`, `DataSize`, `Info`: the pixel event (end of tile) PDS program |
+| filters, CSC, TPU luma | the kick's |
+
+`HWRenderDetails.ui32NumPixelPartitions` = context pixel partitions << 22, or 0x2000000.
+The registers are copied into the HW render details (first 0x104 bytes) at the start of a
+render; later kicks of the same render send only the changes, as `s3DRegUpdates`.
+
+## Memory flags and heaps
+
+`PVRSRV_MEM_*` (`include4/services.h`): READ 1, WRITE 2, CACHE_CONSISTENT 4, NO_SYNCOBJ 8,
+EDM_PROTECT 0x40. The kernel's `mmu.c` turns CACHE_CONSISTENT into PTE bit 0x8 and
+EDM_PROTECT into 0x10; no WRITE gives a read-only page. The values used below:
+
+| Flags | Meaning | `sgx_mem` |
+|---|---|---|
+| 0x0b | read, write, no sync object: plain pages | `PLAIN` |
+| 0x0f | and cache consistent | `CONSISTENT` |
+| 0x4b | and EDM protect (only the microkernel writes) | `PROTECTED` |
+| 0x4f | both | `KERNEL` |
+
+Heaps (`ui32HeapID & 0xffffff`, `sgxapi_km.h`): 0 general (0x10000000), 1 TA data
+(0xe2000000), 3 kernel data (0xf4000000), 8 sync info (0xef000000), 10 per-context 3D
+parameters (0xd2000000, the parameter buffer). With heap 10 present the PB is per context,
+and the kernel never touches it (`pb.c` serves only the shared PB).
+
+## The render context (`SGXCreateRenderContext`)
+
+In this order:
+
+1. The per-context parameter buffer (below), of at least 0x40000 bytes (the `PBSize` app
+   hint, in pages, overrides it).
+2. The TA CCB (`CreateCCB(0x10000, 0x40, 0x688)`): kernel data heap, 0x4f, 0x10000 + 0x688
+   bytes (the overrun area: a command never wraps), aligned 0x1000; its control, 8 bytes
+   (+0 write offset, written by the host; +4 read offset, written by the microkernel), 0x4f,
+   zeroed.
+3. The TA/3D dependency sync object (heap 8, 4 bytes). Only kicks with flags 0x1800000 use
+   it: bare metal goes without, and the microkernel accepts that.
+4. VDM snapshot buffers, a master one and one per core: general heap, 0xb, 0x1f0 bytes; the
+   MTE state flush buffer, 0x64 bytes; the secondary attribute save buffer,
+   `((MaxSACount + 0x10) & ~0xf) × 4` = 0x840 bytes for 0x200.
+5. The visibility test result buffer (heap 8, 0x4b, 32 × 4 bytes), only with visibility tests.
+6. `SGXMKIF_HWRENDERCONTEXT` (0x5c bytes). The kernel allocates it (kernel data heap, 0x4f,
+   aligned 32), copies the host's copy in, and writes the page directory's physical address
+   at +0x08.
+
+| Offset | Field | Value |
+|---|---|---|
+| 0x00 | `sCommon.ui32Flags` | 0x21 (1, and 0x20 for a per-context PB) |
+| 0x04 | `sCommon.ui32Priority` | 1 |
+| 0x08 | `sCommon.ui32PDDevPAddr` | the page directory's physical address |
+| 0x0c | `sTACCBBaseDevAddr` | the TA CCB |
+| 0x10 | `sTACCBCtlDevAddr` | its control |
+| 0x14 | `ui32TACount` | 0 |
+| 0x18 | `sHWPBDescDevVAddr` | the HW PB descriptor |
+| 0x1c | `sMasterVDMSnapShotBufferDevAddr` | master snapshot >> 4 |
+| 0x20, 0x24, 0x28 | `sVDMSnapShotBufferDevAddr[3]` | each core's snapshot >> 4 |
+| 0x2c | `sMTEStateFlushDevAddr` | MTE flush buffer `& ~0xf` |
+| 0x30 | `sSABufferDevAddr` | SA buffer |
+| 0x34 | `ui32SABufferStride` | SA buffer size / 3 (0x2c0) |
+| 0x38–0x54 | render lists | 0: the microkernel's |
+| 0x58 | `ui32PID` | any (diagnostic) |
+
+Nothing registers the context with the microkernel: it learns it from each TA command. To
+destroy it: `SGXMKIF_CMD_CLEANUP` with `ui32Data[0]` = 2 (`PVRSRV_CLEANUPCMD_RC`; 1 for an
+RT data set, 5 for a PB), `ui32Data[1]` = its address, then wait for
+`HostCtl.ui32CleanupStatus` bit 0.
+
+### The per-context parameter buffer (`CreatePerContextPB`)
+
+1. `SGXMKIF_HWPBDESC` (0x3c): kernel data heap, 0xf, aligned 0x20, zeroed.
+2. `SGXMKIF_HWPBBLOCK` (0x10): kernel data heap, 0xf.
+3. The parameter memory: PB heap, 0xb, size + 0x22000, aligned 0x1000. *N* = its pages;
+   Head = its first page's index from the heap base, Tail = Head + *N* − 1. Block: +0 *N*,
+   +4 Head (16 bits), +6 Tail, +8 the descriptor, +0xc 0 (next block). Descriptor +0x38: the
+   block.
+4. The EVM page table, the DPM's free list: PB heap, 0xb, 0x40000 bytes (a word for each page
+   of the 256 MiB heap). Entry[page] = next | prev << 16, a doubly linked list from Head to
+   Tail; the first prev and the last next are 0xffff. Only Head..Tail are written.
+5. Descriptor: +0x04 *N*; +0x08 and +0x18 the free list's head and tail (Tail << 16 | Head);
+   +0x0c and +0x1c (Tail − 1) << 16; +0x10 the EVM table; +0x28 TA threshold *N* + 0x10;
+   +0x2c, +0x30 ZLS and global thresholds (*N* − 0x22) & 0xfffff; +0x34 PDS threshold, the
+   smaller of those two less 0x100, or 0. +0x14 (pages allocated) and +0x20, +0x24 are the
+   microkernel's.
+
+For 0x40000 bytes: *N* = 0x62, head and tail 0x00610000, prev 0x00600000, thresholds 0x72,
+0x40, 0x40, 0.
+
+### The TA CCB in use
+
+There is room when `(size − 1 + read − write) & (size − 1)` exceeds the command. The client
+writes the command at the write offset and advances it (`(write + rounded size) & (size −
+1)`); the kernel then fills `sShared` and sets `READY` last, and only then sends the kernel
+CCB command. So the microkernel goes by `READY`, not by the write offset. Bare metal does
+the same with no kernel in between: the whole command, `READY` last, a barrier, the write
+offset, the RT data set's pending count + 1, the kernel CCB command.
+
+## The render target (`SGXAddRenderTarget`, `SetupRTDataSet`)
+
+`ui32RendersPerFrame` 1 gives 2 RT data, taken in turn. Tiles are 32 × 32 pixels. Macro
+tiles in mode 0 (always, unless the `MTModePixelThreshold` app hint is set): 2 × 2 of
+*X2* × *Y2* tiles, *X2* = (tiles across + 1) >> 1 rounded up to 4 (to 2 with 2× MSAA),
+*Y2* likewise; *X1* = *X3* = *X2*, *Y1* = *Y3* = *Y2*, `MTileNumber` 0; `MTileStride` =
+*X2* × *Y2*. (Mode 1, 4 × 4 macro tiles: *X1* = (tiles + 3) >> 2 rounded, *X2* = 2*X1*,
+*X3* = 3*X1*.) Below, *M* = macro tiles a side, *TX* × *TY* = tiles a macro tile, *W* =
+*M* × *TX*.
+
+Buffers once per RT data set:
+
+| What | Heap | Flags | Size | Contents |
+|---|---|---|---|---|
+| render details, 3 sets (`SGXMKIF_HWRENDERDETAILS`; +0x104 = an 8-byte lock's address, the lock in heap 8) | kernel data | 0xf | 0x49c | zeroed |
+| device sync lists, 3 (and a lock each) | kernel data | 0xf | 0x38 | zeroed; a kick may pass none |
+| pending count | kernel data | 0x4f | 4 | 0; + 1 for each kick |
+| `SGXMKIF_HWRTDATASET` | kernel data | 0x4f | 0x18 + 0x74 × RT data | below |
+| tail pointers, one per core | TA data | 0xb | *P* × *P* × 8, *P* the power of two ≥ max(*W*, *M* × *TY*) | zeroed |
+| context control, one per core | TA data | 0xb | 0x80 | zeroed |
+| context OTPM, one per core | TA data | 0xb | 0x90, aligned 0x100 | zeroed |
+| special object | PB heap | 0x4b | 0x200, aligned 0x1000 | below |
+| DPM PIM table | PB heap | 0xb | 0x100 | zeroed |
+
+and for each RT data:
+
+| What | Heap | Flags | Size | Contents |
+|---|---|---|---|---|
+| region headers, one per core | TA data | 0xb | `(M × TY × W × 12 + 0x10b) & ~0xff` | not initialised: the TE writes them at the start of the TA (measured: 0x04000400, an empty region, and `TE_RGNHDR_INIT_COMPLETE` in `EVENT_STATUS2`) |
+| context state | TA data | 0xb | 0x6e8 | zeroed |
+| last region LUT | kernel data | 0x4f | *M* × *M* × 12 | below |
+
+`SGXMKIF_HWRTDATASET`: +0 the pending count, +4 `ui32CompleteCount` 0 (the microkernel
+counts renders here), +8 `ui32MTileWidth` *W*, +0x14 the number of RT data, and from +0x18
+the RT data, 0x74 bytes each:
+
+| Offset | Field | Value |
+|---|---|---|
+| 0x00 | `sHWRenderContextDevAddr` | the render context |
+| 0x08 | `ui32LastMTIdx` | the last LUT index with bit 0 set |
+| 0x0c | `ui16NumMTs` | 4 (mode 0), 16 (mode 1) |
+| 0x10 | `ui32NumTileBlocksPerMT` | *TX* × *TY* >> 4 |
+| 0x14 | `ui32MTRegionArraySize` | *TX* × *TY* × 12 + 12 |
+| 0x18 | `sLastRgnLUTDevAddr` | the LUT |
+| 0x1c | `sRegionArrayDevAddr[3]` | the region headers |
+| 0x28 | `sLastRegionDevAddr[3]` | region headers + (the last LUT entry & ~1) |
+| 0x34 | `sBGObjBaseDevAddr` | the special object |
+| 0x38 | `sContextStateDevAddr` | the context state |
+| 0x3c | `sPIMTableDevAddr` | the PIM table |
+| 0x44, 0x50, 0x5c | context control, OTPM, tail pointers [3] | shared by the RT data |
+| 0x68 | `ui32TailSize` | *P* × *P* × 8 |
+| 0x6c | `sRTStatusDevAddr` | the address of +0x70 |
+| 0x70 | `ui32CommonStatus` | 0x10 (after a render, measured: 0x11) |
+
+The last region LUT, for macro tile column *mx* and row *my* (word *mx* × *M* + *my*): with
+(*lx*, *ly*) the macro tile's last on-screen tile within it and *MT* its index,
+`12 × (TX × (TY × MT + (ly & ~3)) + (lx & 3) + (lx & ~3) × 4 + (ly & 3) × 4)`, `| 1` if the
+macro tile's first tile is on screen. The order of tiles in a region header array: macro
+tiles column by column, in each rows of 4 × 4-tile blocks, in each block row by row.
+
+The special object (words): 0–2 0 (the microkernel takes the background object's PDS state
+from the command's `aui32SpecObject`, not from here: measured, they stay 0 and the render
+works); 3–8 for rotation 0: 0, 0, `BGObjUCoord` (1.0), 0, 0, 1.0; 9 2; 10 0; then three
+vertices, x | y << 16 in fixed point and z 1.0: `B << 16 | B`, 1.0, `B | Xr << 16`, 1.0,
+`B << 16 | Yr`, 1.0, with `Xr = (W + 0x400) × 16 − 8` (W in pixels), `Yr` likewise, `B`
+0x3ff8, up to 2048 pixels (above: `(W + 0x800) × 8 − 4`, 0x3ffc). The RT data's
+`ui32BGObjPtr1` = `((special − PB heap base) & 0x0fffffff) >> 4 | 0x02000000` is the 3D
+register `ISPBgObjTag`.
+
+### 1080 × 1920
+
+34 × 60 tiles; mode 0, macro tiles of 20 × 32 tiles; last tile 33, 59; `MTileStride` 0x280;
+*W* 40; tail pointers 0x8000 bytes each, region headers 0x7900 each; LUT 0x1df5, 0x3835,
+0x591d, 0x735d, last index 3. `TEMTile1` 0x05014014, `TEMTile2` 0x08020020, `TEScreen`
+0x0003b021, `MTEScreen` 0x0077f437; special object vertices 0x3ff83ff8, 0x83783ff8,
+0x3ff8b7f8.
+
+## A frame's programs (`libGLESv2`)
+
+`SetUSEExecutionAddress` (*U*): `(((a − base) >> 23) + index) & 0xf | ((a − base) & 0x7fffff)
+>> 3 << 4`. Pixel code is relative to the pixel USSE heap (0xf9000000) with index 0, vertex
+code to the vertex USSE heap (0xfe000000) with index 10. PDS addresses are absolute.
+
+GLES draws `glClear` as a real primitive, which needs the vertex path. A first render does
+without: it draws only the ISP background object, which GLES uses to keep the last frame's
+contents, sampling a surface through the TAG.
+
+### The VDM control stream of an empty scene (`OutputTerminateState`)
+
+11 words; `sTABufferCtlStreamBase` points at the first:
+
+    SA >> 4 | 0x40000000,  (SA data >> 4) << 27 | 0x0000e100     pixel secondary update
+    D >> 4  | 0x40000000,  (D data >> 4) << 27 | 0x02024201      dummy state, three times
+    D >> 4  | 0x40000000,  (D data >> 4) << 27 | 0x02026201
+    D >> 4  | 0x40000000,  (D data >> 4) << 27 | 0x02028201
+    T >> 4  | 0x60000000,  (T data >> 4) << 27 | 0x02022201      terminate
+    0xc0000000                                                   end of stream
+
+The terminate PDS program (T, 48 bytes of data): 0x2000, 0, 0, 0, the terminate region (last
+tile row | last tile column << 16: 0x0021003b), 0x100, 0, 0, *U*(terminate USSE), 0, 0, 0;
+code 0x070181a6 0x070581a6 0x070801a5 0xaf000000. The dummy state program (D) is the same
+with word 0 0x800 and word 4 0. The terminate USSE: `phas` (`0x00000000 0xfa440700`),
+`0xa0000000 0x50a11009` (mov), `0xa0200000 0xfb2f4000` (emit state, end). The SA update PDS
+(16 bytes of data): *U*(dummy), 0, 0, 0, code 0x070001a5 0xaf000000; the dummy USSE
+`0x00000000 0xfa4c0700`.
+
+### The pixel event and the PBE (`SetupPixelEventProgram`)
+
+The PBE emit state for a strided 32-bit surface: e0 = format (0x00100000 for ARGB and XRGB
+8888) | 0x10000 (colour written: not `bZOnlyRender`); e1 = address | rotation; e2 = (stride
+in pixels − 1) >> 1; e3 0; e4 0; e5 = (W − 1) | (H − 1) << 12; sideband 4 (| 8 to dither).
+1080 × 1920: 0x00110000, the address, 0x21b, 0, 0, 0x0077f437.
+
+The end-of-tile USSE (64 bytes): `phas`, then for e0..e5 `LIMM` register *i* (`v & 0x1fffff
+| i << 21`, `0xfca00000 | (v >> 21 & 0x1f) << 4 | (v >> 26) << 12`), then the emit:
+`(sideband & 0x3f) << 22 | 0x00200082`, `(sideband & 0x3000) << 10 | (sideband >> 3) &
+0x1f8 | 0xfb240000`. The end-of-render one: the same with e4 = (e4 & 0xff000000) | 1 and
+e5 = e5 & 0xff000000.
+
+The pixel event PDS program is `g_pui32PDSPixelEvent` from `libsrv_um.so` (100 bytes) with
+its data patched: words 0, 1 *U*(end of tile), 0; 2, 3 *U*(end of render), 0; 4–6 *U*(PT
+off: the dummy), 0, 0; 9 0x30000. Registers: `EDMPixelPDSExec` its address (raw, as the
+transfer queue's `SGXTQ_SetupPixeventRegs` also writes it, `& 0xfffffff0`), `Data` 3
+(0x30 >> 4), `Info` 0x4000.
+
+### The background object (`SetupBGObject`)
+
+Its pixel PDS program (32 bytes of data): *U*(code), 10, 0, iterator 0xf800, TAG words
+t0–t3; code 0x070001b5 0x07040c02 0x07041004 0xaf000000. TAG words for a strided surface,
+*s* = stride in pixels − 1: t0 = `(s << 9 & 0xe00) | (0x1e0090 & 0xf801f1f9) | (s << 14 &
+0x7fe0000) | (s >> 12 & 6)`; t1 = `(0x0c000000 | (H − 1) | (W − 1) << 12) & 0x1fffffff |
+0xc0000000`; t2 the address; t3 the format (XRGB8888 0x50000000, ARGB8888 0x10000000).
+1080 × 1920: t0 0x010c0e90, t1 0xcc43777f. Its USSE: `phas`, `0xa0000000 0x50a50009`
+(output ← the sampled texel). Its secondary program is the SA update's. The command's
+`aui32SpecObject`: `sec >> 4 | 1 << 27`, `0x08018000 | 0x4000 if sec ≥ 0x80000000 | 0x2000
+if prim ≥ 0x80000000`, `prim >> 4 | 2 << 27` (word 1 0x0801e000 with both in the PDS
+heaps).
+
+### The kick's other values (`ScheduleTA`)
+
+`ISPBGObjDepth` 1.0, `ISPBGObj` 0x300, `ISPIPFMisc` 0x000f0000, `ISPPerpendicular` and
+`ISPCullValue` 0x1e3ce508, `ISPDBias` 0xe9, `ZLSCtl` 0 without a depth buffer (it works),
+separate stencil, `PixelBE` 0, triangle split threshold 0x40, `MTECtrl` 0xa2.
+
+## Bare metal (`drivers::sgx_render`, `gpu_render_test`)
+
+The scene above: the empty VDM stream; the background object sampling a source surface the
+CPU fills; the end-of-tile program writing each tile into the framebuffer the bootloader
+left on the screen (mapped into the general heap). Kick flags 0x0003020f (GLES's 0x0143022f
+less the visibility test and the TA/3D sync object) give command flags 0x63, render flags
+0x400 | frame << 14, `TEPSG` 0x400000.
+
+What it took beyond GLES's values:
+
+- **`ISPIPFMisc` bit 8 (0x100)**, which the transfer queue sets: process empty tiles. GLES
+  never needs it, as its frames always hold a clear primitive. With an empty TA stream every
+  region is empty, and without it the ISP skips every tile: the render completes and writes
+  nothing.
+- **Kick flag 8** (a known colour space). Without it `SGXKickTA` sets render flag 0x10
+  (`bZOnlyRender`), and the tiles are written with something other than the pixel
+  program's output (768 of 2073600 pixels right).
+- The status words and the framebuffer cache consistent (0xf), so that the GPU's writes
+  bypass its system level cache.
+
+Measured (1080 × 1920, 350 MHz): the TA and the render complete about 6 ms after the kick
+(both status words arrive together); every one of the 2073600 pixels of the framebuffer is
+the source's, with each RT data in turn. The microkernel writes
+`HWRenderDetails.ui32RenderFlags` (+0x108) from the command itself, counts the render in
+`ui32CompleteCount`, and sets the RT data's `ui32CommonStatus` to 0x11; no BIF fault, no
+assertion.

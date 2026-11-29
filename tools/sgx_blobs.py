@@ -1,15 +1,18 @@
-"""Extracts the SGX544MP3's microkernel and PDS/USE programs from the stock libsrv_init.so.
+"""Extracts the SGX544MP3's microkernel and PDS/USE programs from the stock libsrv_init.so,
+and the PDS program templates the render path needs from libsrv_um.so.
 
 The blobs are proprietary: they are written to firmware/sgx/ (ignored by git), never into the
 repository. Run it on the phone's own firmware:
 
     python -I tools/sgx_blobs.py <path to vendor/lib/libsrv_init.so> [--out firmware/sgx]
+    python -I tools/sgx_blobs.py <path to vendor/lib/libsrv_um.so> [--out firmware/sgx]
 
 Each symbol is found in the ELF's symbol table and copied from its section, so the script
 does not depend on one build's addresses. It refuses a file whose symbols do not have the
-sizes of the build read for docs/gpu-srvinit.md (SGX544 revision 115, three cores), since
+sizes of the build read for docs/gpu-srvinit.md and docs/gpu-render.md (SGX544 revision 115, three cores), since
 the patch offsets in that document hold only for it. A manifest (manifest.txt) lists each
-file's size and SHA-256.
+file's size and SHA-256 (manifest.txt for libsrv_init.so, manifest-srv_um.txt for
+libsrv_um.so).
 """
 
 import argparse
@@ -38,6 +41,17 @@ BLOBS = [
     ("aui32ClipperBugPDSProgram", 0xF0),
     ("pbuClipperBugUSEProgram", 0x140),
 ]
+
+# From libsrv_um.so: the pixel event (end of tile / end of render) PDS program template.
+BLOBS_UM = [
+    ("g_pui32PDSPixelEvent", 0x64),
+]
+
+# Library name -> (symbols, manifest file).
+LIBRARIES = {
+    "libsrv_init.so": (BLOBS, "manifest.txt"),
+    "libsrv_um.so": (BLOBS_UM, "manifest-srv_um.txt"),
+}
 
 
 def sections(elf):
@@ -83,8 +97,11 @@ def main():
     secs = sections(elf)
     syms = symbols(elf, secs)
 
+    if args.library.name not in LIBRARIES:
+        sys.exit(f"{args.library.name}: expected one of {', '.join(LIBRARIES)}")
+    blobs, manifest_name = LIBRARIES[args.library.name]
     out = []
-    for name, size in BLOBS:
+    for name, size in blobs:
         if name not in syms:
             sys.exit(f"{name}: not in the symbol table")
         value, sym_size, shndx = syms[name]
@@ -101,7 +118,7 @@ def main():
         (args.out / f"{name}.bin").write_bytes(data)
         manifest.append(f"{name}.bin {len(data):#x} {hashlib.sha256(data).hexdigest()}")
         print(f"{name}.bin: {len(data):#x} bytes")
-    (args.out / "manifest.txt").write_text("\n".join(manifest) + "\n")
+    (args.out / manifest_name).write_text("\n".join(manifest) + "\n")
     print(f"{len(out)} files in {args.out}")
 
 

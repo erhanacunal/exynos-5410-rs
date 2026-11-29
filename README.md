@@ -69,6 +69,9 @@ cite its files.
   the GPU's clocks, init script part 1, the MP reset, the master's and each core's ID registers
 - `gpu_uk_test/`: loads the GPU's stock microkernel (from the ignored `firmware/sgx/`,
   `tools/sgx_blobs.py`) and starts it (phase G2), then reports what it did
+- `gpu_render_test/`: the GPU's first render (phase G2): a TA kick and the 3D pass after it,
+  which copies a pattern the CPU draws into the bootloader's framebuffer through the texture
+  unit and the pixel back end; compares every pixel
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART
@@ -76,7 +79,8 @@ cite its files.
 - `tools/`: `uartboot.py` and `httpboot.py` (senders), `mkbootimg.py` (boot image laid out as the
   stock one),
   `odintar.py` (Odin `.tar.md5`), `sgx_blobs.py` (the GPU's microkernel and PDS programs out of
-  the stock `libsrv_init.so`, into the ignored `firmware/sgx/`)
+  the stock `libsrv_init.so` and `libsrv_um.so`, into the ignored `firmware/sgx/`),
+  `dwarf_structs.py` (structure layouts from the stock blobs' DWARF)
 
 **Next steps:** [docs/PLAN.md](docs/PLAN.md).
 
@@ -528,6 +532,28 @@ core 1 started in 269 us
 - With the MMU off (as in these tests) the buffers are written at their physical addresses;
   through DRAM's uncached view at 0xc0000000 nothing arrives, as that view exists only in the
   MMU's table.
+
+`gpu_render_test` (phase G2, a render, `drivers::sgx_render`, [gpu-render.md](docs/gpu-render.md)):
+
+- A render context with a per-context parameter buffer (0x40000 bytes + 0x22000, 98 pages,
+  its EVM free list), its TA CCB, a render target of the screen's 1080 × 1920 (2 RT data, 2 × 2
+  macro tiles of 20 × 32 tiles), and the programs of an empty scene as `libGLESv2` makes them:
+  the VDM stream (state update, dummy states, terminate), the background object whose pixel
+  program samples a source surface through the TAG, and the end-of-tile pixel event that
+  writes each tile through the PBE into the bootloader's framebuffer (0x67000000, mapped into
+  the GPU's general heap). 9.3 MiB of GPU memory, most of it the source; 13 page tables.
+- One `SGXMKIF_CMDTA` in the TA CCB and `SGXMKIF_CMD_TA` in the kernel CCB: the TA and the 3D
+  pass complete 6 ms after the kick (the microkernel's two status words arrive together), and
+  every one of the 2073600 pixels on the screen is the source's: the pattern is on the screen
+  (cleared to magenta before). Again into the other RT data: the same. No BIF fault, no
+  assertion; `ui32CompleteCount` counts the renders, the RT data's `ui32CommonStatus` becomes
+  0x11.
+- Two values GLES does not need: `ISPIPFMisc` bit 8 (process empty tiles, as the transfer
+  queue sets it; without it, with nothing in the TA stream, the ISP skips every tile and the
+  screen stays magenta), and kick flag 8, a known colour space (without it the render is Z
+  only: 768 pixels right). The status words and the framebuffer are mapped cache consistent.
+- The microkernel fills `HWRenderDetails.ui32RenderFlags` itself, the TE initialises the
+  region headers (to 0x04000400, empty), and no TA/3D dependency sync object is needed.
 
 `pmic_test`:
 

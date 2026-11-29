@@ -1,0 +1,826 @@
+//! A render on the SGX544MP3: a TA kick and the 3D pass after it, built by hand the way the
+//! stock userspace driver builds them (`libsrv_um.so` and `libGLESv2_POWERVR_SGX544_115.so`;
+//! `docs/gpu-render.md` has every offset and value, and where each comes from).
+//!
+//! - [`create_context`]: `SGXCreateRenderContext` with a per-context parameter buffer
+//!   (`CreatePerContextPB`): the HW render context the microkernel is kicked with, its TA CCB,
+//!   the parameter memory and its free list (the EVM page table).
+//! - [`create_target`]: `SGXAddRenderTarget` / `SetupRTDataSet` for one surface: macro tiles,
+//!   region headers, tail pointers, the HW RT data set, the render details, the background
+//!   object's vertices.
+//! - [`Scene`]: the programs of a frame with nothing in it but the ISP background object, as
+//!   `libGLESv2`'s `OutputTerminateState`, `SetupPixelEventProgram` and `SetupBGObject` make
+//!   them: the VDM control stream (secondary attribute update, dummy state, terminate), the
+//!   end-of-tile pixel event that writes each tile to the destination through the PBE, and the
+//!   background object's pixel program, which takes each pixel from a source surface through
+//!   the TAG (texture unit). So the 3D pass copies the source to the destination.
+//! - [`kick`]: `SGXKickTA` and `SGXDoKickKM`: an `SGXMKIF_CMDTA` in the TA CCB, and
+//!   `SGXMKIF_CMD_TA` in the kernel CCB.
+//!
+//! Every buffer comes from a [`Memory`] shared with the microkernel ([`sgx_uk`](super::sgx_uk)),
+//! in the heaps the stock driver puts it in, so that there is one page directory for both.
+
+use core::cell::Cell;
+
+use super::sgx_mem::{self, Buffer, Memory};
+use super::sgx_mmu::{
+    GENERAL_HEAP, KERNEL_DATA_HEAP, PARAMETERS_HEAP, PDS_PIXEL_HEAP, PDS_VERTEX_HEAP, PIXEL_USSE_HEAP, SYNC_HEAP,
+    TA_DATA_HEAP, VERTEX_USSE_HEAP,
+};
+use super::sgx_uk::{Command, Microkernel, SubmitError};
+
+/// What can go wrong building or kicking a render.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// Allocating or mapping GPU memory.
+    Memory(sgx_mem::Error),
+    /// The kernel CCB is full.
+    Submit(SubmitError),
+    /// The TA CCB has no room for the command.
+    TaCcbFull,
+    /// The pixel event program template (`g_pui32PDSPixelEvent`) has the wrong size.
+    Template,
+    /// A surface larger than this code handles (2048 pixels either way; no 4K render).
+    Size,
+}
+
+impl From<sgx_mem::Error> for Error {
+    fn from(error: sgx_mem::Error) -> Self {
+        Error::Memory(error)
+    }
+}
+
+impl From<SubmitError> for Error {
+    fn from(error: SubmitError) -> Self {
+        Error::Submit(error)
+    }
+}
+
+/// 1.0 as an IEEE single.
+const ONE: u32 = 0x3F80_0000;
+
+/// `SetUSEExecutionAddress`: USSE code at `address`, reached through code base register
+/// `index` whose segment starts at `heap`: the register (plus the 8 MiB segment) in bits 3:0,
+/// the offset in 8-byte units from bit 4.
+fn use_address(address: u32, heap: u32, index: u32) -> u32 {
+    let offset = address - heap;
+    (((offset >> 23) + index) & 0xF) | (((offset & 0x7F_FFFF) >> 3) << 4)
+}
+
+/// Pixel code: `USE_CODE_BASE_0`, the pixel shader heap.
+fn pixel_code(code: &Buffer) -> u32 {
+    use_address(code.va, PIXEL_USSE_HEAP, 0)
+}
+
+/// Vertex code: `USE_CODE_BASE_10`, the vertex shader heap.
+fn vertex_code(code: &Buffer) -> u32 {
+    use_address(code.va, VERTEX_USSE_HEAP, 10)
+}
+
+/// `BuildLIMM`: USSE load-immediate of `value` into register `reg` (the bank the PBE emit
+/// reads its state from).
+fn limm(reg: u32, value: u32) -> [u32; 2] {
+    [(value & 0x1F_FFFF) | reg << 21, 0xFCA0_0000 | ((value >> 21) & 0x1F) << 4 | (value >> 26) << 12]
+}
+
+/// The USSE `phas` instruction a pixel program starts with (`BuildPHASLastPhase`).
+const PHAS: [u32; 2] = [0x0000_0000, 0xFA44_0700];
+/// A program that does nothing and ends (`phas` with the end flag): the dummy programs and
+/// the PT-off program.
+const NOP_END: [u32; 2] = [0x0000_0000, 0xFA4C_0700];
+
+// ---------------------------------------------------------------------------------------
+// The render context and its parameter buffer
+// ---------------------------------------------------------------------------------------
+
+/// The parameter buffer's size when the client asks for none smaller (`CreatePerContextPB`'s
+/// minimum): 256 KiB, plus 0x22000 bytes the driver adds.
+pub const PB_SIZE: u32 = 0x4_0000;
+const PB_EXTRA: u32 = 0x2_2000;
+/// The TA CCB: 64 KiB of commands, and room for a command to run past its end.
+const TA_CCB_SIZE: u32 = 0x1_0000;
+const TA_CCB_OVERRUN: u32 = 0x688;
+/// `ui32MaxSACount` as `libIMGegl` asks for it.
+const MAX_SA_COUNT: u32 = 0x200;
+
+/// A render context: what `SGXCreateRenderContext` and the kernel's
+/// `SGXRegisterHWRenderContextKM` make.
+pub struct RenderContext {
+    /// `SGXMKIF_HWRENDERCONTEXT` (0x5c bytes): what a TA command names.
+    pub hw: Buffer,
+    /// The TA CCB, its commands.
+    pub ta_ccb: Buffer,
+    /// The TA CCB's write (+0) and read (+4) offsets.
+    pub ta_ccb_ctl: Buffer,
+    /// `SGXMKIF_HWPBDESC`.
+    pub pb_desc: Buffer,
+    /// The parameter memory.
+    pub parameters: Buffer,
+    /// The EVM page table: the parameter memory's pages as a linked list.
+    pub evm: Buffer,
+    /// Pages of parameter memory.
+    pub pb_pages: u32,
+}
+
+/// `SGXCreateRenderContext` with a per-context parameter buffer of `pb_size` bytes (at least
+/// [`PB_SIZE`]), for the page directory at `directory` (`ui32PDDevPAddr`, which the kernel
+/// writes in).
+pub fn create_context(memory: &mut Memory, pb_size: u32) -> Result<RenderContext, Error> {
+    let directory = memory.mmu().directory_address();
+
+    // CreatePerContextPB: descriptor, block, the memory, the EVM page table.
+    let desc = memory.alloc(KERNEL_DATA_HEAP, 0x3C, 0x20, sgx_mem::CONSISTENT)?;
+    let block = memory.alloc(KERNEL_DATA_HEAP, 0x10, 4, sgx_mem::CONSISTENT)?;
+    let size = pb_size.max(PB_SIZE).next_multiple_of(0x1000) + PB_EXTRA;
+    let parameters = memory.alloc(PARAMETERS_HEAP, size, 0x1000, sgx_mem::PLAIN)?;
+    let pages = size >> 12;
+    let head = ((parameters.va - PARAMETERS_HEAP) >> 12) & 0xFFFF;
+    let tail = head + pages - 1;
+    block.write(0x00, pages); // ui32PageCount
+    block.write(0x04, head | tail << 16); // ui16Head, ui16Tail
+    block.write(0x08, desc.va); // sParentHWPBDescDevVAddr
+    block.write(0x0C, 0); // sNextHWPBBlockDevVAddr
+    desc.write(0x38, block.va); // sListPBBlockDevVAddr
+
+    // One entry per page of the 256 MiB heap: next | prev << 16, by page index.
+    let evm = memory.alloc(PARAMETERS_HEAP, 0x4_0000, 0x10, sgx_mem::PLAIN)?;
+    let mut prev = 0xFFFF;
+    for page in head..=tail {
+        evm.write(page * 4, ((page + 1) & 0xFFFF) | prev << 16);
+        prev = page;
+    }
+    evm.write(tail * 4, (evm.read(tail * 4) & 0xFFFF_0000) | 0xFFFF);
+
+    let ht = tail << 16 | head;
+    let prev_initial = (tail - 1) << 16;
+    let ta_threshold = pages + 0x10;
+    let zls_threshold = (pages - 0x22) & 0xF_FFFF;
+    let lowest = ta_threshold.min(zls_threshold);
+    desc.write(0x00, 0); // ui32PBFlags
+    desc.write(0x04, pages); // ui32NumPages
+    desc.write(0x08, ht); // ui32FreeListInitialHT
+    desc.write(0x0C, prev_initial); // ui32FreeListInitialPrev
+    desc.write(0x18, ht); // ui32FreeListHT
+    desc.write(0x1C, prev_initial); // ui32FreeListPrev
+    desc.write(0x10, evm.va); // sEVMPageTableDevVAddr
+    desc.write(0x28, ta_threshold); // ui32TAThreshold
+    desc.write(0x2C, zls_threshold); // ui32ZLSThreshold
+    desc.write(0x30, zls_threshold); // ui32GlobalThreshold
+    desc.write(0x34, lowest.saturating_sub(0x100)); // ui32PDSThreshold
+
+    // The TA CCB and its control.
+    let ta_ccb = memory.alloc(KERNEL_DATA_HEAP, TA_CCB_SIZE + TA_CCB_OVERRUN, 0x1000, sgx_mem::KERNEL)?;
+    let ta_ccb_ctl = memory.alloc(KERNEL_DATA_HEAP, 8, 0x20, sgx_mem::KERNEL)?;
+
+    // The context's own buffers: VDM snapshots (master, three cores), MTE state flush,
+    // secondary attribute save.
+    let master_snapshot = memory.alloc(GENERAL_HEAP, 0x1F0, 0x10, sgx_mem::PLAIN)?;
+    let mut snapshots = [master_snapshot; 3];
+    for snapshot in &mut snapshots {
+        *snapshot = memory.alloc(GENERAL_HEAP, 0x1F0, 0x10, sgx_mem::PLAIN)?;
+    }
+    let mte_flush = memory.alloc(GENERAL_HEAP, 0x64, 0x10, sgx_mem::PLAIN)?;
+    let sa_size = ((MAX_SA_COUNT + 0x10) & !0xF) * 4;
+    let sa = memory.alloc(GENERAL_HEAP, sa_size, 1, sgx_mem::PLAIN)?;
+
+    // The HW render context, as the client fills it and the kernel copies it in.
+    let hw = memory.alloc(KERNEL_DATA_HEAP, 0x5C, 0x20, sgx_mem::KERNEL)?;
+    hw.write(0x00, 0x21); // sCommon.ui32Flags: 1, 0x20 per-context PB
+    hw.write(0x04, 1); // sCommon.ui32Priority
+    hw.write(0x08, directory); // sCommon.ui32PDDevPAddr (the kernel's)
+    hw.write(0x0C, ta_ccb.va); // sTACCBBaseDevAddr
+    hw.write(0x10, ta_ccb_ctl.va); // sTACCBCtlDevAddr
+    hw.write(0x14, 0); // ui32TACount
+    hw.write(0x18, desc.va); // sHWPBDescDevVAddr
+    hw.write(0x1C, master_snapshot.va >> 4); // sMasterVDMSnapShotBufferDevAddr
+    for (i, snapshot) in snapshots.iter().enumerate() {
+        hw.write(0x20 + 4 * i as u32, snapshot.va >> 4); // sVDMSnapShotBufferDevAddr[i]
+    }
+    hw.write(0x2C, mte_flush.va & !0xF); // sMTEStateFlushDevAddr
+    hw.write(0x30, sa.va); // sSABufferDevAddr
+    hw.write(0x34, sa_size / 3); // ui32SABufferStride
+    hw.write(0x58, 0); // ui32PID
+
+    Ok(RenderContext { hw, ta_ccb, ta_ccb_ctl, pb_desc: desc, parameters, evm, pb_pages: pages })
+}
+
+// ---------------------------------------------------------------------------------------
+// The render target
+// ---------------------------------------------------------------------------------------
+
+/// RT data in a set: `ui32RendersPerFrame` (1) × 2, used in turn.
+pub const RT_DATA: usize = 2;
+/// `SGXMKIF_HWRTDATA`.
+const HWRTDATA_SIZE: u32 = 0x74;
+
+/// How a surface is cut into macro tiles of 32×32-pixel tiles (`SGXAddRenderTarget`, mode 0:
+/// 2×2 macro tiles, no MSAA).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tiling {
+    /// `ui32MTileNumber`.
+    pub mtile_number: u32,
+    /// `ui32MTileX1..3` (all equal in mode 0): tiles per macro tile across.
+    pub mtile_x: u32,
+    /// `ui32MTileY1..3`: tiles per macro tile down.
+    pub mtile_y: u32,
+    /// `ui32MTileStride`: tiles per macro tile.
+    pub mtile_stride: u32,
+    /// `ui32ScreenXMax` / `YMax`: the last tile.
+    pub screen_x_max: u32,
+    /// See [`Tiling::screen_x_max`].
+    pub screen_y_max: u32,
+    /// Macro tiles per side (2).
+    pub macro_tiles: u32,
+}
+
+impl Tiling {
+    /// Mode 0 (the stock driver's for any surface, `MTModePixelThreshold` being 0xffffffff by
+    /// default).
+    pub fn new(width: u32, height: u32) -> Self {
+        let tiles_x = (width + 31) >> 5;
+        let tiles_y = (height + 31) >> 5;
+        let mtile_x = ((tiles_x + 1) >> 1).next_multiple_of(4);
+        let mtile_y = ((tiles_y + 1) >> 1).next_multiple_of(4);
+        Tiling {
+            mtile_number: 0,
+            mtile_x,
+            mtile_y,
+            mtile_stride: mtile_x * mtile_y,
+            screen_x_max: tiles_x - 1,
+            screen_y_max: tiles_y - 1,
+            macro_tiles: 2,
+        }
+    }
+
+    /// `TEMTile1` / `ISPMTile1`.
+    pub fn mtile1(&self) -> u32 {
+        self.mtile_number << 31 | self.mtile_x << 22 | self.mtile_x << 12 | self.mtile_x
+    }
+
+    /// `TEMTile2` / `ISPMTile2`.
+    pub fn mtile2(&self) -> u32 {
+        self.mtile_y << 22 | self.mtile_y << 12 | self.mtile_y
+    }
+
+    /// `ui32MTileWidth`: tiles across all macro tiles.
+    fn width(&self) -> u32 {
+        self.macro_tiles * self.mtile_x
+    }
+
+    /// The last region LUT entry of macro tile (`mx`, `my`): the byte offset of its last
+    /// on-screen tile's region header, bit 0 set when the macro tile is on screen at all.
+    fn last_region(&self, mx: u32, my: u32) -> u32 {
+        let (tx, ty, m) = (self.mtile_x, self.mtile_y, self.macro_tiles);
+        let last_x = (mx * tx + tx - 1).min(self.screen_x_max);
+        let last_y = (my * ty + ty - 1).min(self.screen_y_max);
+        let (mtx, lx) = (last_x / tx, last_x % tx);
+        let (mty, ly) = (last_y / ty, last_y % ty);
+        let entry = 12 * (tx * (ty * (mty + m * mtx) + (ly & !3)) + (lx & 3) + (lx & !3) * 4 + (ly & 3) * 4);
+        let on_screen = mx * tx <= self.screen_x_max && my * ty <= self.screen_y_max;
+        entry | on_screen as u32
+    }
+}
+
+/// A render target: `SGXAddRenderTarget` for one surface.
+pub struct RenderTarget {
+    /// Pixels across.
+    pub width: u32,
+    /// Lines.
+    pub height: u32,
+    /// The macro tiles.
+    pub tiling: Tiling,
+    /// `SGXMKIF_HWRTDATASET`, with its RT data.
+    pub rt_data_set: Buffer,
+    /// The count of renders kicked (`sPendingCountDevAddr`).
+    pub pending: Buffer,
+    /// `SGXMKIF_HWRENDERDETAILS`.
+    pub details: Buffer,
+    /// Region headers, per RT data and core.
+    pub regions: [[Buffer; 3]; RT_DATA],
+    /// Tail pointers, per core.
+    pub tails: [Buffer; 3],
+    /// The background object's vertices (the special object).
+    pub special: Buffer,
+    /// `ui32BGObjPtr1`: the special object for `ISPBgObjTag`.
+    pub bg_obj_ptr: u32,
+    /// The RT data the next render uses.
+    selected: Cell<usize>,
+    frame: Cell<u32>,
+}
+
+impl RenderTarget {
+    /// The device address of RT data `n`.
+    pub fn rt_data(&self, n: usize) -> u32 {
+        self.rt_data_set.va + 0x18 + n as u32 * HWRTDATA_SIZE
+    }
+
+    /// RT data `n`'s `ui32CommonStatus`.
+    pub fn common_status(&self, n: usize) -> u32 {
+        self.rt_data_set.read(0x18 + n as u32 * HWRTDATA_SIZE + 0x70)
+    }
+
+    /// The RT data set's `ui32CompleteCount`: renders the microkernel finished.
+    pub fn complete_count(&self) -> u32 {
+        self.rt_data_set.read(0x04)
+    }
+}
+
+/// `SGXAddRenderTarget` and `SetupRTDataSet` for a `width` × `height` surface rendered with
+/// `context`: no MSAA, no rotation, one render per frame.
+pub fn create_target(memory: &mut Memory, context: &RenderContext, width: u32, height: u32) -> Result<RenderTarget, Error> {
+    if width == 0 || height == 0 || width > 2048 || height > 2048 {
+        return Err(Error::Size);
+    }
+    let tiling = Tiling::new(width, height);
+    let (m, tx, ty) = (tiling.macro_tiles, tiling.mtile_x, tiling.mtile_y);
+
+    // The render details, and the lock that goes with them.
+    let details = memory.alloc(KERNEL_DATA_HEAP, 0x49C, 0x20, sgx_mem::CONSISTENT)?;
+    let lock = memory.alloc(SYNC_HEAP, 8, 4, sgx_mem::CONSISTENT)?;
+    details.write(0x104, lock.va); // sAccessDevAddr
+
+    let pending = memory.alloc(KERNEL_DATA_HEAP, 4, 0x20, sgx_mem::KERNEL)?;
+    let set = memory.alloc(KERNEL_DATA_HEAP, RT_DATA as u32 * HWRTDATA_SIZE + 0x18, 0x20, sgx_mem::KERNEL)?;
+
+    let power = tiling.width().max(m * ty).next_power_of_two();
+    let tail_size = power * power * 8;
+    let mut tails = [details; 3];
+    for tail in &mut tails {
+        *tail = memory.alloc(TA_DATA_HEAP, tail_size, 0x40, sgx_mem::PLAIN)?;
+    }
+    let mut controls = [details; 3];
+    for control in &mut controls {
+        *control = memory.alloc(TA_DATA_HEAP, 0x80, 0x10, sgx_mem::PLAIN)?;
+    }
+    let mut otpms = [details; 3];
+    for otpm in &mut otpms {
+        *otpm = memory.alloc(TA_DATA_HEAP, 0x90, 0x100, sgx_mem::PLAIN)?;
+    }
+
+    // The special object: the background object's three vertices (x, y in 1/16 pixel from
+    // −1024, z = 1.0) after their texture coordinates.
+    let special = memory.alloc(PARAMETERS_HEAP, 0x200, 0x1000, sgx_mem::PROTECTED)?;
+    let base = 0x3FF8;
+    let x_right = (width + 0x400) * 16 - 8;
+    let y_bottom = (height + 0x400) * 16 - 8;
+    special.write_words(
+        0,
+        &[
+            0, 0, 0, // the PDS state, from the kick's aui32SpecObject
+            0, 0, ONE, 0, 0, ONE, // texture coordinates (rotation 0, BGObjUCoord 1.0)
+            2, 0,
+            base << 16 | base, ONE,
+            base | x_right << 16, ONE,
+            base << 16 | y_bottom, ONE,
+        ],
+    );
+    let pim = memory.alloc(PARAMETERS_HEAP, 0x100, 0x10, sgx_mem::PLAIN)?;
+    let bg_obj_ptr = ((special.va - PARAMETERS_HEAP) & 0x0FFF_FFFF) >> 4 | 0x0200_0000;
+
+    set.write(0x00, pending.va); // sPendingCountDevAddr
+    set.write(0x04, 0); // ui32CompleteCount
+    set.write(0x08, tiling.width()); // ui32MTileWidth
+    set.write(0x14, RT_DATA as u32); // ui32NumRTData
+
+    let region_size = (m * ty * tiling.width() * 12 + 0x10B) & !0xFF;
+    let mut regions = [[details; 3]; RT_DATA];
+    for (n, cores) in regions.iter_mut().enumerate() {
+        for region in cores.iter_mut() {
+            *region = memory.alloc(TA_DATA_HEAP, region_size, 0x40, sgx_mem::PLAIN)?;
+        }
+        let state = memory.alloc(TA_DATA_HEAP, 0x6E8, 0x10, sgx_mem::PLAIN)?;
+        let lut = memory.alloc(KERNEL_DATA_HEAP, m * m * 12, 0x20, sgx_mem::KERNEL)?;
+        let mut last_index = 0;
+        let mut last_entry = 0;
+        for mx in 0..m {
+            for my in 0..m {
+                let index = mx * m + my;
+                let entry = tiling.last_region(mx, my);
+                lut.write(4 * index, entry);
+                if entry & 1 != 0 {
+                    last_index = index;
+                    last_entry = entry;
+                }
+            }
+        }
+
+        let rt = 0x18 + n as u32 * HWRTDATA_SIZE;
+        set.write(rt, context.hw.va); // sHWRenderContextDevAddr
+        set.write(rt + 0x04, 0); // sHWRenderDetailsDevAddr
+        set.write(rt + 0x08, last_index); // ui32LastMTIdx
+        set.write(rt + 0x0C, m * m); // ui16NumMTs
+        set.write(rt + 0x10, (tx * ty) >> 4); // ui32NumTileBlocksPerMT
+        set.write(rt + 0x14, tx * ty * 12 + 12); // ui32MTRegionArraySize
+        set.write(rt + 0x18, lut.va); // sLastRgnLUTDevAddr
+        for core in 0..3 {
+            let c = 4 * core as u32;
+            set.write(rt + 0x1C + c, cores[core].va); // sRegionArrayDevAddr
+            set.write(rt + 0x28 + c, cores[core].va + (last_entry & !1)); // sLastRegionDevAddr
+            set.write(rt + 0x44 + c, controls[core].va); // sContextControlDevAddr
+            set.write(rt + 0x50 + c, otpms[core].va); // sContextOTPMDevAddr
+            set.write(rt + 0x5C + c, tails[core].va); // asTailPtrDevAddr
+        }
+        set.write(rt + 0x34, special.va); // sBGObjBaseDevAddr
+        set.write(rt + 0x38, state.va); // sContextStateDevAddr
+        set.write(rt + 0x3C, pim.va); // sPIMTableDevAddr
+        set.write(rt + 0x40, 0); // ui32VDMPIM
+        set.write(rt + 0x68, tail_size); // ui32TailSize
+        set.write(rt + 0x6C, set.va + rt + 0x70); // sRTStatusDevAddr: its ui32CommonStatus
+        set.write(rt + 0x70, 0x10); // ui32CommonStatus
+    }
+
+    Ok(RenderTarget {
+        width,
+        height,
+        tiling,
+        rt_data_set: set,
+        pending,
+        details,
+        regions,
+        tails,
+        special,
+        bg_obj_ptr,
+        selected: Cell::new(0),
+        frame: Cell::new(0),
+    })
+}
+
+// ---------------------------------------------------------------------------------------
+// The programs of a frame with only the background object in it
+// ---------------------------------------------------------------------------------------
+
+/// A 32-bit surface in GPU memory, `0x00RRGGBB` per pixel (`PVRSRV_PIXEL_FORMAT_XRGB8888`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Surface {
+    /// Device virtual address of the first pixel.
+    pub va: u32,
+    /// Pixels across.
+    pub width: u32,
+    /// Lines.
+    pub height: u32,
+    /// Bytes from one line to the next.
+    pub stride: u32,
+}
+
+/// The pixel event program's template: `g_pui32PDSPixelEvent` from `libsrv_um.so`
+/// (`tools/sgx_blobs.py`), 100 bytes.
+pub const PIXEL_EVENT_SIZE: usize = 0x64;
+
+/// What a frame's kick needs: the programs and the values they are reached by.
+pub struct Scene {
+    /// The VDM control stream (`ui32VDMCtrlStreamBase`).
+    pub vdm: Buffer,
+    /// The pixel event PDS program (`ui32EDMPixelPDSAddr`).
+    pub pixel_event: Buffer,
+    /// The background object's PDS state (`aui32SpecObject`).
+    pub spec_object: [u32; 3],
+    /// The end-of-tile USSE program, with the PBE emit state.
+    pub end_of_tile: Buffer,
+    /// The background object's pixel PDS program (with the TAG state).
+    pub background: Buffer,
+}
+
+/// `WritePBEEmitState` for `destination`: e0 to e5, and the sideband word.
+fn pbe_state(destination: &Surface) -> ([u32; 6], u32) {
+    let format = 0x0010_0000; // asSGXPixelFormat[XRGB8888].ui32PBEFormat
+    let not_z_only = 0x1_0000;
+    let strided = 0;
+    let stride_pixels = destination.stride / 4;
+    (
+        [
+            format | not_z_only | strided,
+            destination.va & !3,
+            (stride_pixels - 1) >> 1,
+            0,
+            0,
+            (destination.width - 1) | (destination.height - 1) << 12,
+        ],
+        4, // no scaling, the 4 GLES always sets, no dither, no gamma
+    )
+}
+
+/// `WriteEndOfTileUSSECode`: the PBE state loaded into registers 0..5, then the emit.
+fn end_of_tile_code(state: &[u32; 6], sideband: u32) -> [u32; 16] {
+    let mut code = [0; 16];
+    code[..2].copy_from_slice(&PHAS);
+    for (i, &value) in state.iter().enumerate() {
+        code[2 + 2 * i..4 + 2 * i].copy_from_slice(&limm(i as u32, value));
+    }
+    code[14] = (sideband & 0x3F) << 22 | 0x0020_0082;
+    code[15] = (sideband & 0x3000) << 10 | ((sideband >> 3) & 0x1F8) | 0xFB24_0000;
+    code
+}
+
+/// The TAG's state words for sampling `source` (strided, XRGB8888, no rotation), as
+/// `SetupBGObject` builds them.
+fn tag_state(source: &Surface) -> [u32; 4] {
+    let s = source.stride / 4 - 1;
+    [
+        (s << 9 & 0xE00) | (0x1E_0090 & 0xF801_F1F9) | (s << 14 & 0x07FE_0000) | (s >> 12 & 6),
+        ((0x0C00_0000 | (source.height - 1) | (source.width - 1) << 12) & 0x1FFF_FFFF) | 0xC000_0000,
+        source.va & !3,
+        0x5000_0000, // XRGB8888
+    ]
+}
+
+impl Scene {
+    /// The programs that make the 3D pass copy `source` to `destination` (both `target`'s
+    /// size), with `pixel_event` the template from `libsrv_um.so`.
+    pub fn new(
+        memory: &mut Memory,
+        target: &RenderTarget,
+        source: &Surface,
+        destination: &Surface,
+        pixel_event: &[u8],
+    ) -> Result<Scene, Error> {
+        if pixel_event.len() != PIXEL_EVENT_SIZE {
+            return Err(Error::Template);
+        }
+        let code = sgx_mem::PLAIN;
+
+        // The TA side: secondary attribute update, dummy state, terminate (OutputTerminateState).
+        let terminate_use = memory.alloc_words(
+            VERTEX_USSE_HEAP,
+            &[0x0000_0000, 0xFA44_0700, 0xA000_0000, 0x50A1_1009, 0xA020_0000, 0xFB2F_4000],
+            8,
+            code,
+        )?;
+        let dummy_vertex = memory.alloc_words(VERTEX_USSE_HEAP, &NOP_END, 8, code)?;
+        let sa_update = memory.alloc_words(PDS_VERTEX_HEAP, &[vertex_code(&dummy_vertex), 0, 0, 0, 0x0700_01A5, 0xAF00_0000], 16, code)?;
+        let region = target.tiling.screen_y_max | target.tiling.screen_x_max << 16;
+        let state_program = |header: u32, region: u32| -> [u32; 16] {
+            let mut p = [0; 16];
+            p[0] = header;
+            p[4] = region;
+            p[5] = 0x100;
+            p[8] = vertex_code(&terminate_use);
+            p[12..].copy_from_slice(&[0x0701_81A6, 0x0705_81A6, 0x0708_01A5, 0xAF00_0000]);
+            p
+        };
+        let mut both = [0; 32];
+        both[..16].copy_from_slice(&state_program(0x2000, region));
+        both[16..].copy_from_slice(&state_program(0x800, 0));
+        let states = memory.alloc_words(PDS_VERTEX_HEAP, &both, 16, code)?;
+        let terminate = states.va;
+        let dummy = states.va + 64;
+        let data_size = |bytes: u32| (bytes >> 4) << 27;
+        let vdm = memory.alloc_words(
+            GENERAL_HEAP,
+            &[
+                sa_update.va >> 4 | 0x4000_0000,
+                data_size(16) | 0x0000_E100,
+                dummy >> 4 | 0x4000_0000,
+                data_size(48) | 0x0202_4201,
+                dummy >> 4 | 0x4000_0000,
+                data_size(48) | 0x0202_6201,
+                dummy >> 4 | 0x4000_0000,
+                data_size(48) | 0x0202_8201,
+                terminate >> 4 | 0x6000_0000,
+                data_size(48) | 0x0202_2201,
+                0xC000_0000,
+            ],
+            16,
+            sgx_mem::PLAIN,
+        )?;
+
+        // The pixel event: end of tile (emit the tile), end of render, PT off.
+        let (state, sideband) = pbe_state(destination);
+        let end_of_tile = memory.alloc_words(PIXEL_USSE_HEAP, &end_of_tile_code(&state, sideband), 8, code)?;
+        let mut eor_state = state;
+        eor_state[4] = (state[4] & 0xFF00_0000) | 1;
+        eor_state[5] = state[5] & 0xFF00_0000;
+        let end_of_render = memory.alloc_words(PIXEL_USSE_HEAP, &end_of_tile_code(&eor_state, sideband), 8, code)?;
+        let pt_off = memory.alloc_words(PIXEL_USSE_HEAP, &NOP_END, 8, code)?;
+        let event = memory.alloc_blob(PDS_PIXEL_HEAP, pixel_event, 16, code)?;
+        event.write_words(0, &[pixel_code(&end_of_tile), 0, pixel_code(&end_of_render), 0, pixel_code(&pt_off), 0, 0]);
+        event.write(9 * 4, 0x3_0000);
+
+        // The background object: a pixel program that writes what the TAG samples from the
+        // source, and the dummy secondary program before it.
+        let bg_use = memory.alloc_words(PIXEL_USSE_HEAP, &[PHAS[0], PHAS[1], 0xA000_0000, 0x50A5_0009], 8, code)?;
+        let tag = tag_state(source);
+        let background = memory.alloc_words(
+            PDS_PIXEL_HEAP,
+            &[pixel_code(&bg_use), 10, 0, 0xF800, tag[0], tag[1], tag[2], tag[3], 0x0700_01B5, 0x0704_0C02, 0x0704_1004, 0xAF00_0000],
+            16,
+            code,
+        )?;
+        let dummy_fragment = memory.alloc_words(PIXEL_USSE_HEAP, &NOP_END, 8, code)?;
+        let secondary = memory.alloc_words(PDS_PIXEL_HEAP, &[pixel_code(&dummy_fragment), 0, 0, 0, 0x0700_01A5, 0xAF00_0000], 16, code)?;
+        let high = |address: u32| address >= 0x8000_0000;
+        let spec_object = [
+            (secondary.va & 0x7FFF_FFFF) >> 4 | data_size(16),
+            (if high(secondary.va) { 0x1_C000 } else { 0x1_8000 }) | 0x0800_0000 | if high(background.va) { 0x2000 } else { 0 },
+            (background.va & 0x7FFF_FFFF) >> 4 | data_size(32),
+        ];
+
+        Ok(Scene { vdm, pixel_event: event, spec_object, end_of_tile, background })
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The kick
+// ---------------------------------------------------------------------------------------
+
+/// `SGXMKIF_CMDTA` without 3D register updates (0x518), as it goes into the TA CCB: rounded
+/// up to 64.
+const CMDTA_SIZE: u32 = 0x518;
+const CMDTA_ROUNDED: u32 = CMDTA_SIZE.next_multiple_of(64);
+/// Where `sShared` starts in it.
+const SHARED: u32 = 0x50;
+
+/// The kick flags `libGLESv2`'s `ScheduleTA` gives an end-of-frame kick with a known colour
+/// space (0x0143022f), less the visibility test (0x20) and the TA/3D dependency sync object
+/// (0x1400000): first kick of the render (4), render the scene (0x200), not TA only (1), not
+/// aborted (2), a colour space (8), and 0x30000. Without 8, `SGXKickTA` sets render flag 0x10,
+/// GLES's `bZOnlyRender`: measured, the tiles are then written with other values than the
+/// pixel program's (768 of 1080×1920 pixels right).
+pub const KICK_FLAGS: u32 = 0x0003_020F;
+
+/// The status words the microkernel writes when the TA and when the 3D pass are done.
+#[derive(Clone, Copy, Debug)]
+pub struct Status {
+    /// The word written at the end of the TA.
+    pub ta: (u32, u32),
+    /// The word written at the end of the 3D pass.
+    pub render: (u32, u32),
+}
+
+/// What [`kick`] put where, for reporting.
+#[derive(Clone, Copy, Debug)]
+pub struct Kicked {
+    /// The command's offset in the TA CCB.
+    pub offset: u32,
+    /// `ui32Flags`.
+    pub flags: u32,
+    /// `ui32RenderFlags`.
+    pub render_flags: u32,
+    /// The RT data rendered.
+    pub rt_data: usize,
+}
+
+/// `SGXKickTA`, `SGXDoKickKM`: one render of `scene` into `target`, the whole scene in this
+/// one kick. `status` is written by the microkernel at the end of the TA and of the render.
+pub fn kick(uk: &Microkernel, context: &RenderContext, target: &RenderTarget, scene: &Scene, status: Status) -> Result<Kicked, Error> {
+    let k = KICK_FLAGS;
+    let n = target.selected.get();
+    let next = (n + 1) % RT_DATA;
+    target.selected.set(next);
+    let frame = target.frame.get();
+    target.frame.set(frame + 1);
+    let tiling = &target.tiling;
+
+    // The render details: the 3D registers at the start of a render.
+    let d = &target.details;
+    let zls_base = 0; // no depth or stencil buffer
+    let regs: [(u32, u32); 32] = [
+        (0x0C, PARAMETERS_HEAP & 0xFFF0_0000), // ui32BIF3DReqBase
+        (0x10, zls_base),                      // ui32BIFZLSReqBase
+        (0x14, 0x80),                          // ui32PixelBE: the kick's 0 | 0x80
+        (0x18, 0x000F_0100),                   // ui32ISPIPFMisc: GLES valid ID, 0x100 process empty tiles
+        (0x1C, 0),                             // ui323DAAMode
+        (0x20, 0xE9),                          // ui32ISPDBias
+        (0x24, 0),                             // ui324KRender
+        (0x28, target.regions[n][0].va),       // aui32ISPRgnBase
+        (0x2C, target.regions[n][1].va),
+        (0x30, target.regions[n][2].va),
+        (0x34, target.regions[n][0].size),     // ui32ISPRgn
+        (0x38, tiling.mtile_stride),           // ui32ISPMTile
+        (0x3C, tiling.mtile1()),               // ui32ISPMTile1
+        (0x40, tiling.mtile2()),               // ui32ISPMTile2
+        (0x44, 0),                             // ui32DoublePixelPartitions
+        (0x48, 0),                             // ui32ISPOGLMode
+        (0x4C, 0x1E3C_E508),                   // ui32ISPPerpendicular
+        (0x50, 0x1E3C_E508),                   // ui32ISPCullValue
+        (0x54, target.regions[next][0].va),    // aui32ZLSExtZRgnBase
+        (0x58, target.regions[next][0].va),
+        (0x5C, target.regions[next][0].va),
+        (0x60, 0),                             // ui32ISPZLSCtl
+        (0x6C, 1),                             // ui32ISPStencilLoadBase: separate stencil
+        (0x70, 1),                             // ui32ISPStencilStoreBase
+        (0x74, ONE),                           // ui32ISPBgObjDepth
+        (0x78, 0x300),                         // ui32ISPBgObj
+        (0x7C, target.bg_obj_ptr),             // ui32ISPBgObjTag
+        (0x80, 0x188),                         // ui32ISPMultisampleCtl2
+        (0x88, 0x40 << 4),                     // ui32ISPTAGCtrl: triangle split threshold 0x40
+        (0x8C, 0x10),                          // ui32TSPConfig
+        (0x90, scene.pixel_event.va),          // ui32EDMPixelPDSExec
+        (0x94, 3),                             // ui32EDMPixelPDSData: 0x30 bytes >> 4
+    ];
+    for offset in (0..0x104).step_by(4) {
+        d.write(offset, 0);
+    }
+    for (offset, value) in regs {
+        d.write(offset, value);
+    }
+    d.write(0x98, 0x4000); // ui32EDMPixelPDSInfo
+    d.write(0x100, 0); // ui32PDSPPState: a split threshold is set
+    d.write(0x10C, target.rt_data_set.va); // sHWRTDataSetDevAddr
+    d.write(0x110, target.rt_data(n)); // sHWRTDataDevAddr
+    d.write(0x148, 0); // ui32VDMPIMStatus
+    d.write_words(0x14C, &[0, 0, 0]); // ui32TEState
+    d.write(0x16C, 0x0200_0000); // ui32NumPixelPartitions: none asked for
+
+    // The command, in the TA CCB at the write offset.
+    let write = context.ta_ccb_ctl.read(0);
+    let read = context.ta_ccb_ctl.read(4);
+    let free = (TA_CCB_SIZE - 1 + read - write) & (TA_CCB_SIZE - 1);
+    if free <= CMDTA_ROUNDED {
+        return Err(Error::TaCcbFull);
+    }
+    let ccb = &context.ta_ccb;
+    for offset in (0..CMDTA_ROUNDED).step_by(4) {
+        ccb.write(write + offset, 0);
+    }
+    let mut flags = 0;
+    if k & 4 != 0 {
+        flags |= 1; // new render details: the start of a render
+    }
+    if k & 0xA00 != 0 {
+        flags |= 2; // the scene ends here (bLastInScene)
+    }
+    if k & 0x1_0000 != 0 {
+        flags |= 0x40;
+    }
+    if k & 0x2_0000 != 0 {
+        flags |= 0x20;
+    }
+    let mut render_flags = 0;
+    if k & 2 == 0 {
+        render_flags |= 1;
+    }
+    if k & 0x5008 != 8 {
+        render_flags |= 0x10;
+    }
+    if k & 0xA00 != 0 {
+        render_flags |= 0x400 | frame << 14;
+    }
+    let tepsg = if k & 0xA00 == 0 {
+        0
+    } else if k & 1 == 0 {
+        0x80_0000
+    } else {
+        0x40_0000
+    };
+    let c = |offset: u32, value: u32| ccb.write(write + offset, value);
+    c(0x000, CMDTA_ROUNDED); // ui32Size
+    c(0x004, flags); // ui32Flags
+    for (i, &word) in scene.spec_object.iter().enumerate() {
+        c(0x008 + 4 * i as u32, word); // aui32SpecObject
+    }
+    c(0x014, 3 << 26); // ui32NumVertexPartitions
+    c(0x018, 0x0C00_0000); // ui32SPMNumVertexPartitions
+    c(0x01C, render_flags); // ui32RenderFlags
+    c(0x020, frame); // ui32FrameNum
+    c(0x024, context.pb_desc.va); // sHWPBDescDevVAddr
+    c(0x038, d.va); // sHWRenderDetailsDevAddr
+    c(0x03C, 0); // sHWDstSyncListDevAddr
+    c(0x040, target.rt_data_set.va); // sHWRTDataSetDevAddr
+    c(0x044, target.rt_data(n)); // sHWRTDataDevAddr
+    c(0x048, 0); // ui32VisTestCount
+    c(0x04C, 0); // ui32Num3DRegs
+    // sShared: no syncs, one status word each for the TA and the render.
+    c(SHARED + 0x004, 1); // ui32NumTAStatusVals
+    c(SHARED + 0x008, 1); // ui32Num3DStatusVals
+    c(SHARED + 0x348, status.ta.0); // sCtlTAStatusInfo[0]
+    c(SHARED + 0x34C, status.ta.1);
+    c(SHARED + 0x448, status.render.0); // sCtl3DStatusInfo[0]
+    c(SHARED + 0x44C, status.render.1);
+    // sTARegs.
+    c(0x4B8, 0); // ui32TEAA
+    c(0x4BC, tiling.mtile1()); // ui32TEMTile1
+    c(0x4C0, tiling.mtile2()); // ui32TEMTile2
+    c(0x4C4, tiling.screen_x_max | tiling.screen_y_max << 12); // ui32TEScreen
+    c(0x4C8, tiling.mtile_stride); // ui32TEMTileStride
+    c(0x4CC, tepsg); // ui32TEPSG
+    c(0x4D0, scene.vdm.va); // ui32VDMCtrlStreamBase
+    c(0x4D4, 0xA2); // ui32MTECtrl
+    for core in 0..3 {
+        c(0x4D8 + 4 * core as u32, target.regions[n][core].va); // aui32TEPSGRgnBase
+        c(0x4E4 + 4 * core as u32, target.tails[core].va); // aui32TETPCBase
+    }
+    c(0x4F0, 0x3586_37BD); // ui32MTEWCompare: 1e-6
+    c(0x4F4, 0x3586_37BD); // ui32MTEWClamp
+    c(0x4F8, (target.width - 1) | (target.height - 1) << 12); // ui32MTEScreen
+    c(0x4FC, 0); // ui32USELDRedirect
+    c(0x500, 0); // ui32USESTRange
+    c(0x504, PARAMETERS_HEAP & 0xFFF0_0000); // ui32BIFTAReqBase
+    c(0x508, 0); // ui32MTEFixedPoint
+    c(0x50C, 0); // ui32MTEMSCtrl
+    barrier();
+    c(SHARED, 1); // sShared.ui32CtrlFlags: SGXMKIF_CMDTA_CTRLFLAGS_READY, last
+    barrier();
+
+    // The pending count, the TA CCB's write offset, then the kernel CCB.
+    target.pending.write(0, target.pending.read(0) + 1);
+    context.ta_ccb_ctl.write(0, (write + CMDTA_ROUNDED) & (TA_CCB_SIZE - 1));
+    barrier();
+    uk.submit(Command::Ta, [0, context.hw.va, 0, 0, 0, 0])?;
+    Ok(Kicked { offset: write, flags, render_flags, rt_data: n })
+}
+
+/// Orders the CPU's writes to GPU memory before what follows.
+fn barrier() {
+    // SAFETY: a barrier only orders memory accesses.
+    unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
+}

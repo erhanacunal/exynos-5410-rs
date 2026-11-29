@@ -20,6 +20,7 @@
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::sgx::{self, BifFault};
+use exynos_5410_rs::drivers::sgx_mem::Memory;
 use exynos_5410_rs::drivers::sgx_mmu::{self, Mmu};
 use exynos_5410_rs::drivers::sgx_uk::{self, Blobs, Microkernel};
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -144,14 +145,21 @@ fn main(_args: BootArgs) -> ! {
 
     let pages = sgx_mmu::take_pages().expect("pages taken");
     let (directory, tables) = pages.split_first_mut().expect("pages");
-    let mut mmu = Mmu::new(directory, tables);
-    let uk = match sgx_uk::load(&mut mmu, &BLOBS, GPU_MEMORY, GPU_MEMORY_SIZE) {
+    let mut memory = match Memory::new(Mmu::new(directory, tables), GPU_MEMORY, GPU_MEMORY_SIZE) {
+        Ok(memory) => memory,
+        Err(error) => {
+            println!("GPU memory: {:?}", error);
+            done()
+        }
+    };
+    let uk = match sgx_uk::load(&mut memory, &BLOBS) {
         Ok(uk) => uk,
         Err(error) => {
             println!("load: {:?}", error);
             done()
         }
     };
+    let mmu = memory.mmu();
     mmu.sync();
     println!(
         "loaded: microkernel at {:#010x}, slave at {:#010x}, host control {:#010x}, TA/3D control {:#010x}, CCB {:#010x}",
@@ -159,7 +167,7 @@ fn main(_args: BootArgs) -> ! {
     );
     println!(
         "  {} KiB of GPU memory at {:#010x}, directory at {:#010x}, {} page table(s)",
-        uk.used / 1024,
+        memory.used() / 1024,
         GPU_MEMORY,
         mmu.directory_address(),
         mmu.tables_used()

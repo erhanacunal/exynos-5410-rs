@@ -1,0 +1,213 @@
+//! GPU memory for the SGX544MP3: physical pages from one region of DRAM, mapped at addresses
+//! in the vendor driver's heaps ([`sgx_mmu::HEAPS`]) of one page directory, the way
+//! `PVRSRVAllocDeviceMem` hands them out.
+//!
+//! Every buffer takes whole pages of its own, physically contiguous, so that each page's flags
+//! are its buffer's; each heap is filled upwards from its base. The CPU reaches the buffers
+//! through the uncached view of DRAM ([`mmu::DRAM_UNCACHED`](crate::mmu::DRAM_UNCACHED)) with
+//! the MMU on, and at their physical addresses with it off, so nothing the GPU reads or writes
+//! sits in the CPU's caches.
+
+use super::sgx_mmu::{self, HEAPS, MapError, Mmu, PAGE_SIZE};
+use crate::{mmu, soc};
+
+/// What allocating can refuse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The physical region is used up.
+    OutOfMemory,
+    /// A heap's address range is used up.
+    HeapFull,
+    /// No heap starts at that address.
+    NoHeap(u32),
+    /// Mapping failed.
+    Map(MapError),
+    /// The region is not in DRAM's uncached view, or not on a page boundary.
+    Region,
+}
+
+impl From<MapError> for Error {
+    fn from(error: MapError) -> Self {
+        Error::Map(error)
+    }
+}
+
+/// `PVRSRV_MEM_READ | WRITE | NO_SYNCOBJ` (0x0b): plain pages.
+pub const PLAIN: u32 = 0;
+/// `PVRSRV_MEM_CACHE_CONSISTENT` added (0x0f).
+pub const CONSISTENT: u32 = sgx_mmu::PTE_CACHE_CONSISTENT;
+/// `PVRSRV_MEM_EDM_PROTECT` added (0x4b): only the microkernel writes.
+pub const PROTECTED: u32 = sgx_mmu::PTE_EDM_PROTECT;
+/// Both (0x4f), the microkernel's own structures.
+pub const KERNEL: u32 = sgx_mmu::PTE_CACHE_CONSISTENT | sgx_mmu::PTE_EDM_PROTECT;
+/// No `PVRSRV_MEM_WRITE`: code.
+pub const READ_ONLY: u32 = sgx_mmu::PTE_READ_ONLY;
+
+/// A buffer in GPU memory: its device virtual address, and the CPU's view of it.
+#[derive(Clone, Copy, Debug)]
+pub struct Buffer {
+    /// Device virtual address.
+    pub va: u32,
+    /// Physical address of its first page (the pages are physically contiguous).
+    pub pa: u32,
+    /// Bytes.
+    pub size: u32,
+}
+
+impl Buffer {
+    /// Where the CPU reaches it: DRAM's uncached view with the MMU on, the physical address
+    /// with it off (then nothing is cached).
+    fn cpu(&self) -> *mut u32 {
+        let pa = self.pa as usize;
+        let address = if mmu::is_enabled() { mmu::uncached(pa).expect("checked by Memory") } else { pa };
+        address as *mut u32
+    }
+
+    /// Reads the word at byte `offset`.
+    pub fn read(&self, offset: u32) -> u32 {
+        assert!(offset + 4 <= self.size, "read past a buffer");
+        // SAFETY: inside the buffer, in DRAM's uncached view.
+        unsafe { self.cpu().add(offset as usize / 4).read_volatile() }
+    }
+
+    /// Writes the word at byte `offset`.
+    pub fn write(&self, offset: u32, value: u32) {
+        assert!(offset + 4 <= self.size, "write past a buffer");
+        // SAFETY: inside the buffer, in DRAM's uncached view, which only the GPU shares.
+        unsafe { self.cpu().add(offset as usize / 4).write_volatile(value) }
+    }
+
+    /// Writes `words` from byte `offset` on.
+    pub fn write_words(&self, offset: u32, words: &[u32]) {
+        for (i, &word) in words.iter().enumerate() {
+            self.write(offset + 4 * i as u32, word);
+        }
+    }
+
+    /// ORs `bits` into the word at byte `offset`.
+    pub fn set(&self, offset: u32, bits: u32) {
+        self.write(offset, self.read(offset) | bits);
+    }
+
+    /// Copies `bytes` to the start (whole words; the blobs are).
+    pub fn fill_from(&self, bytes: &[u8]) {
+        for (i, word) in bytes.chunks(4).enumerate() {
+            let mut w = [0; 4];
+            w[..word.len()].copy_from_slice(word);
+            self.write(i as u32 * 4, u32::from_le_bytes(w));
+        }
+    }
+
+    /// Writes `value` to every word.
+    pub fn fill(&self, value: u32) {
+        for offset in (0..self.size & !3).step_by(4) {
+            self.write(offset, value);
+        }
+    }
+}
+
+/// GPU memory: a page directory with its tables, the physical region its pages come from, and
+/// how far each heap is used.
+pub struct Memory<'a> {
+    mmu: Mmu<'a>,
+    start: u32,
+    next: u32,
+    end: u32,
+    cursors: [u32; HEAPS.len()],
+}
+
+impl<'a> Memory<'a> {
+    /// Pages from `region` (`size` bytes, page-aligned, in DRAM's uncached view), mapped in
+    /// `mmu`.
+    pub fn new(mmu: Mmu<'a>, region: u32, size: u32) -> Result<Self, Error> {
+        let end = region.checked_add(size).ok_or(Error::Region)?;
+        if !(region as usize).is_multiple_of(PAGE_SIZE)
+            || (region as usize) < soc::DRAM_BASE
+            || end as usize > soc::DRAM_BASE + mmu::DRAM_UNCACHED_SIZE
+            || end as usize > soc::DRAM_NS_END
+        {
+            return Err(Error::Region);
+        }
+        // Whatever the cached view of the region still holds must not be written back over
+        // what is written through the uncached one.
+        mmu::invalidate_dcache_range(region as usize, size as usize);
+        Ok(Memory { mmu, start: region, next: region, end, cursors: HEAPS.map(|h| h.base) })
+    }
+
+    /// The page directory and its tables.
+    pub fn mmu(&self) -> &Mmu<'a> {
+        &self.mmu
+    }
+
+    /// Bytes of the region handed out.
+    pub fn used(&self) -> u32 {
+        self.next - self.start
+    }
+
+    fn heap(&self, base: u32) -> Result<usize, Error> {
+        HEAPS.iter().position(|h| h.base == base).ok_or(Error::NoHeap(base))
+    }
+
+    /// The next `pages` pages of the heap at `heap`, at a multiple of `align`.
+    fn take_va(&mut self, heap: u32, pages: u32, align: u32) -> Result<u32, Error> {
+        let index = self.heap(heap)?;
+        let align = align.max(PAGE_SIZE as u32);
+        let va = self.cursors[index].next_multiple_of(align);
+        let va_end = va.checked_add(pages * PAGE_SIZE as u32).ok_or(Error::HeapFull)?;
+        if va_end > HEAPS[index].base + HEAPS[index].size {
+            return Err(Error::HeapFull);
+        }
+        self.cursors[index] = va_end;
+        Ok(va)
+    }
+
+    /// `size` bytes (rounded up to pages) of the heap that starts at `heap`, at a multiple of
+    /// `align`, mapped with the `PTE_*` flags in `flags`, zeroed.
+    pub fn alloc(&mut self, heap: u32, size: u32, align: u32, flags: u32) -> Result<Buffer, Error> {
+        let pages = size.max(1).div_ceil(PAGE_SIZE as u32);
+        let va = self.take_va(heap, pages, align)?;
+        let pa = self.next;
+        let end = pa.checked_add(pages * PAGE_SIZE as u32).ok_or(Error::OutOfMemory)?;
+        if end > self.end {
+            return Err(Error::OutOfMemory);
+        }
+        self.next = end;
+        for page in 0..pages {
+            let offset = page * PAGE_SIZE as u32;
+            self.mmu.map(va + offset, pa + offset, flags)?;
+        }
+        let buffer = Buffer { va, pa, size: pages * PAGE_SIZE as u32 };
+        buffer.fill(0);
+        Ok(Buffer { size, ..buffer })
+    }
+
+    /// [`alloc`](Self::alloc), filled with `blob`.
+    pub fn alloc_blob(&mut self, heap: u32, blob: &[u8], align: u32, flags: u32) -> Result<Buffer, Error> {
+        let buffer = self.alloc(heap, blob.len() as u32, align, flags)?;
+        buffer.fill_from(blob);
+        Ok(buffer)
+    }
+
+    /// [`alloc`](Self::alloc), filled with `words`.
+    pub fn alloc_words(&mut self, heap: u32, words: &[u32], align: u32, flags: u32) -> Result<Buffer, Error> {
+        let buffer = self.alloc(heap, 4 * words.len() as u32, align, flags)?;
+        buffer.write_words(0, words);
+        Ok(buffer)
+    }
+
+    /// Maps memory outside the region (a framebuffer of the display's, for one) into the heap
+    /// at `heap`: `size` bytes from physical `pa`, a page boundary, in DRAM. Not zeroed.
+    pub fn map_physical(&mut self, heap: u32, pa: u32, size: u32, flags: u32) -> Result<Buffer, Error> {
+        let end = pa.checked_add(size).ok_or(Error::Region)?;
+        if !(pa as usize).is_multiple_of(PAGE_SIZE) || (pa as usize) < soc::DRAM_BASE || end as usize > soc::DRAM_BASE + mmu::DRAM_UNCACHED_SIZE {
+            return Err(Error::Region);
+        }
+        let pages = size.div_ceil(PAGE_SIZE as u32);
+        let va = self.take_va(heap, pages, PAGE_SIZE as u32)?;
+        for page in 0..pages {
+            let offset = page * PAGE_SIZE as u32;
+            self.mmu.map(va + offset, pa + offset, flags)?;
+        }
+        Ok(Buffer { va, pa, size })
+    }
+}

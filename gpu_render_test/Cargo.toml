@@ -1,0 +1,9 @@
+[package]
+name = "gpu_render_test"
+version = "0.1.0"
+edition = "2024"
+description = "Phase G2 of the SGX544MP3: a TA and 3D kick, the background object copied to the screen"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }

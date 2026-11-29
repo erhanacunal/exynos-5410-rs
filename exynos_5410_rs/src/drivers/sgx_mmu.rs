@@ -59,21 +59,39 @@ pub struct Heap {
 /// `SUPPORT_PERCONTEXT_PB`; the pixel and vertex shader heaps are 10 and 4 code segments of
 /// 8 MiB (`SGX_USE_CODE_SEGMENT_RANGE_BITS` 23), less a page.
 pub const HEAPS: [Heap; 11] = [
-    Heap { name: "General", base: 0x1000_0000, size: 0xC200_0000 - 0x1000 },
-    Heap { name: "Percontext 3DParameters", base: 0xD200_0000, size: 0x1000_0000 - 0x1000 },
-    Heap { name: "TA Data", base: 0xE200_0000, size: 0x0D00_0000 - 0x1000 },
-    Heap { name: "CacheCoherent", base: 0xEF00_0000, size: 0x0100_0000 - 0x1000 },
-    Heap { name: "PDSPixelCodeData", base: 0xF000_0000, size: 0x0200_0000 - 0x1000 },
+    Heap { name: "General", base: GENERAL_HEAP, size: 0xC200_0000 - 0x1000 },
+    Heap { name: "Percontext 3DParameters", base: PARAMETERS_HEAP, size: 0x1000_0000 - 0x1000 },
+    Heap { name: "TA Data", base: TA_DATA_HEAP, size: 0x0D00_0000 - 0x1000 },
+    Heap { name: "CacheCoherent", base: SYNC_HEAP, size: 0x0100_0000 - 0x1000 },
+    Heap { name: "PDSPixelCodeData", base: PDS_PIXEL_HEAP, size: 0x0200_0000 - 0x1000 },
     Heap { name: "Kernel Code", base: KERNEL_CODE_HEAP, size: 0x0008_0000 - 0x1000 },
-    Heap { name: "PDSVertexCodeData", base: 0xF240_0000, size: 0x01C0_0000 - 0x1000 },
-    Heap { name: "KernelData", base: 0xF400_0000, size: 0x0500_0000 - 0x1000 },
-    Heap { name: "PixelShaderUSSE", base: 0xF900_0000, size: (10 << 23) - 0x1000 },
-    Heap { name: "VertexShaderUSSE", base: 0xFE00_0000, size: (4 << 23) - 0x1000 },
+    Heap { name: "PDSVertexCodeData", base: PDS_VERTEX_HEAP, size: 0x01C0_0000 - 0x1000 },
+    Heap { name: "KernelData", base: KERNEL_DATA_HEAP, size: 0x0500_0000 - 0x1000 },
+    Heap { name: "PixelShaderUSSE", base: PIXEL_USSE_HEAP, size: (10 << 23) - 0x1000 },
+    Heap { name: "VertexShaderUSSE", base: VERTEX_USSE_HEAP, size: (4 << 23) - 0x1000 },
     Heap { name: "2D (unused with PTLA)", base: 0x0010_0000, size: 0x0800_0000 - 0x0010_0000 - 0x1000 },
 ];
 
 /// `SGX_KERNEL_CODE_HEAP_BASE`: the microkernel and its PDS programs.
 pub const KERNEL_CODE_HEAP: u32 = 0xF200_0000;
+/// `SGX_GENERAL_HEAP_BASE`: render surfaces, the render context's buffers.
+pub const GENERAL_HEAP: u32 = 0x1000_0000;
+/// `SGX_PERCONTEXT_3DPARAMETERS_HEAP_BASE`: the parameter buffer (heap ID 10).
+pub const PARAMETERS_HEAP: u32 = 0xD200_0000;
+/// `SGX_TADATA_HEAP_BASE`: region headers, tail pointers, the TA's context (heap ID 1).
+pub const TA_DATA_HEAP: u32 = 0xE200_0000;
+/// `SGX_SYNCINFO_HEAP_BASE` ("CacheCoherent"): sync objects and locks (heap ID 8).
+pub const SYNC_HEAP: u32 = 0xEF00_0000;
+/// `SGX_PDSPIXEL_CODEDATA_HEAP_BASE`: pixel PDS programs.
+pub const PDS_PIXEL_HEAP: u32 = 0xF000_0000;
+/// `SGX_PDSVERTEX_CODEDATA_HEAP_BASE`: vertex (and VDM state) PDS programs.
+pub const PDS_VERTEX_HEAP: u32 = 0xF240_0000;
+/// `SGX_KERNEL_DATA_HEAP_BASE`: the microkernel's structures (heap ID 3).
+pub const KERNEL_DATA_HEAP: u32 = 0xF400_0000;
+/// `SGX_PIXELSHADER_HEAP_BASE`: pixel USSE code, `USE_CODE_BASE_0..9`.
+pub const PIXEL_USSE_HEAP: u32 = 0xF900_0000;
+/// `SGX_VERTEXSHADER_HEAP_BASE`: vertex USSE code, `USE_CODE_BASE_10..13`.
+pub const VERTEX_USSE_HEAP: u32 = 0xFE00_0000;
 
 /// A page of GPU-visible memory: a directory, a table, or data.
 #[repr(C, align(4096))]
@@ -86,8 +104,8 @@ impl Page {
     }
 }
 
-/// Pages in this crate's image for the GPU: 64 KiB, taken once with [`take_pages`].
-pub const POOL_PAGES: usize = 16;
+/// Pages in this crate's image for the GPU: 128 KiB, taken once with [`take_pages`].
+pub const POOL_PAGES: usize = 32;
 
 struct Pool(UnsafeCell<[Page; POOL_PAGES]>);
 

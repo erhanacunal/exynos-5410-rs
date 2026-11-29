@@ -3,29 +3,22 @@
 //!
 //! The programs are the stock firmware's (`tools/sgx_blobs.py` extracts them; they are not in
 //! the repository), handed in as [`Blobs`]. [`load`] puts them in the kernel code heap,
-//! allocates the microkernel's buffers in the kernel data heap, writes into them what
+//! allocates the microkernel's buffers in the kernel data heap (from a [`Memory`]), writes into them what
 //! `SGXInit` writes (the PDS programs' data segments, the microkernel's load-immediate
-//! patches, the TA/3D control block), and maps all of it in a [`Mmu`]. [`start`] then runs
+//! patches, the TA/3D control block). [`start`] then runs
 //! init script part 2 and kicks the EDM, and [`Microkernel::init_status`] says whether the
 //! microkernel reports itself initialised (`PVRSRV_USSE_EDM_INIT_COMPLETE`).
 //!
 //! Every offset, value and order here is read from `SGXInit` (with its DWARF names) and from
 //! the kernel's `sgxinit.c` / `sgxpower.c`; `docs/gpu-srvinit.md` lists them. The buffers are
 //! page-aligned each in their own pages, so that each page's flags are those of its buffer.
-//!
-//! The CPU reaches the buffers through the uncached view of DRAM
-//! ([`mmu::DRAM_UNCACHED`](crate::mmu::DRAM_UNCACHED)) with the MMU on, and at their physical
-//! addresses with it off, so nothing the GPU reads or writes sits in the CPU's caches.
 
 use core::arch::asm;
 
 use super::sgx::{self, CLOCK_HZ};
-use super::sgx_mmu::{self, MapError, Mmu, PAGE_SIZE, PTE_CACHE_CONSISTENT, PTE_EDM_PROTECT, PTE_READ_ONLY};
 use super::mct::Mct;
-use crate::{mmu, soc};
-
-/// `SGX_KERNEL_DATA_HEAP_BASE`.
-pub const KERNEL_DATA_HEAP: u32 = 0xF400_0000;
+use super::sgx_mem::{self, Buffer, Memory};
+use super::sgx_mmu::{KERNEL_CODE_HEAP, KERNEL_DATA_HEAP};
 /// The code base register the kernel code heap is reached through (`USE_CODE_BASE_15`).
 const CODE_HEAP_INDEX: u32 = 15;
 
@@ -98,153 +91,51 @@ impl Blobs<'_> {
 pub enum Error {
     /// A blob of the wrong size: another build, whose offsets differ.
     Blob(&'static str),
-    /// The physical region is used up.
-    OutOfMemory,
-    /// A heap's address range is used up.
-    HeapFull,
-    /// Mapping failed.
-    Map(MapError),
-    /// The region is not in DRAM's uncached view, or not on a page boundary.
-    Region,
+    /// Allocating or mapping GPU memory.
+    Memory(sgx_mem::Error),
 }
 
-impl From<MapError> for Error {
-    fn from(error: MapError) -> Self {
-        Error::Map(error)
+impl From<sgx_mem::Error> for Error {
+    fn from(error: sgx_mem::Error) -> Self {
+        Error::Memory(error)
     }
 }
 
-/// A buffer in GPU memory: its device virtual address, and the CPU's view of it.
-#[derive(Clone, Copy, Debug)]
-pub struct Buffer {
-    /// Device virtual address.
-    pub va: u32,
-    /// Physical address of its first page (the pages are physically contiguous).
-    pub pa: u32,
-    /// Bytes.
-    pub size: u32,
+/// `PatchLIMM`: puts `value` into the USSE load-immediate instruction at byte `offset` of
+/// `code` (bits 20:0 in its first word, 25:21 at bits 8:4 and 31:26 at bits 17:12 of its
+/// second).
+fn patch_limm(code: &Buffer, offset: u32, value: u32) {
+    code.write(offset, (code.read(offset) & 0xFFE0_0000) | (value & 0x1F_FFFF));
+    let second = code.read(offset + 4) & 0xFFFC_0E0F;
+    code.write(offset + 4, second | ((value >> 17) & 0x1F0) | ((value >> 26) << 12));
 }
 
-impl Buffer {
-    /// Where the CPU reaches it: DRAM's uncached view with the MMU on, the physical address
-    /// with it off (then nothing is cached).
-    fn cpu(&self) -> *mut u32 {
-        let pa = self.pa as usize;
-        let address = if mmu::is_enabled() { mmu::uncached(pa).expect("checked by load") } else { pa };
-        address as *mut u32
-    }
+/// The microkernel's allocations: `alloc` in the kernel code heap (`code` true) or the kernel
+/// data heap, `code` for a program.
+struct Loader<'m, 'a>(&'m mut Memory<'a>);
 
-    /// Reads the word at byte `offset`.
-    pub fn read(&self, offset: u32) -> u32 {
-        assert!(offset + 4 <= self.size, "read past a buffer");
-        // SAFETY: inside the buffer, in DRAM's uncached view.
-        unsafe { self.cpu().add(offset as usize / 4).read_volatile() }
-    }
-
-    /// Writes the word at byte `offset`.
-    pub fn write(&self, offset: u32, value: u32) {
-        assert!(offset + 4 <= self.size, "write past a buffer");
-        // SAFETY: inside the buffer, in DRAM's uncached view, which only the GPU shares.
-        unsafe { self.cpu().add(offset as usize / 4).write_volatile(value) }
-    }
-
-    /// ORs `bits` into the word at byte `offset`.
-    pub fn set(&self, offset: u32, bits: u32) {
-        self.write(offset, self.read(offset) | bits);
-    }
-
-    /// Copies `bytes` to the start (whole words; the blobs are).
-    fn fill_from(&self, bytes: &[u8]) {
-        for (i, word) in bytes.chunks(4).enumerate() {
-            let mut w = [0; 4];
-            w[..word.len()].copy_from_slice(word);
-            self.write(i as u32 * 4, u32::from_le_bytes(w));
-        }
-    }
-
-    /// `PatchLIMM`: puts `value` into the USSE load-immediate instruction at byte `offset`
-    /// (bits 20:0 in its first word, 25:21 at bits 8:4 and 31:26 at bits 17:12 of its second).
-    fn patch_limm(&self, offset: u32, value: u32) {
-        self.write(offset, (self.read(offset) & 0xFFE0_0000) | (value & 0x1F_FFFF));
-        let second = self.read(offset + 4) & 0xFFFC_0E0F;
-        self.write(offset + 4, second | ((value >> 17) & 0x1F0) | ((value >> 26) << 12));
-    }
-}
-
-/// Physical pages for GPU memory: a region of DRAM handed out a page at a time.
-struct Region {
-    next: u32,
-    end: u32,
-}
-
-impl Region {
-    fn take(&mut self, pages: u32) -> Result<u32, Error> {
-        let pa = self.next;
-        let end = pa.checked_add(pages * PAGE_SIZE as u32).ok_or(Error::OutOfMemory)?;
-        if end > self.end {
-            return Err(Error::OutOfMemory);
-        }
-        self.next = end;
-        Ok(pa)
-    }
-}
-
-/// A heap's next free device virtual address.
-struct HeapCursor {
-    next: u32,
-    end: u32,
-}
-
-struct Allocator<'m, 'a> {
-    mmu: &'m mut Mmu<'a>,
-    region: Region,
-    code: HeapCursor,
-    data: HeapCursor,
-}
-
-impl Allocator<'_, '_> {
-    /// `size` bytes (rounded up to pages), at a multiple of `align` in the code heap or the
-    /// data heap, mapped with `flags`, zeroed.
+impl Loader<'_, '_> {
     fn alloc(&mut self, code: bool, size: u32, align: u32, flags: u32) -> Result<Buffer, Error> {
-        let pages = size.div_ceil(PAGE_SIZE as u32);
-        let heap = if code { &mut self.code } else { &mut self.data };
-        let align = align.max(PAGE_SIZE as u32);
-        let va = heap.next.next_multiple_of(align);
-        let va_end = va + pages * PAGE_SIZE as u32;
-        if va_end > heap.end {
-            return Err(Error::HeapFull);
-        }
-        heap.next = va_end;
-        let pa = self.region.take(pages)?;
-        for page in 0..pages {
-            let offset = page * PAGE_SIZE as u32;
-            self.mmu.map(va + offset, pa + offset, flags)?;
-        }
-        let buffer = Buffer { va, pa, size: pages * PAGE_SIZE as u32 };
-        for offset in (0..buffer.size).step_by(4) {
-            buffer.write(offset, 0);
-        }
-        Ok(Buffer { size, ..buffer })
+        let heap = if code { KERNEL_CODE_HEAP } else { KERNEL_DATA_HEAP };
+        Ok(self.0.alloc(heap, size, align, flags)?)
     }
 
     fn code(&mut self, blob: &[u8], align: u32) -> Result<Buffer, Error> {
-        let buffer = self.alloc(true, blob.len() as u32, align, PTE_READ_ONLY)?;
-        buffer.fill_from(blob);
-        Ok(buffer)
+        Ok(self.0.alloc_blob(KERNEL_CODE_HEAP, blob, align, sgx_mem::READ_ONLY)?)
     }
 }
 
 /// Page flags of `PVRSRV_MEM_READ | WRITE | CACHE_CONSISTENT | NO_SYNCOBJ | EDM_PROTECT`
 /// (0x4f), the microkernel's own buffers.
-const KERNEL_BUFFER: u32 = PTE_CACHE_CONSISTENT | PTE_EDM_PROTECT;
+const KERNEL_BUFFER: u32 = sgx_mem::KERNEL;
 /// Without `EDM_PROTECT` (0x0f).
-const SHARED_BUFFER: u32 = PTE_CACHE_CONSISTENT;
+const SHARED_BUFFER: u32 = sgx_mem::CONSISTENT;
 
 /// `SetUSEExecutionAddress`: a PDS `DOUTU` word for USSE code at `address` in the kernel code
 /// heap: the code base register in bits 3:0, the offset from it in 8-byte units from bit 4,
 /// ORed into `word`.
 fn use_exec(word: u32, address: u32) -> u32 {
-    let offset = address.wrapping_sub(sgx_mmu::KERNEL_CODE_HEAP);
+    let offset = address.wrapping_sub(KERNEL_CODE_HEAP);
     word | (((offset >> 23) + CODE_HEAP_INDEX) & 0xF) | ((offset << 1) & 0x00FF_FFF0)
 }
 
@@ -271,8 +162,6 @@ pub struct Microkernel {
     cache_control: core::cell::Cell<u32>,
     init_prim1: Buffer,
     slave_events: Buffer,
-    /// Physical memory used, bytes.
-    pub used: u32,
 }
 
 /// `PVRSRV_USSE_EDM_INIT_COMPLETE`.
@@ -311,6 +200,15 @@ pub enum Command {
 /// `aui32HostKickAddr`: where in the microkernel each command's handler is, as `SGXInit`
 /// sets them (`ui32ServiceAddress` of a CCB command); 8 and 10 are not set in this build.
 const HOST_KICK_ADDR: [u32; 11] = [0x154, 0x13A, 0x11F, 0xEE, 0xFD, 0x171, 0x2E1, 0x2A6, 0, 0x2A7, 0];
+
+/// `SGXMKIF_CC_INVAL_BIF_PT`: the BIF's page table cache.
+pub const CC_INVAL_BIF_PT: u32 = 0x1;
+/// `SGXMKIF_CC_INVAL_BIF_PD`: its page directory cache.
+pub const CC_INVAL_BIF_PD: u32 = 0x2;
+/// `SGXMKIF_CC_INVAL_BIF_SL`: the system level cache.
+pub const CC_INVAL_BIF_SL: u32 = 0x4;
+/// `SGXMKIF_CC_INVAL_DATA`: the data caches.
+pub const CC_INVAL_DATA: u32 = 0x8;
 
 /// `ui32CacheControl` from `SGXInit`: `SGXMKIF_CC_INVAL_BIF_PT | INVAL_BIF_SL`, owed with the
 /// first command.
@@ -374,6 +272,13 @@ impl Microkernel {
         Ok(())
     }
 
+    /// Owes the microkernel cache invalidations (`SGXMKIF_CC_INVAL_*`: [`CC_INVAL_BIF_PT`],
+    /// [`CC_INVAL_BIF_PD`], [`CC_INVAL_BIF_SL`], [`CC_INVAL_DATA`]), sent with the next command:
+    /// after page tables changed, for one.
+    pub fn owe_cache_control(&self, bits: u32) {
+        self.cache_control.set(self.cache_control.get() | bits);
+    }
+
     /// The kernel CCB's write and read offsets.
     pub fn ccb_offsets(&self) -> (u32, u32) {
         (self.ccb_ctl.read(0), self.ccb_ctl.read(4))
@@ -429,32 +334,14 @@ impl Microkernel {
 }
 
 /// Puts the microkernel and everything it needs into GPU memory, as `SGXInit` does: the
-/// physical pages come from `region` (`region_size` bytes, page-aligned, in DRAM), the
-/// mappings go into `tables`, whose directory the microkernel is told (`ui32KernelPDDevPAddr`).
-/// Call [`Mmu::sync`] afterwards, before the GPU walks it.
-pub fn load(tables: &mut Mmu, blobs: &Blobs, region: u32, region_size: u32) -> Result<Microkernel, Error> {
+/// pages come from `memory`, whose directory the microkernel is told (`ui32KernelPDDevPAddr`).
+/// Call [`Mmu::sync`](super::sgx_mmu::Mmu::sync) afterwards, before the GPU walks it.
+pub fn load(memory: &mut Memory, blobs: &Blobs) -> Result<Microkernel, Error> {
     if let Some((name, _, _)) = blobs.check().into_iter().find(|(_, _, ok)| !ok) {
         return Err(Error::Blob(name));
     }
-    let end = region.checked_add(region_size).ok_or(Error::Region)?;
-    if !(region as usize).is_multiple_of(PAGE_SIZE)
-        || (region as usize) < soc::DRAM_BASE
-        || end as usize > soc::DRAM_BASE + mmu::DRAM_UNCACHED_SIZE
-        || end as usize > soc::DRAM_NS_END
-    {
-        return Err(Error::Region);
-    }
-    // Whatever the cached view of the region still holds must not be written back over
-    // what is written through the uncached one.
-    mmu::invalidate_dcache_range(region as usize, region_size as usize);
-    let directory = tables.directory_address();
-    let code_heap = sgx_mmu::HEAPS.iter().find(|h| h.base == sgx_mmu::KERNEL_CODE_HEAP).map_or(0, |h| h.size);
-    let mut a = Allocator {
-        mmu: tables,
-        region: Region { next: region, end },
-        code: HeapCursor { next: sgx_mmu::KERNEL_CODE_HEAP, end: sgx_mmu::KERNEL_CODE_HEAP + code_heap },
-        data: HeapCursor { next: KERNEL_DATA_HEAP, end: KERNEL_DATA_HEAP + 0x0500_0000 - 0x1000 },
-    };
+    let directory = memory.mmu().directory_address();
+    let mut a = Loader(memory);
 
     // The kernel data heap: CCB, its control, the kicker, TA/3D and host control.
     let ccb = a.alloc(false, 0x2000, 0x1000, KERNEL_BUFFER)?;
@@ -493,7 +380,7 @@ pub fn load(tables: &mut Mmu, blobs: &Blobs, region: u32, region_size: u32) -> R
 
     // The slaves' microkernel and their events PDS program.
     let s = a.code(blobs.slave, 8)?;
-    s.set(0x70, ((s.va + 0x40 - sgx_mmu::KERNEL_CODE_HEAP) & 0x7F_FFFF) >> 3);
+    s.set(0x70, ((s.va + 0x40 - KERNEL_CODE_HEAP) & 0x7F_FFFF) >> 3);
     let slave_task = [use_exec(0x0800_0000, s.va), 1, 0];
     let se = a.code(blobs.slave_events, 0x10)?;
     se.write(0x20, slave_task[0]);
@@ -522,13 +409,13 @@ pub fn load(tables: &mut Mmu, blobs: &Blobs, region: u32, region_size: u32) -> R
 
     // VDM context store.
     let vu = a.code(blobs.vdm_store_use, 8)?;
-    vu.patch_limm(0x10, ta3d.va + 0xDC);
+    patch_limm(&vu, 0x10, ta3d.va + 0xDC);
     let vp = a.code(blobs.vdm_store_pds, 0x10)?;
     vp.write(0x04, 0);
     vp.write(0x08, 0);
     vp.write(0x00, use_exec(0x0100_0000, vu.va));
-    k.patch_limm(0x10F98, (vp.va >> 4) | 0x2000_0000);
-    k.patch_limm(0x10FA0, 0x0A02_8201);
+    patch_limm(&k, 0x10F98, (vp.va >> 4) | 0x2000_0000);
+    patch_limm(&k, 0x10FA0, 0x0A02_8201);
 
     // TA state restore.
     let tu = a.code(blobs.ta_restore_use, 8)?;
@@ -538,12 +425,12 @@ pub fn load(tables: &mut Mmu, blobs: &Blobs, region: u32, region_size: u32) -> R
     tp.write(0x10, use_exec(0, tu.va));
     tp.write(0x14, 1);
     tp.write(0x08, 0);
-    k.patch_limm(0xEAA0, tp.va >> 4);
-    k.patch_limm(0xEAA8, 0x1202_2207);
+    patch_limm(&k, 0xEAA0, tp.va >> 4);
+    patch_limm(&k, 0xEAA8, 0x1202_2207);
 
     // Secondary attribute restore; its PDS program is written by the microkernel (0x4b).
     let au = a.code(blobs.sa_restore_use, 8)?;
-    let ap = a.alloc(true, blobs.sa_restore_pds.len() as u32, 0x10, KERNEL_BUFFER & !PTE_CACHE_CONSISTENT)?;
+    let ap = a.alloc(true, blobs.sa_restore_pds.len() as u32, 0x10, sgx_mem::PROTECTED)?;
     ap.fill_from(blobs.sa_restore_pds);
     ap.write(0x00, use_exec(0x0500_0000, au.va));
     ap.write(0x04, 3);
@@ -552,8 +439,8 @@ pub fn load(tables: &mut Mmu, blobs: &Blobs, region: u32, region_size: u32) -> R
     ta3d.write(0x14C, ap.va + 0x14);
     ta3d.write(0x150, ap.va + 0x34);
     ta3d.write(0x154, ap.va + 0x30);
-    k.patch_limm(0xECA0, ap.va >> 4);
-    k.patch_limm(0xEC78, 0x2200_E105);
+    patch_limm(&k, 0xECA0, ap.va >> 4);
+    patch_limm(&k, 0xEC78, 0x2200_E105);
 
     // The events PDS program: the generic, TA, SPM, 3D and 2D handlers.
     let e = a.code(blobs.events, 0x10)?;
@@ -583,17 +470,17 @@ pub fn load(tables: &mut Mmu, blobs: &Blobs, region: u32, region_size: u32) -> R
     l.write(0x08, 0);
     l.write(0x30, use_exec(0, k.va + 0xD800) | 0x0800_0000);
     l.write(0x1C, 0x0021_0000);
-    k.patch_limm(0xFFF8, 0x0280_0900);
-    k.patch_limm(0x10010, l.va >> 4);
+    patch_limm(&k, 0xFFF8, 0x0280_0900);
+    patch_limm(&k, 0x10010, l.va >> 4);
 
     // The microkernel's init: where the other init programs and TA/3D control are.
-    k.patch_limm(0x18F0, 0x0100_1000);
-    k.patch_limm(0x1900, sec.va >> 4);
-    k.patch_limm(0x1908, ta3d.va);
-    k.patch_limm(0x1940, 0x0080_0900);
-    k.patch_limm(0x1950, p2.va >> 4);
-    k.patch_limm(0x19B0, e.va & !0xF);
-    k.patch_limm(0x19C0, 6);
+    patch_limm(&k, 0x18F0, 0x0100_1000);
+    patch_limm(&k, 0x1900, sec.va >> 4);
+    patch_limm(&k, 0x1908, ta3d.va);
+    patch_limm(&k, 0x1940, 0x0080_0900);
+    patch_limm(&k, 0x1950, p2.va >> 4);
+    patch_limm(&k, 0x19B0, e.va & !0xF);
+    patch_limm(&k, 0x19C0, 6);
 
     // The clear-clip workaround: its VDM stream, indices, PDS and USE programs, and the PSG
     // region base (its parameter memory, DPM page tables and TPC are referenced nowhere in
@@ -616,8 +503,8 @@ pub fn load(tables: &mut Mmu, blobs: &Blobs, region: u32, region_size: u32) -> R
     for (offset, use_offset) in [(0x20, 0), (0x70, 0x80), (0xC0, 0x118)] {
         cp.write(offset, ((((cu.va + use_offset) & 0x7F_FFFF) >> 3) << 4) | 0x0100_000E);
     }
-    k.patch_limm(0x1AF8, cu.va & 0xFF80_0000);
-    k.patch_limm(0x1C20, psg.va);
+    patch_limm(&k, 0x1AF8, cu.va & 0xFF80_0000);
+    patch_limm(&k, 0x1C20, psg.va);
 
     // Host control, as `SGXUpdateTimingInfo` sets it: lockup detection every 10 timer ticks
     // (1000 Hz / 100 Hz), the timer at 1 kHz of the core clock, no active power management.
@@ -626,7 +513,6 @@ pub fn load(tables: &mut Mmu, blobs: &Blobs, region: u32, region_size: u32) -> R
     host.write(0x18, CLOCK_HZ / 1000); // ui32uKernelTimerClock
     host.write(0x1C, 0); // ui32ActivePowManSampleRate
 
-    let used = a.region.next - region;
     Ok(Microkernel {
         kernel: k,
         slave: s,
@@ -639,7 +525,6 @@ pub fn load(tables: &mut Mmu, blobs: &Blobs, region: u32, region_size: u32) -> R
         init_prim1: p1,
         slave_events: se,
         cache_control: core::cell::Cell::new(INITIAL_CACHE_CONTROL),
-        used,
     })
 }
 
@@ -652,7 +537,7 @@ pub fn load(tables: &mut Mmu, blobs: &Blobs, region: u32, region_size: u32) -> R
 ///
 /// With the power domain off.
 pub fn start(uk: &Microkernel) {
-    let code = sgx_mmu::KERNEL_CODE_HEAP;
+    let code = KERNEL_CODE_HEAP;
     sgx::init_part2_fixed();
     sgx::write(0x0130, 0x4000); // EVENT_HOST_ENABLE: the SW event
     sgx::write(0x0AC4, uk.kicker.va); // EVENT_KICKER

@@ -121,10 +121,19 @@ GPUs took teams years). Phases, each a stopping point:
   EDM's fetch walks them, faults where nothing is mapped and reads what is (README). The
   stock microkernel loaded and started (`drivers::sgx_uk`, `gpu_uk_test`): initialised in
   633 µs, and answering `GETMISCINFO` through the kernel CCB in 65 µs (README), its interrupts
-  taken and cleared. Next: a TA and 3D kick.
+  taken and cleared. A first render (`drivers::sgx_render`, `gpu_render_test`,
+  [gpu-render.md](gpu-render.md)): a TA and a 3D kick of an empty scene whose background
+  object copies a source surface to the framebuffer through the TAG and the PBE, measured
+  pixel exact in 6 ms (README). Next: a triangle, the TA's primitive path: a VDM primitive
+  block, the vertex shader (USSE), the MTE state copy, as `libGLESv2`'s `SendClearPrims`
+  draws its clear rectangle.
 - **G3: a usable 3D path.** Only if G2 succeeds.
 
 ## Open items, smaller
+
+- GPU render: `sgx_render` builds one scene and reuses it; for animation, a render per frame
+  with its own source or programs, status values to wait on instead of polling, the
+  interrupt's events used, and the context and target freed (`SGXMKIF_CMD_CLEANUP`).
 
 - The vibration motor's pulses wait in a busy loop, and each on or off costs about 2.5 ms of
   bit-banged I2C. For the UI: stop it from a timer interrupt instead, and keep `LSCNFG` cached

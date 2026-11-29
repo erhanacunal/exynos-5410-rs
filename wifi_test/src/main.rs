@@ -4,9 +4,9 @@
 //! step by step at 1 bit and 400 kHz, the card's start and its CCCR (revisions, capabilities,
 //! bus interface, the CIS's manufacturer). Then the chip powered again and started at 1 bit and
 //! 12 MHz ([`Bcm4335::start`]): the CCCR read by `CMD52` and by `CMD53`, the slow clock, the ID
-//! register. Then 4 bits at 400 kHz with each of [`RDDQS`], the chip powered again each time
-//! (4 bits failed with a data CRC error at both rates in the first runs), and 4 bits at 12 MHz
-//! with the first that worked, the cores too. Each setup also prints what the FIFO got from the failing read, the data lines' idle levels and a trace
+//! register. Then 4 bits at 400 kHz with the rest of the kernel's pads ([`kernel_pads`]), the
+//! chip powered again (4 bits read two bytes late in the first runs), and if that worked, 4 bits
+//! at 12 MHz and the cores. Each setup also prints what the FIFO got from the failing read, the data lines' idle levels and a trace
 //! of the bus during a `CMD53` ([`trace`]).
 //!
 //! Keys: `a` again, `o` power off, `r` restart, `d` download mode.
@@ -15,8 +15,8 @@
 #![no_main]
 
 use exynos_5410_rs::drivers::bcm4335::{self, Bcm4335};
-use exynos_5410_rs::drivers::dw_mmc::{self, DwMmc, Transfer};
-use exynos_5410_rs::drivers::gpio::{self, Pull};
+use exynos_5410_rs::drivers::dw_mmc::{DwMmc, Transfer};
+use exynos_5410_rs::drivers::gpio::{self, Drive, Pull};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::sdio::Sdio;
@@ -140,26 +140,34 @@ fn trace(host: DwMmc) {
     }
 }
 
-/// `DDR200_RDDQS_EN` values tried at 4 bits, 400 kHz: bit 1 is `RXDATA_START_BIT_SEL`.
-const RDDQS: [u32; 1] = [dw_mmc::RDDQS_EN_DEFAULT];
+/// The rest of the kernel's `exynos_dwmci1_cfg_gpio(4)` (`board-universal5410-mmc.c:253-286`),
+/// after `wlan_sdio_on_table` has set the six bus pins: GPC1(2) and GPD1(1) on function 2, and
+/// the 8-bit lane's D4-D7, GPD1(4-7), on function 2 too, all pulled up.
+fn kernel_pads() {
+    let pins = [
+        gpio::GPC1.pin(2),
+        gpio::GPD1.pin(1),
+        gpio::GPD1.pin(4),
+        gpio::GPD1.pin(5),
+        gpio::GPD1.pin(6),
+        gpio::GPD1.pin(7),
+    ];
+    for pin in pins {
+        pin.set_function(2, Pull::Up);
+        pin.set_drive(Drive::X4);
+    }
+}
 
 fn attach(host: DwMmc) {
+    println!("GPD1 as found: functions {:?}", [1, 4, 5, 6, 7].map(|n| gpio::GPD1.pin(n).function()));
     println!("--- 1 bit, 12 MHz");
     attach_with(host, false, 12_000_000, false, || {});
-    let mut good = None;
-    for rddqs in RDDQS {
-        println!("--- 4 bits, 400 kHz, DDR200_RDDQS_EN {:#010x}", rddqs);
-        if attach_with(host.with_rddqs(rddqs), true, 400_000, false, || {}) && good.is_none() {
-            good = Some(rddqs);
-        }
-    }
-    let Some(rddqs) = good else {
-        println!("no DDR200_RDDQS_EN value made 4 bits read");
+    println!("--- 4 bits, 400 kHz, the kernel's other pads");
+    if !attach_with(host, true, 400_000, false, kernel_pads) {
         return;
-    };
-    println!("--- 4 bits, 12 MHz, DDR200_RDDQS_EN {:#010x}", rddqs);
-    attach_with(host.with_rddqs(rddqs), true, 12_000_000, true, || {});
-    println!("host: {:x?}", host.with_rddqs(rddqs).state());
+    }
+    println!("--- 4 bits, 12 MHz, the kernel's other pads");
+    attach_with(host, true, 12_000_000, true, kernel_pads);
 }
 
 /// One bus setup: start, a `CMD53` of the CCCR (function 0, compared with the `CMD52` reads),

@@ -16,6 +16,9 @@ cite its files.
   - `smc`: calls into the secure monitor
   - `atags`: the bootloader's ATAGS (DRAM ranges, command line)
   - `irq`: interrupt handlers per GIC ID, dispatched from the IRQ exception; `wfi` idling
+  - `input`: the touch screen, touch keys, keys and console as one queue of timestamped
+    events (touch down / move / up per slot, button down / up, console bytes), from
+    interrupts; not yet run on the phone
   - `drivers::{combiner, eint}`: the interrupt combiner, and GPIO pins as interrupts (GPX
     wake-up interrupts, grouped interrupts of the other banks)
   - `chipid`, `drivers::{uart, mct, gic, gpio, pmu}` (PMU: restart, restart into download mode, power off)
@@ -43,6 +46,8 @@ cite its files.
   the display; reports the touch keys
 - `irq_test/`: the timer, console, keys, touch screen and touch keys as interrupts, idling in
   `wfi` between them
+- `input_test/`: finger painting on `input`: keys set the brightness, clear the screen, turn
+  the display off and on, change the brush
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART

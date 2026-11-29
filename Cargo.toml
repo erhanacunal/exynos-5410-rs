@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["exynos_5410_rs", "hello_world", "cpu_test", "smp_test", "display_test", "pmic_test", "panel_test", "fimd_test", "touch_test", "irq_test", "uart_boot"]
+members = ["exynos_5410_rs", "hello_world", "cpu_test", "smp_test", "display_test", "pmic_test", "panel_test", "fimd_test", "touch_test", "irq_test", "input_test", "uart_boot"]
 
 [profile.release]
 panic = "abort"

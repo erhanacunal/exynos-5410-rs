@@ -210,7 +210,6 @@ fn main(_args: BootArgs) -> ! {
 
     // Interrupts: everything off first, then each source.
     irq::init();
-    combiner::disable_all();
     let uart = console::uart();
     uart.mask_interrupts();
 

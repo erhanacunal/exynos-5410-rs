@@ -35,6 +35,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "input_test"
+version = "0.1.0"
+dependencies = [
+ "exynos_5410_rs",
+]
+
+[[package]]
 name = "irq_test"
 version = "0.1.0"
 dependencies = [

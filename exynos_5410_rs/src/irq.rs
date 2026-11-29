@@ -33,11 +33,12 @@ static UNHANDLED: AtomicU32 = AtomicU32::new(0);
 static LAST_UNHANDLED: AtomicU32 = AtomicU32::new(0);
 static SPURIOUS: AtomicU32 = AtomicU32::new(0);
 
-/// Sets the GIC up for this core with every interrupt disabled. IRQs stay masked on the core:
-/// [`enable`] after registering the handlers.
+/// Sets the GIC up for this core with every interrupt disabled, and closes every source of the
+/// interrupt combiner. IRQs stay masked on the core: [`enable`] after registering the handlers.
 pub fn init() {
     disable();
     Gic::new().init();
+    crate::drivers::combiner::disable_all();
 }
 
 /// Binds `handler` to interrupt `id` and enables it at the GIC (routed to this core,

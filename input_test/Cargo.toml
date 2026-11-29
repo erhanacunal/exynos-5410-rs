@@ -1,0 +1,9 @@
+[package]
+name = "input_test"
+version = "0.1.0"
+edition = "2024"
+description = "Draws with the fingers from input events; keys change the brush, the brightness and the screen"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }

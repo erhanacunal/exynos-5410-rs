@@ -4,9 +4,9 @@
 //! step by step at 1 bit and 400 kHz, the card's start and its CCCR (revisions, capabilities,
 //! bus interface, the CIS's manufacturer). Then the chip powered again and started at 1 bit and
 //! 12 MHz ([`Bcm4335::start`]): the CCCR read by `CMD52` and by `CMD53`, the slow clock, the ID
-//! register, the cores. Then 4 bits at 400 kHz with each of [`VARIANTS`], the chip powered again
-//! each time: 4 bits failed with a data CRC error at both rates in the first runs. Each setup
-//! also prints what the FIFO got from the failing read, the data lines' idle levels and a trace
+//! register. Then 4 bits at 400 kHz with each of [`RDDQS`], the chip powered again each time
+//! (4 bits failed with a data CRC error at both rates in the first runs), and 4 bits at 12 MHz
+//! with the first that worked, the cores too. Each setup also prints what the FIFO got from the failing read, the data lines' idle levels and a trace
 //! of the bus during a `CMD53` ([`trace`]).
 //!
 //! Keys: `a` again, `o` power off, `r` restart, `d` download mode.
@@ -16,46 +16,13 @@
 
 use exynos_5410_rs::drivers::bcm4335::{self, Bcm4335};
 use exynos_5410_rs::drivers::dw_mmc::{self, DwMmc, Transfer};
-use exynos_5410_rs::drivers::gpio::{self, Drive, Pull};
+use exynos_5410_rs::drivers::gpio::{self, Pull};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::sdio::Sdio;
 use exynos_5410_rs::{BootArgs, console, mmu, println};
 
 exynos_5410_rs::entry!(main);
-
-/// A host and pad setup to try 4 bits with: what the kernel does differently, one at a time.
-struct Variant {
-    name: &'static str,
-    clksel: u32,
-    uhs: u32,
-    /// Pull-ups on clock, command and GPC1(2), as `exynos_dwmci1_cfg_gpio` sets them.
-    pull_ups: bool,
-    /// GPD1(1) to function 2, pulled up, as the same function does.
-    gpd1: bool,
-}
-
-const fn variant(name: &'static str, clksel: u32, uhs: u32, pull_ups: bool, gpd1: bool) -> Variant {
-    Variant { name, clksel, uhs, pull_ups, gpd1 }
-}
-
-const CLKSEL: u32 = dw_mmc::WIFI_CLKSEL;
-
-/// Tried at 4 bits, 400 kHz.
-const VARIANTS: [Variant; 1] = [variant("as before", CLKSEL, 0, false, false)];
-
-fn apply(v: &Variant) {
-    if v.pull_ups {
-        for pin in [gpio::GPC1.pin(0), gpio::GPC1.pin(1), gpio::GPC1.pin(2)] {
-            pin.set_function(2, Pull::Up);
-            pin.set_drive(Drive::X4);
-        }
-    }
-    if v.gpd1 {
-        gpio::GPD1.pin(1).set_function(2, Pull::Up);
-        gpio::GPD1.pin(1).set_drive(Drive::X4);
-    }
-}
 
 fn identify(host: DwMmc) {
     println!("power on: BT_EN workaround {}", bcm4335::power_on());
@@ -147,20 +114,30 @@ fn trace(host: DwMmc) {
     }
 }
 
+/// `DDR200_RDDQS_EN` values tried at 4 bits, 400 kHz: bit 1 is `RXDATA_START_BIT_SEL`.
+const RDDQS: [u32; 4] = [dw_mmc::RDDQS_EN_DEFAULT, dw_mmc::RDDQS_EN_DEFAULT | 2, 0, 2];
+
 fn attach(host: DwMmc) {
     println!("--- 1 bit, 12 MHz");
     attach_with(host, false, 12_000_000, false, || {});
-    for v in &VARIANTS {
-        println!("--- 4 bits, 400 kHz, {}: CLKSEL {:#010x}, UHS_REG {}", v.name, v.clksel, v.uhs);
-        attach_with(host.with_clksel(v.clksel).with_uhs(v.uhs), true, 400_000, false, || apply(v));
+    let mut good = None;
+    for rddqs in RDDQS {
+        println!("--- 4 bits, 400 kHz, DDR200_RDDQS_EN {:#010x}", rddqs);
+        if attach_with(host.with_rddqs(rddqs), true, 400_000, false, || {}) && good.is_none() {
+            good = Some(rddqs);
+        }
     }
-    println!("--- 4 bits, 12 MHz");
-    attach_with(host, true, 12_000_000, true, || {});
-    println!("host: {:x?}", host.state());
+    let Some(rddqs) = good else {
+        println!("no DDR200_RDDQS_EN value made 4 bits read");
+        return;
+    };
+    println!("--- 4 bits, 12 MHz, DDR200_RDDQS_EN {:#010x}", rddqs);
+    attach_with(host.with_rddqs(rddqs), true, 12_000_000, true, || {});
+    println!("host: {:x?}", host.with_rddqs(rddqs).state());
 }
 
 /// One bus setup: start, a `CMD53` of the CCCR (function 0, compared with the `CMD52` reads),
-/// the slow clock, the chip ID and, if `scan`, the cores. Returns whether the cores were read.
+/// the slow clock, the chip ID and, if `scan`, the cores. Returns whether all of it read.
 fn attach_with(host: DwMmc, four_bits: bool, hz: u32, scan: bool, pads: impl Fn()) -> bool {
     bcm4335::power_off();
     Mct::new().delay_ms(50);
@@ -211,7 +188,7 @@ fn attach_with(host: DwMmc, four_bits: bool, hz: u32, scan: bool, pads: impl Fn(
         }
     }
     if !scan {
-        return false;
+        return true;
     }
     let begin = mct.micros();
     match chip.scan_cores() {

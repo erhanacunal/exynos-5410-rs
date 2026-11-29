@@ -107,9 +107,7 @@ const FIFO_DEPTH: u32 = 0x80;
 const FIFOTH_DEFAULT: u32 = (2 << 28) | ((FIFO_DEPTH / 2 - 1) << 16) | (FIFO_DEPTH / 2);
 /// What the kernel writes to `DDR200_RDDQS_EN` for every timing but HS200 DDR
 /// (`DWMCI_DDR200_RDDQS_EN_DEF`): CRC timer fast limit 0x12 and initial value 0x14, start bit
-/// select and strobe off. Without it a 4-bit read started four clocks early: the bytes arrived
-/// two late after `ff f0`, with a CRC error, though a trace of the pins showed a clean bus
-/// (`wifi_test`); the start bit select is the suspect.
+/// select and strobe off. SBOOT leaves 0x121500.
 pub const RDDQS_EN_DEFAULT: u32 = (0x12 << 16) | (0x14 << 8);
 /// `DWMCI_DDR200_DLINE_CTRL_DEF`: FIFO clock delay 2, read strobe delay 0x40.
 pub const DLINE_CTRL_DEFAULT: u32 = (2 << 16) | 0x40;
@@ -187,6 +185,7 @@ pub struct DwMmc {
     channel: u8,
     clksel: u32,
     uhs: u32,
+    rddqs: u32,
 }
 
 fn wait(mut ready: impl FnMut() -> bool) -> bool {
@@ -208,7 +207,13 @@ impl DwMmc {
             channel: 1,
             clksel: WIFI_CLKSEL,
             uhs: 0,
+            rddqs: RDDQS_EN_DEFAULT,
         }
+    }
+
+    /// The same channel with another `DDR200_RDDQS_EN` for [`init`](Self::init) to write.
+    pub const fn with_rddqs(self, rddqs: u32) -> Self {
+        Self { rddqs, ..self }
     }
 
     /// The same channel with another `CLKSEL` (sample phase bits 0-2, drive phase 16-18, divider
@@ -282,7 +287,7 @@ impl DwMmc {
         mmio::write(self.reg(FIFOTH), FIFOTH_DEFAULT);
         mmio::write(self.reg(CLKSEL), self.clksel);
         mmio::write(self.reg(UHS_REG), self.uhs);
-        mmio::write(self.reg(DDR200_RDDQS_EN), RDDQS_EN_DEFAULT);
+        mmio::write(self.reg(DDR200_RDDQS_EN), self.rddqs);
         mmio::write(self.reg(DDR200_DLINE_CTRL), DLINE_CTRL_DEFAULT);
         mmio::write(self.reg(CLKSRC), 0);
         mmio::write(self.reg(CTYPE), 0);

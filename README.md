@@ -25,6 +25,8 @@ cite its files.
   - `drivers::{hsi2c, s2mps11}`: the HS-I2C master (polled) and the S2MPS11 PMIC on HS-I2C1
   - `drivers::{i2c, synaptics}`: the I2C master (polled) and the Synaptics RMI4 touch screen on
     I2C0 (supplies, PDT scan, F01, F12 finger slots)
+  - `drivers::{i2c_gpio, touchkey}`: a bit-banged I2C master and the Cypress touch keys (menu,
+    back) with their LEDs; not yet run on the phone
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
   ATAGS, PMU core states, keys), then turns the MMU on and measures memory
@@ -35,7 +37,7 @@ cite its files.
 - `fimd_test/`: sets FIMD up again with this crate's code and a buffer of its own, then the
   whole display path (DSI master, panel, FIMD) from reset; steps the panel's brightness
 - `touch_test/`: powers the touch screen, lists its RMI4 functions and draws the fingers on
-  the display
+  the display; reports the touch keys
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART

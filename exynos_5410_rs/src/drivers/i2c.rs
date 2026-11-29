@@ -7,7 +7,7 @@
 //!
 //! On the GT-I9500, channel 0 is the touch screen's (`touch_i2c0_platdata`, 400 kHz, Synaptics
 //! at 0x20; pins GPB3(0) SDA and GPB3(1) SCL, function 2, no pull:
-//! `board-universal5410-input.c`, `gpio-v1-3g-rev00.h:54`).
+//! `board-universal5410-input.c`, `gpio-exynos5410-3g-rev00.h:48`).
 //!
 //! A message: `IICSTAT` sets master transmit or receive and generates START; each byte ends
 //! with the pending flag in `IICCON`, which must be cleared to go on; `IICSTAT` bit 0 is the

@@ -27,12 +27,17 @@ pub const GPX3: Bank = Bank::at(soc::GPX0_BASE + 0x60);
 /// `exynos5410_gpios_RT` in `drivers/gpio/gpio-samsung.c`, 0x20 apart.
 pub const GPA2: Bank = Bank::at(soc::GPIO_RT_BASE + 0x40);
 /// GPB3, "right top" +0xC0: I2C0, the touch screen's bus, on pins 0 (SDA) and 1 (SCL)
-/// (`GPIO_TSP_SDA_18V`/`SCL`, `gpio-v1-3g-rev00.h:54`).
+/// (`GPIO_TSP_SDA_18V`/`SCL`, `gpio-exynos5410-3g-rev00.h:48`).
 pub const GPB3: Bank = Bank::at(soc::GPIO_RT_BASE + 0xC0);
 /// GPF1, "right top" +0x200: pin 6 enables the panel's MIPI 1.8 V (`GPIO_MIPI_18V_EN`).
 pub const GPF1: Bank = Bank::at(soc::GPIO_RT_BASE + 0x200);
 /// GPG0, "right top" +0x220: pin 6 is `GPIO_OLED_ID`.
 pub const GPG0: Bank = Bank::at(soc::GPIO_RT_BASE + 0x220);
+/// GPH1, "right top" +0x2A0: pin 3 is the touch keys' interrupt (`GPIO_2_TOUCH_INT`).
+pub const GPH1: Bank = Bank::at(soc::GPIO_RT_BASE + 0x2A0);
+/// GPK0, "left bottom" +0xA0: the touch keys' bit-banged bus, clock on pin 6 and data on pin 7
+/// (`GPIO_2_TOUCH_SCL_18V`/`SDA`).
+pub const GPK0: Bank = Bank::at(soc::GPIO_LB_BASE + 0xA0);
 /// GPJ1, "left bottom" +0x20 (`exynos5410_gpios_LB`): pin 0 is the panel's reset, `GPIO_MLCD_RST`.
 pub const GPJ1: Bank = Bank::at(soc::GPIO_LB_BASE + 0x20);
 

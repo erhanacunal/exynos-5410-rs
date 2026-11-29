@@ -12,8 +12,14 @@
 //! Measured: the controller answers after power-on (product ID `SY 01`; F34, F01, F12, F54,
 //! F55, F51), F12 reports 1079 x 1919, and the fingers are drawn where they touch.
 //!
+//! The touch keys under the screen ([`TouchKey`]): powered after the screen, their versions
+//! printed, LEDs on. When their interrupt line (GPH1(3)) is low the event register is read; a
+//! key down or up is printed, and a bar at the bottom of the screen (menu left, back right)
+//! lights while it is held.
+//!
 //! Keys: `c` clears the screen, `p` turns the touch supplies off and on, `s` scans and sets up
-//! again, `i` prints I2C0's registers, `r` restarts, `d` download mode.
+//! again, `i` prints I2C0's registers, `k` powers the touch keys off and on, `l` toggles their
+//! LEDs, `e` reads their event register, `r` restarts, `d` download mode.
 
 #![no_std]
 #![no_main]
@@ -28,6 +34,7 @@ use exynos_5410_rs::drivers::s6e8fa0::{self, aid};
 use exynos_5410_rs::drivers::dsim::Dsim;
 use exynos_5410_rs::drivers::gpio;
 use exynos_5410_rs::drivers::synaptics::{self, F12, Finger, Function, MAX_FINGERS, MAX_FUNCTIONS, Touch};
+use exynos_5410_rs::drivers::touchkey::{self, Key, TouchKey};
 use exynos_5410_rs::{BootArgs, console, mmu, println};
 
 exynos_5410_rs::entry!(main);
@@ -50,6 +57,60 @@ fn supplies(label: &str) {
             Err(error) => println!("{}: LDO{} read failed: {:?}", label, number, error),
         }
     }
+}
+
+fn touchkey_supplies(label: &str) {
+    let pmic = S2mps11::new();
+    pmic.bus().init(hsi2c::DEFAULT_SPEED_HZ);
+    for number in [touchkey::LDO_TOUCHKEY, touchkey::LDO_LED] {
+        match pmic.ldo(number) {
+            Ok(ldo) => println!("{}: LDO{} {:#04x} {:?} {} mV", label, number, ldo.raw, ldo.mode, ldo.millivolts),
+            Err(error) => println!("{}: LDO{} read failed: {:?}", label, number, error),
+        }
+    }
+    let (scl, sda) = touchkey::BUS.pins();
+    let int = touchkey::INTERRUPT;
+    println!(
+        "{}: key SCL fn {} pull {} level {}, SDA fn {} pull {} level {}, interrupt fn {:#x} pull {} level {}",
+        label,
+        scl.function(),
+        scl.pull_bits(),
+        scl.read() as u8,
+        sda.function(),
+        sda.pull_bits(),
+        sda.read() as u8,
+        int.function(),
+        int.pull_bits(),
+        int.read() as u8
+    );
+}
+
+fn keys_on(keys: &mut TouchKey) -> bool {
+    let result = keys.power_on();
+    println!("TouchKey::power_on: {:02x?}", result);
+    let ok = result.is_ok();
+    if ok {
+        println!("TouchKey::set_led(true): {:?}", keys.set_led(true));
+    }
+    touchkey_supplies("keys on");
+    ok
+}
+
+/// The bar for `key` at the bottom of the screen.
+fn key_bar(key: Key, pressed: bool) {
+    let width = display::WIDTH / 2 - 40;
+    let x = match key {
+        Key::Menu => 20,
+        Key::Back => display::WIDTH / 2 + 20,
+    };
+    let color = match (key, pressed) {
+        (_, false) => BACKGROUND,
+        (Key::Menu, true) => 0x40C0FF,
+        (Key::Back, true) => 0xFFC040,
+    };
+    let y = display::HEIGHT - 60;
+    FB.fill_rect(x, y, width, 40, color);
+    FB.flush_rows(y, 40);
 }
 
 fn pins(label: &str) {
@@ -174,7 +235,14 @@ fn main(_args: BootArgs) -> ! {
     println!("display::init: {:?}", result);
 
     let mut state = power_on(&touch, &mct);
-    println!("Keys: c clear, p touch supplies off and on, s scan again, i I2C0 registers, r restart, d download");
+    touchkey_supplies("keys as the bootloader left them");
+    let mut keys = TouchKey::new();
+    let mut keys_ok = keys_on(&mut keys);
+    let mut led = keys_ok;
+    let mut held = [false; 2];
+    let mut key_interrupts = 0u32;
+    println!("Keys: c clear, p touch supplies off and on, s scan again, i I2C0 registers,");
+    println!("      k touch keys off and on, l their LEDs, e their event register, r restart, d download");
 
     let uart = console::uart();
     let mut fingers = [Finger::default(); MAX_FINGERS];
@@ -200,17 +268,62 @@ fn main(_args: BootArgs) -> ! {
                 registers(&touch);
                 pins("now");
             }
+            Some(b'k') => {
+                println!("TouchKey::power_off: {:?}", keys.power_off());
+                touchkey_supplies("keys off");
+                mct.delay_ms(100);
+                keys_ok = keys_on(&mut keys);
+                led = keys_ok;
+            }
+            Some(b'l') => {
+                led = !led;
+                println!("TouchKey::set_led({}): {:?}", led, keys.set_led(led));
+                touchkey_supplies("now");
+            }
+            Some(b'e') => {
+                println!("event register: {:02x?}, interrupt level {}", keys.read_events(), touchkey::INTERRUPT.read() as u8);
+            }
             Some(b'r') => pmu::restart(BootMode::Normal),
             Some(b'd') => pmu::restart(BootMode::Download),
             _ => {}
         }
         if mct.micros() - last_report > 10_000_000 {
-            println!("{} polls in 10 s, attention low in {}, {} errors", polls, attention_low, errors);
+            println!(
+                "{} polls in 10 s, attention low in {}, {} errors; touch key interrupt low in {}",
+                polls, attention_low, errors, key_interrupts
+            );
             polls = 0;
             attention_low = 0;
+            key_interrupts = 0;
             last_report = mct.micros();
         }
         mct.delay_ms(POLL_MS);
+        if keys_ok && !touchkey::INTERRUPT.read() {
+            key_interrupts += 1;
+            match keys.read_events() {
+                Ok((events, raw)) => {
+                    for event in events.into_iter().flatten() {
+                        let i = event.key as usize;
+                        if held[i] != event.pressed {
+                            held[i] = event.pressed;
+                            println!(
+                                "key {:?} {} (register {:#04x})",
+                                event.key,
+                                if event.pressed { "down" } else { "up" },
+                                raw
+                            );
+                            key_bar(event.key, event.pressed);
+                        }
+                    }
+                }
+                Err(error) => {
+                    errors += 1;
+                    if errors < 10 {
+                        println!("touch key read failed: {:?}", error);
+                    }
+                }
+            }
+        }
         let Some(s) = &state else { continue };
         polls += 1;
         if !synaptics::ATTENTION.read() {

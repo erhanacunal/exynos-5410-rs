@@ -17,6 +17,7 @@
 
 use core::cell::Cell;
 
+use crate::drivers::eint::Eint;
 use crate::drivers::gpio::{self, Pin, Pull};
 use crate::drivers::hsi2c;
 use crate::drivers::i2c::{self, I2c};
@@ -27,6 +28,9 @@ use crate::drivers::s2mps11::{self, Mode, S2mps11};
 pub const ADDRESS: u8 = 0x20;
 /// Attention (`GPIO_TSP_nINT_SECURE`, GPX1(6)): low while the controller has data.
 pub const ATTENTION: Pin = gpio::GPX1.pin(6);
+/// Attention as a wake-up interrupt: EINT14, combiner group 31. The kernel triggers it while
+/// low (`IRQF_TRIGGER_LOW`) with the pin pulled up.
+pub const ATTENTION_LINE: Eint = Eint::of(ATTENTION);
 /// Fingers read at most (`F12_FINGERS_TO_SUPPORT`).
 pub const MAX_FINGERS: usize = 10;
 /// Functions [`Touch::scan`] records at most.

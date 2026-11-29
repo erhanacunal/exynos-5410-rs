@@ -15,6 +15,9 @@ cite its files.
   - `smp`: starting cores 1-3 of the boot cluster through the secure firmware's pen
   - `smc`: calls into the secure monitor
   - `atags`: the bootloader's ATAGS (DRAM ranges, command line)
+  - `irq`: interrupt handlers per GIC ID, dispatched from the IRQ exception; `wfi` idling
+  - `drivers::{combiner, eint}`: the interrupt combiner, and GPIO pins as interrupts (GPX
+    wake-up interrupts, grouped interrupts of the other banks); not yet run on the phone
   - `chipid`, `drivers::{uart, mct, gic, gpio, pmu}` (PMU: restart, restart into download mode, power off)
   - `drivers::{fimd, dsim, s6e8fa0}`: the display controller (state, bring-up with a buffer
     of its own, drawing into the window it scans out), the DSI master (bring-up in video mode, DCS writes) and the S6E8FA0 panel
@@ -38,6 +41,8 @@ cite its files.
   whole display path (DSI master, panel, FIMD) from reset; steps the panel's brightness
 - `touch_test/`: powers the touch screen, lists its RMI4 functions and draws the fingers on
   the display; reports the touch keys
+- `irq_test/`: the timer, console, keys, touch screen and touch keys as interrupts, idling in
+  `wfi` between them
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART

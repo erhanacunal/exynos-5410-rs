@@ -48,6 +48,7 @@ pub mod console;
 pub mod cpu;
 pub mod drivers;
 pub mod exceptions;
+pub mod irq;
 pub mod mmu;
 #[cfg(feature = "panic-handler")]
 mod panic;

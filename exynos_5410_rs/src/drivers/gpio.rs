@@ -71,6 +71,11 @@ impl Bank {
         assert!(n < 8);
         Pin { bank: self, n }
     }
+
+    /// The address of its first register (`CON`).
+    pub const fn base(self) -> usize {
+        self.base
+    }
 }
 
 /// Pull resistor setting.
@@ -93,6 +98,16 @@ pub struct Pin {
 }
 
 impl Pin {
+    /// Its bank.
+    pub const fn bank(&self) -> Bank {
+        self.bank
+    }
+
+    /// Its number in the bank, 0 to 7.
+    pub const fn number(&self) -> u8 {
+        self.n
+    }
+
     fn con(&self) -> usize {
         self.bank.base
     }

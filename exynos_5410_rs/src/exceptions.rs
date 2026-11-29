@@ -21,6 +21,9 @@
 //! The symbols are `handle_undef`, `handle_svc`, `handle_prefetch_abort`,
 //! `handle_data_abort`, `handle_irq` and `handle_fiq`.
 //!
+//! The default `handle_irq` calls [`irq::dispatch`](crate::irq::dispatch), which runs the
+//! handlers registered with [`irq::register`](crate::irq::register).
+//!
 //! The application runs in SVC mode, so an `svc` it issues overwrites its own `LR`:
 //! any inline `svc` must declare `lr` as clobbered.
 
@@ -172,5 +175,18 @@ default_handler!(
     ExceptionKind::PrefetchAbort
 );
 default_handler!(default_data_abort, "__default_handle_data_abort", ExceptionKind::DataAbort);
-default_handler!(default_irq, "__default_handle_irq", ExceptionKind::Irq);
+extern "C" fn default_irq(_frame: &mut ExceptionFrame) {
+    crate::irq::dispatch();
+}
+
+global_asm!(
+    ".pushsection .text.exceptions, \"ax\", %progbits",
+    ".global __default_handle_irq",
+    ".type __default_handle_irq, %function",
+    "__default_handle_irq:",
+    "b {handler}",
+    ".size __default_handle_irq, . - __default_handle_irq",
+    ".popsection",
+    handler = sym default_irq,
+);
 default_handler!(default_fiq, "__default_handle_fiq", ExceptionKind::Fiq);

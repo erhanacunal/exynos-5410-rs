@@ -1,7 +1,9 @@
 //! Peripheral drivers.
 
 pub mod display;
+pub mod combiner;
 pub mod dsim;
+pub mod eint;
 pub mod fimd;
 pub mod gic;
 pub mod gpio;

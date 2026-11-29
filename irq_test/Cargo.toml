@@ -1,0 +1,9 @@
+[package]
+name = "irq_test"
+version = "0.1.0"
+edition = "2024"
+description = "Takes the timer, console, keys, touch screen and touch keys as interrupts, idling in wfi"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }

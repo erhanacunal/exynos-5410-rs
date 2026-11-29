@@ -45,6 +45,16 @@ const UFSTAT_RX_FULL: u32 = 1 << 8;
 const UFSTAT_TX_FULL: u32 = 1 << 24;
 /// All four interrupt bits of `UINTP` and `UINTM`: receive, error, transmit, modem.
 const INT_ALL: u32 = 0xF;
+/// The receive bit of `UINTP` and `UINTM`.
+const INT_RX: u32 = 1 << 0;
+/// `UCON`: receive in interrupt (or polling) mode, `S3C2410_UCON_RXIRQMODE`.
+const UCON_RX_IRQ_MODE: u32 = 1 << 0;
+/// `UCON`: interrupt when bytes sit in the FIFO below its trigger level for a while,
+/// `S3C2410_UCON_RXFIFO_TOI`.
+const UCON_RX_TIMEOUT: u32 = 1 << 7;
+/// `UCON`: the receive interrupt is a level, not a pulse, `S3C2410_UCON_RXILEVEL` (the GIC
+/// treats SPIs as levels).
+const UCON_RX_LEVEL: u32 = 1 << 8;
 
 /// One of the four UART blocks of the SoC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +207,20 @@ impl Uart {
     pub fn mask_interrupts(&self) {
         mmio::write(self.reg(UINTM), INT_ALL);
         mmio::write(self.reg(UINTP), INT_ALL);
+    }
+
+    /// Raises the receive interrupt while bytes wait: at the FIFO's trigger level, or after a
+    /// short timeout for fewer (`UCON` level interrupt, receive timeout; `UINTM` receive
+    /// unmasked; the kernel's `S3C2410_UCON_DEFAULT`). The other interrupts stay masked.
+    pub fn enable_rx_interrupt(&self) {
+        mmio::modify(self.reg(UCON), 0, UCON_RX_IRQ_MODE | UCON_RX_TIMEOUT | UCON_RX_LEVEL);
+        mmio::write(self.reg(UINTM), INT_ALL & !INT_RX);
+        mmio::write(self.reg(UINTP), INT_ALL);
+    }
+
+    /// Clears the receive interrupt. Read the bytes first: it is raised again while they wait.
+    pub fn clear_rx_interrupt(&self) {
+        mmio::write(self.reg(UINTP), INT_RX);
     }
 
     /// The receive errors since the last call, as `UERSTAT` bits: 0 overrun, 1 parity, 2 frame,

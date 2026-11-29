@@ -21,6 +21,7 @@
 //! two bits per key even when the dual detection flag did not read 1 after a power cycle.
 //! From power-on the flag reads 1 on the second try (measured, every time).
 
+use crate::drivers::eint::GroupInt;
 use crate::drivers::gpio::{self, Pin, Pull};
 use crate::drivers::hsi2c;
 use crate::drivers::i2c_gpio::{self, I2cGpio};
@@ -31,6 +32,10 @@ use crate::drivers::s2mps11::{self, Mode, S2mps11};
 pub const ADDRESS: u8 = 0x20;
 /// Interrupt (`GPIO_2_TOUCH_INT`, GPH1(3)): falls when a key changes.
 pub const INTERRUPT: Pin = gpio::GPH1.pin(3);
+/// The interrupt as a grouped GPIO interrupt: GPH1 is group 20 of the "right top" block
+/// (`gpio-samsung.c:3866-3886`: A0-C0 0-7, C1-C3 8-10, D1 11, E0 12 ... H0 19, H1 20), whose
+/// SPI is 45. The kernel triggers it on a falling edge.
+pub const INTERRUPT_LINE: GroupInt = GroupInt::new(INTERRUPT, 20);
 /// Clock (`GPIO_2_TOUCH_SCL_18V`, GPK0(6)) and data (`GPIO_2_TOUCH_SDA_18V`, GPK0(7)).
 pub const BUS: I2cGpio = I2cGpio::new(gpio::GPK0.pin(6), gpio::GPK0.pin(7));
 

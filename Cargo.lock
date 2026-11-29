@@ -82,3 +82,10 @@ version = "0.1.0"
 dependencies = [
  "exynos_5410_rs",
 ]
+
+[[package]]
+name = "vibe_test"
+version = "0.1.0"
+dependencies = [
+ "exynos_5410_rs",
+]

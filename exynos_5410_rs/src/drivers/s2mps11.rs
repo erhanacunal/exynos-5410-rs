@@ -165,4 +165,28 @@ impl S2mps11 {
         self.write(REG_L1CTRL + number - 1, (ldo.raw & 0x3F) | (mode.bits() << 6))?;
         self.ldo(number)
     }
+
+    /// The voltage selector (bits 0-5) of LDO `number` for `millivolts`, rounded down to its
+    /// step; `None` below 0.8 V or above its range.
+    pub fn ldo_selector(number: u8, millivolts: u32) -> Option<u8> {
+        let (step, max) = if FINE_LDOS.contains(&number) { (25, 2375) } else { (50, 3950) };
+        if !(800..=max).contains(&millivolts) {
+            return None;
+        }
+        Some(((millivolts - 800) / step) as u8)
+    }
+
+    /// Sets LDO `number`'s mode and voltage in one write (the kernel's `apply_uV` at boot, then
+    /// enable), and returns its state read back. The cautions of
+    /// [`set_ldo_mode`](Self::set_ldo_mode) apply.
+    ///
+    /// # Panics
+    ///
+    /// If `number` is out of range, or `millivolts` is not a voltage of that LDO.
+    pub fn set_ldo(&self, number: u8, mode: Mode, millivolts: u32) -> Result<Ldo, hsi2c::Error> {
+        assert!((1..=LDOS).contains(&number));
+        let selector = Self::ldo_selector(number, millivolts).expect("a voltage of this LDO");
+        self.write(REG_L1CTRL + number - 1, selector | (mode.bits() << 6))?;
+        self.ldo(number)
+    }
 }

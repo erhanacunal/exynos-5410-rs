@@ -52,6 +52,10 @@ pub const PMIC_I2C: usize = 1;
 /// See [`PMIC_I2C`].
 pub const PMIC_ADDRESS: u8 = 0x66;
 
+/// PWM timers 0 to 4. `map.h:341` `EXYNOS5_PA_TIMER`; clocked from `aclk_66`, gated in
+/// `CLKGATE_IP_PERIC` bit 24 (`clock-exynos5410.c`, "timers").
+pub const PWM_BASE: usize = 0x12DD_0000;
+
 /// UART0 to UART3: `map.h:553-556` `EXYNOS5_PA_UART0`..`3`, 0x10000 apart (`map.h:22`).
 pub const UART_BASES: [usize; 4] = [0x12C0_0000, 0x12C1_0000, 0x12C2_0000, 0x12C3_0000];
 /// UART2, the console: `CONFIG_S3C_LOWLEVEL_UART_PORT=2` and `console=ttySAC2,115200n8` in the

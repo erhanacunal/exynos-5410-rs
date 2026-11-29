@@ -6,7 +6,9 @@
 //!   off and on again (its PMIC supplies too).
 //! - Menu makes the brush smaller, back larger; holding both turns the touch key LEDs off,
 //!   pressing either again turns them on.
-//! - On the console: `s` statistics, `c` clear, `r` restart, `d` download mode.
+//! - A finger going down and a key going down buzz the vibration motor for 20 ms.
+//! - On the console: `v` the buzz off and on, `s` statistics, `c` clear, `r` restart,
+//!   `d` download mode.
 //!
 //! Measured: all of it works; the touch screen keeps working after the display's power cycle
 //! (README).
@@ -24,6 +26,7 @@ use exynos_5410_rs::drivers::s6e8fa0::{self, Brightness, aid};
 use exynos_5410_rs::drivers::synaptics::MAX_FINGERS;
 use exynos_5410_rs::input::{Button, Config, EventKind, Input, Phase};
 use exynos_5410_rs::drivers::mct::Mct;
+use exynos_5410_rs::drivers::vibrator::Vibrator;
 use exynos_5410_rs::{BootArgs, irq, mmu, println};
 
 exynos_5410_rs::entry!(main);
@@ -33,6 +36,8 @@ const BACKGROUND: u32 = 0x101010;
 const COLORS: [u32; MAX_FINGERS] =
     [0xFF4040, 0x40FF40, 0x4080FF, 0xFFFF40, 0xFF40FF, 0x40FFFF, 0xFF8000, 0xFFFFFF, 0x8040FF, 0x80FF80];
 const BRUSHES: [u32; 5] = [4, 8, 16, 32, 64];
+/// The buzz on a finger or key going down, ms.
+const BUZZ_MS: u64 = 20;
 
 fn clear() {
     FB.clear(BACKGROUND);
@@ -76,9 +81,12 @@ fn main(_args: BootArgs) -> ! {
     if let Some(f12) = input.touch_sensor() {
         println!("touch: {} slots, {} x {}", f12.fingers, f12.max_x, f12.max_y);
     }
+    let mut motor = Vibrator::new();
+    let mut buzz = motor.init().is_ok();
+    println!("Vibrator::init: {}", if buzz { "ok" } else { "failed, no buzz" });
     irq::enable();
     println!("Draw. Volume: brightness, home: clear, power: display off/on, menu/back: brush size.");
-    println!("Console: s statistics, c clear, r restart, d download");
+    println!("Console: v buzz off/on, s statistics, c clear, r restart, d download");
 
     let mut last: [Option<(i32, i32)>; MAX_FINGERS] = [None; MAX_FINGERS];
     let mut brush = 2usize;
@@ -94,6 +102,9 @@ fn main(_args: BootArgs) -> ! {
                 match phase {
                     Phase::Down => {
                         println!("{} ms: finger {} down at {}, {}", ms, slot, x, y);
+                        if buzz && motor.pulse(BUZZ_MS).is_err() {
+                            println!("  buzz failed");
+                        }
                         if display_on {
                             line(point, point, BRUSHES[brush], COLORS[slot]);
                         }
@@ -116,6 +127,9 @@ fn main(_args: BootArgs) -> ! {
                 println!("{} ms: {:?} {}", ms, button, if pressed { "down" } else { "up" });
                 if !pressed {
                     continue;
+                }
+                if buzz && motor.pulse(BUZZ_MS).is_err() {
+                    println!("  buzz failed");
                 }
                 match button {
                     Button::VolumeUp | Button::VolumeDown => {
@@ -157,6 +171,10 @@ fn main(_args: BootArgs) -> ! {
                 }
             }
             EventKind::Console(byte) => match byte {
+                b'v' => {
+                    buzz = !buzz;
+                    println!("buzz {}", if buzz { "on" } else { "off" });
+                }
                 b's' => {
                     println!("{} ms: {} moves, errors {:?}", ms, moves, input.errors());
                     let (unhandled, id) = irq::unhandled();

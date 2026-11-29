@@ -33,6 +33,8 @@ cite its files.
     I2C0 (supplies, PDT scan, F01, F12 finger slots)
   - `drivers::{i2c_gpio, touchkey}`: a bit-banged I2C master and the Cypress touch keys (menu,
     back) with their LEDs
+  - `drivers::{pwm, max77803, vibrator}`: the PWM timers, the MAX77803 (charger, MUIC, haptic)
+    on its bit-banged bus, and the vibration motor (haptic driver, PWM timer 0, LDO14)
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
   ATAGS, PMU core states, keys), then turns the MMU on and measures memory
@@ -47,7 +49,9 @@ cite its files.
 - `irq_test/`: the timer, console, keys, touch screen and touch keys as interrupts, idling in
   `wfi` between them
 - `input_test/`: finger painting on `input`: keys set the brightness, clear the screen, turn
-  the display off and on, change the brush
+  the display off and on, change the brush; a finger or key going down buzzes the motor
+- `vibe_test/`: sets the vibration motor up and buzzes it from the console: short, long, a
+  pattern, the strength in steps
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART
@@ -290,6 +294,19 @@ core 1 started in 269 us
 - Brightness from the volume keys, brush size from the touch keys.
 - The display off and on with its supplies (power key) leaves the touch screen working: LDO25,
   which the board file also calls `touch_1.8v_s`, going off and on does not stop it.
+
+`vibe_test`:
+
+- SBOOT leaves the motor off: LDO14 off but already at 3.0 V (0x2c), the MAX77803's haptic
+  `CONFIG2` at 0x82 (LRA, external PWM, divider 128: the kernel's `reg2`), `LSCNFG` 0x2a
+  (bit 7 clear), GPB2(0) an input with pull-down. The MAX77803 answers on its bit-banged bus
+  (GPK2(0-1)) at 0x66 (`PMIC_ID1` 3, `PMIC_ID2` 3: revision 3) and at 0x48 (haptic `REV` 0).
+- SBOOT runs PWM timer 4 (`TCON` 0x00500008, prescaler 1 0x0f, its divider 1/2) and leaves
+  timer 0 stopped; setting timer 0's prescaler and divider leaves timer 4's alone. Timer 0's
+  input is 16.62 MHz (`aclk_66` 66.5 MHz / 2 / 2), the motor's period 633 ticks (26.3 kHz).
+- The motor runs, short, long and in a pattern, and the strength steps are felt from weak at
+  10 to strong at 100. Switching it on and off takes about 4.9 ms together, nearly all on the
+  100 kHz bit-banged bus.
 
 `pmic_test`:
 

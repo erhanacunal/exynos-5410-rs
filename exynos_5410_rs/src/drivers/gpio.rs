@@ -26,6 +26,9 @@ pub const GPX3: Bank = Bank::at(soc::GPX0_BASE + 0x60);
 /// function 3, `mach-exynos/setup-hs-i2c1.c`). Bank offsets: the order of
 /// `exynos5410_gpios_RT` in `drivers/gpio/gpio-samsung.c`, 0x20 apart.
 pub const GPA2: Bank = Bank::at(soc::GPIO_RT_BASE + 0x40);
+/// GPB2, "right top" +0xA0: pin 0 is PWM timer 0's output TOUT0 (function 2), the vibration
+/// motor's PWM (`GPIO_VIBTONE_PWM`, `gpio-exynos5410-3g-rev00.h:44`).
+pub const GPB2: Bank = Bank::at(soc::GPIO_RT_BASE + 0xA0);
 /// GPB3, "right top" +0xC0: I2C0, the touch screen's bus, on pins 0 (SDA) and 1 (SCL)
 /// (`GPIO_TSP_SDA_18V`/`SCL`, `gpio-exynos5410-3g-rev00.h:48`).
 pub const GPB3: Bank = Bank::at(soc::GPIO_RT_BASE + 0xC0);
@@ -38,6 +41,9 @@ pub const GPH1: Bank = Bank::at(soc::GPIO_RT_BASE + 0x2A0);
 /// GPK0, "left bottom" +0xA0: the touch keys' bit-banged bus, clock on pin 6 and data on pin 7
 /// (`GPIO_2_TOUCH_SCL_18V`/`SDA`).
 pub const GPK0: Bank = Bank::at(soc::GPIO_LB_BASE + 0xA0);
+/// GPK2, "left bottom" +0xE0: the MAX77803's bit-banged bus, clock on pin 0 and data on pin 1
+/// (`GPIO_IF_PMIC_SCL`/`SDA`, `gpio-exynos5410-3g-rev00.h:225`).
+pub const GPK2: Bank = Bank::at(soc::GPIO_LB_BASE + 0xE0);
 /// GPJ1, "left bottom" +0x20 (`exynos5410_gpios_LB`): pin 0 is the panel's reset, `GPIO_MLCD_RST`.
 pub const GPJ1: Bank = Bank::at(soc::GPIO_LB_BASE + 0x20);
 

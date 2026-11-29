@@ -13,18 +13,7 @@ bootloader left it first, then after our own setup) and has keys for each action
 
 ## Next
 
-1. **Vibration motor.** Feedback for keys and touches.
-   - Config: `CONFIG_VIBETONZ`, `CONFIG_MOTOR_DRV_MAX77803`: the motor driver is in the
-     MAX77803 (the charger/MUIC/haptic companion chip), not the S2MPS11.
-   - Start: `mach-exynos/board-universal5410-vibrator.c`, `board-universal5410-mfd.c` (the
-     MAX77803's I2C bus, address, interrupt), `drivers/motor/` (`max77803_haptic.c`,
-     `tspdrv.c`): enable and PWM (which PWM timer, its clock, duty).
-   - Likely needs: a bus driver for the MAX77803 (check whether it is a hardware I2C channel,
-     `drivers::i2c` covers I2C0-7, or bit-banged, `drivers::i2c_gpio`), and the PWM timer.
-   - Test app: keys for short, long and a pattern; then an option in `input_test` to buzz on
-     touch down.
-
-2. **Battery and charging.** Charge level, voltage, whether a charger is connected.
+1. **Battery and charging.** Charge level, voltage, whether a charger is connected.
    - Config: `CONFIG_FUELGAUGE_MAX17048`, `CONFIG_CHARGER_MAX77803`, `CONFIG_BATTERY_SAMSUNG`.
    - Start: `mach-exynos/board-universal5410-battery.c` (buses, addresses, the fuel gauge's
      platform data), `drivers/battery/max17048_fuelgauge.c` (state of charge and voltage
@@ -33,7 +22,7 @@ bootloader left it first, then after our own setup) and has keys for each action
    - Note: the battery is on a cable now; the readings still apply.
    - Test app: print state of charge, voltage, charger state every few seconds.
 
-3. **eMMC read.** Load data for the other project (assets, configuration).
+2. **eMMC read.** Load data for the other project (assets, configuration).
    - Config: `CONFIG_MMC_DW` (Synopsys DesignWare MMC, `dw_mmc`), `board-universal5410-mmc.c`
      (which channel is the eMMC, its bus width, clock, pins, the `exynos_dwmci` settings).
    - Start read-only, block reads only: card identification, then reading the first sectors
@@ -95,6 +84,9 @@ GPUs took teams years). Phases, each a stopping point:
 
 ## Open items, smaller
 
+- The vibration motor's pulses wait in a busy loop, and each on or off costs about 2.5 ms of
+  bit-banged I2C. For the UI: stop it from a timer interrupt instead, and keep `LSCNFG` cached
+  so that switching it is two writes, not a read and two writes.
 - HBM (400 nit): needs the panel's calibration at `0xC8` offset 72 (`s6e8fa0` and `aid`).
 - Whether the ELVSS base (`0xB6`, second byte) reads the same after our own panel power-on as
   after SBOOT's (measured only after SBOOT: 0x0A).
@@ -114,3 +106,5 @@ GPUs took teams years). Phases, each a stopping point:
 - Interrupts: GIC dispatch, combiner, GPIO interrupts, UART receive, MCT tick, `wfi` idling
   (`irq_test`).
 - `input`: all input as one event queue from interrupts (`input_test`).
+- Vibration motor: MAX77803 haptic on its bit-banged bus, PWM timer 0, LDO14 (`vibe_test`).
+  The buzz on touch and keys in `input_test` is built but not yet run on the phone.

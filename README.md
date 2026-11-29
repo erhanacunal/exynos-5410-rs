@@ -164,6 +164,19 @@ core 1 started in 269 us
 - Drawing the full screen with the caches on and cleaning it takes 5 ms; a 200-pixel square
   moved one step per frame for 212 frames without missing one.
 
+`panel_test`:
+
+- Our own DSI bring-up (`Dsim::init`) gives the picture back with the panel left as SBOOT set
+  it; its registers equal SBOOT's except the horizontal front porch (kernel 32, SBOOT 40).
+- The panel answers reads: ID `40 80 47` (= `lcdtype` 0x408047). SBOOT leaves the kernel's
+  reference gamma in it (V255 0x100, the rest 0x80), AOR `09 00 00 00 00 03 f4`, ELVSS `0a 00`.
+- The panel must leave reset with the clock lane in LP-11. Reset with the continuous HS clock
+  running, it reads back fine until sleep out, then answers every read with SoT / SoT sync
+  errors and stays dark. With the HS clock off during the reset, sleep out and display on alone
+  light it again (power mode 0x08 -> 0x1c, 0x9c once FIMD runs); commands may stay in HS.
+  The software reset does not clear `CLKCTRL`, so `Dsim::init` now drops the HS clock request
+  before the panel reset.
+
 `pmic_test`:
 
 - SBOOT leaves HS-I2C1 at its reset values and its pins, GPA2(2-3), as GPIO outputs driven
@@ -178,12 +191,6 @@ core 1 started in 269 us
 
 ## Open questions
 
-- `panel_test`: our own DSI bring-up gives the picture back with the panel left as SBOOT set
-  it (key 2). A panel reset followed by the power-on commands leaves the screen dark (keys 1
-  and 3): why is open. Writing the brightness registers
-  back does not help (keys 4, 5): SBOOT leaves the kernel's reference gamma in the panel
-  (read back over DSI: V255 0x100, the rest 0x80), AOR `09 00 00 00 00 03 f4`, ELVSS `0a 00`.
-  The panel answers reads: ID `40 80 47` (= `lcdtype` 0x408047). Keys 6-8 narrow down which
-  of the panel steps leaves it dark, with its DCS power mode read around each.
+- `panel_test` with the full bring-up (keys 1, 3): to be confirmed after the fix below.
 - Our own display bring-up (panel power and reset, DSIM PLL and lanes, the S6E8FA0 "I" panel's
   commands, FIMD and mDNIe), so that the image no longer depends on SBOOT's setup.

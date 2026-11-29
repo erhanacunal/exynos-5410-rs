@@ -310,6 +310,13 @@ impl Dsim {
         modify(TIMEOUT, 0xFF << 16, BTA_TIMEOUT << 16);
         modify(TIMEOUT, 0xFFFF, RX_TIMEOUT);
 
+        // The panel must come out of reset with the clock lane in LP-11, as in the kernel's
+        // order, where the HS clock is requested only afterwards. The software reset does not
+        // clear CLKCTRL, so a bootloader's TX_REQUEST_HSCLK survives the read-modify-writes
+        // above. Measured: a reset with the HS clock running leaves the panel answering with
+        // SoT errors after sleep out, and dark.
+        modify(CLKCTRL, TX_REQUEST_HSCLK, 0);
+        mct.delay_ms(1);
         reset_panel();
 
         // s5p_mipi_dsi_set_data_transfer_mode(0): commands in high speed

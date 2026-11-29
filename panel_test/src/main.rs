@@ -8,7 +8,7 @@
 //! - `1`: the panel only (reset pulse, power-on commands), the DSI master as SBOOT left it;
 //! - `2`: the DSI master only ([`Dsim::init`] from a software reset, the path FIFO reset), the
 //!   panel left on;
-//! - `3`: both, without brightness registers (dark: measured);
+//! - `3`: both, without brightness registers;
 //! - `4`: both, writing back the gamma, AOR and ELVSS read from the panel before the reset;
 //! - `5`: both, with the kernel's reference gamma;
 //! - `6`, `7`: the panel off and on again without a reset, with the full or the minimal
@@ -16,13 +16,14 @@
 //!
 //! `9`: as 8 with the HS clock off during the reset; `0`: as 9 with the commands in LP mode.
 //!
-//! Measured: 2, 6 and 7 show the picture; 1, 3, 4, 5 and 8 leave the screen dark. After a
-//! reset (8) the panel reads back fine until sleep out, then answers with SoT errors. The panel's DCS power
-//! mode (0x0A) is printed around each step.
+//! Measured: a panel reset with the continuous HS clock on the clock lane (8) leaves the panel
+//! dark: it reads back fine until sleep out, then answers every read with SoT errors. With the
+//! clock lane in LP-11 during the reset (9) the picture comes back; LP commands (0) are not
+//! needed. 2, 6 and 7 work. 1 and 3-5 were dark before [`Dsim::init`] and step 1 turned the HS
+//! clock off around the reset. The panel's DCS power mode (0x0A) is printed around each step.
 //!
 //! Each reports frame activity before and after, the refresh rate, and redraws the bars and a
-//! moving square. A dark screen after `1` points at the panel's setup (brightness and gamma
-//! are not sent yet); after `2`, at the link.
+//! moving square.
 
 #![no_std]
 #![no_main]
@@ -209,8 +210,11 @@ fn run(mct: &Mct, step: Step) {
     }
     fimd::stop();
     if step == Step::PanelOnly {
+        // The panel must leave reset with the clock lane in LP-11 (measured: keys 8 and 9).
+        dsim.set_hs_clock(false);
         s6e8fa0::reset();
-        println!("panel reset");
+        dsim.set_hs_clock(true);
+        println!("panel reset, HS clock off during it");
     } else {
         let begin = mct.micros();
         let result = if step == Step::LinkOnly { dsim.init(&dsim::GT_I9500_TIMING, || {}) } else { dsim.init(&dsim::GT_I9500_TIMING, s6e8fa0::reset) };

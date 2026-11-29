@@ -6,8 +6,12 @@
 //! `_ldi_disable`) and `s6e8fa0_I_param.h`. The sequences are sent as the kernel sends them,
 //! trailing zero bytes included.
 //!
-//! Brightness: after a reset the panel shows nothing until it gets its brightness registers
-//! (measured: the reset and power-on commands alone leave it dark). The vendor kernel computes
+//! [`reset`] must happen with the DSI clock lane in LP-11, not with the continuous HS clock
+//! running (measured: the panel then misses the start of every HS packet after sleep out and
+//! stays dark); [`Dsim::init`] does so.
+//!
+//! Brightness: the panel keeps its brightness registers until it is reset; sleep out and
+//! display on alone light it after a reset (measured). The vendor kernel computes
 //! the gamma for each brightness from the panel's MTP calibration (`update_brightness`,
 //! `dynamic_aid`), not done here yet. [`Brightness::read`] takes the values the bootloader set
 //! from the panel before a reset; [`Brightness::DEFAULT`] is the kernel's uncalibrated

@@ -111,7 +111,9 @@ GPUs took teams years). Phases, each a stopping point:
   from), find `pvrsrvinit` and the microkernel in it, and the init scripts; on stock Android,
   dump compiled shaders. Decide from what is there whether G2 is worth it. A `system.img`
   (Android sparse format, 2.5 GB) is now in `E:\repo\galaxy_s4`; the phone's own SYSTEM
-  partition (2764 MiB) can also be read with `drivers::mmc`.
+  partition (2764 MiB) can also be read with `drivers::mmc`. The blobs are in
+  `E:\repo\galaxy_s4\vendor` and keep full DWARF; `libsrv_init.so` is read:
+  [gpu-srvinit.md](gpu-srvinit.md) (microkernel, its patches, buffers, init scripts).
 - **G2 (months): first triangle.** Microkernel loaded, MMU page tables, one kick of a hand-built
   control stream with harvested shaders.
 - **G3: a usable 3D path.** Only if G2 succeeds.

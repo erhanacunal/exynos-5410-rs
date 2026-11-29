@@ -11,11 +11,13 @@
 //! stays dark); [`Dsim::init`] does so.
 //!
 //! Brightness: the panel keeps its brightness registers until it is reset; sleep out and
-//! display on alone light it after a reset (measured). The vendor kernel computes
-//! the gamma for each brightness from the panel's MTP calibration (`update_brightness`,
-//! `dynamic_aid`), not done here yet. [`Brightness::read`] takes the values the bootloader set
-//! from the panel before a reset; [`Brightness::DEFAULT`] is the kernel's uncalibrated
-//! reference (`gamma_default`, 300 nit, MTP offsets 0).
+//! display on alone light it after a reset (measured). [`Brightness::level`] gives the
+//! registers of one of the kernel's 54 levels, 10 to 300 nit, computed from the panel's own
+//! calibration ([`read_calibration`], [`aid`]) as the kernel does; [`Brightness::read`] takes
+//! the values the panel has now; [`Brightness::DEFAULT`] is the kernel's reference
+//! (`gamma_default`, the 300-nit table of every panel).
+
+pub mod aid;
 
 use crate::drivers::dsim::{self, Dsim};
 use crate::drivers::gpio;
@@ -90,6 +92,12 @@ impl Brightness {
         Ok(value)
     }
 
+    /// Level `level` of [`aid`] (0 to [`aid::LEVEL_COUNT`] - 1, 10 to 300 nit) for this panel.
+    pub fn level(calibration: &aid::Calibration, level: usize) -> Self {
+        let (gamma, aor, elvss) = calibration.level(level);
+        Self { gamma, aor, elvss }
+    }
+
     /// Sends them as `update_brightness` does: gamma, AOR, gamma update, ACL off, ELVSS.
     pub fn write(&self, dsim: &Dsim) -> Result<(), dsim::Error> {
         dsim.dcs_write(&self.gamma)?;
@@ -99,6 +107,16 @@ impl Brightness {
         dsim.dcs_write(&self.elvss)?;
         Ok(())
     }
+}
+
+/// Reads the panel's calibration: the MTP (`0xC8`) and the ELVSS base (`0xB6`), as the kernel
+/// does at probe. Read it before writing a level, which replaces the ELVSS base.
+pub fn read_calibration(dsim: &Dsim) -> Result<aid::Calibration, dsim::Error> {
+    let mut mtp = [0u8; 39];
+    dsim.dcs_read(REG_MTP, &mut mtp)?;
+    let mut elvss = [0u8; 3];
+    dsim.dcs_read(REG_ELVSS, &mut elvss)?;
+    Ok(aid::Calibration::new(&mtp, &elvss))
 }
 
 /// Pulses the panel's reset, `GPIO_MLCD_RST` = GPJ1(0), as `reset_lcd`: high 5 ms, low 5 ms,

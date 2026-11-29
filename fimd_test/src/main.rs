@@ -11,6 +11,9 @@
 //!   power-on commands, `fimd::init` through mDNIe;
 //! - `z`: as `a`, with mDNIe bypassed.
 //!
+//! Brightness: `+` and `-` step through the panel's 54 levels (10 to 300 nit), `l` goes to the
+//! kernel's default (143 nit), all computed from the panel's calibration, read at start.
+//!
 //! Each draws colour bars into the new buffer first, so the picture shows the new buffer when it
 //! comes up (SBOOT's buffer still holds its logo), then reports the panel's power mode, the
 //! frame rate, and moves a square down the screen.
@@ -22,7 +25,7 @@ use exynos_5410_rs::drivers::dsim::{self, Dsim};
 use exynos_5410_rs::drivers::fimd::{self, Framebuffer, Path, Window};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
-use exynos_5410_rs::drivers::s6e8fa0;
+use exynos_5410_rs::drivers::s6e8fa0::{self, Brightness, aid};
 use exynos_5410_rs::{BootArgs, console, mmu, println};
 
 exynos_5410_rs::entry!(main);
@@ -131,12 +134,25 @@ fn main(_args: BootArgs) -> ! {
         println!("  {:10} {:#010x}", name, fimd::ielcd_register(offset));
     }
     mode("as the bootloader left it");
+    let calibration = match s6e8fa0::read_calibration(&Dsim::new()) {
+        Ok(c) => {
+            println!("calibration: MTP offsets VT..V255 {:?}", c.offsets());
+            Some(c)
+        }
+        Err(error) => {
+            println!("reading the calibration failed: {:?}; no brightness keys", error);
+            None
+        }
+    };
+    // SBOOT's: the 300-nit reference.
+    let mut level = aid::LEVEL_COUNT - 1;
 
     println!("Keys (restart with r between them, each starts from SBOOT's display):");
     println!("  f FIMD from scratch with our buffer, through mDNIe as SBOOT left it");
     println!("  g FIMD from scratch with our buffer, straight to DSIM (mDNIe bypassed)");
     println!("  a everything from reset: DSIM, panel reset and power-on, FIMD (through mDNIe)");
     println!("  z as a, mDNIe bypassed");
+    println!("  + / - brightness one level up / down, l the kernel's default (143 nit)");
     println!("  m panel power mode, r restart, d download mode");
     let uart = console::uart();
     loop {
@@ -147,6 +163,26 @@ fn main(_args: BootArgs) -> ! {
             b'z' => (Path::Direct, true),
             b'm' => {
                 mode("now");
+                continue;
+            }
+            key @ (b'+' | b'-' | b'l') => {
+                let Some(calibration) = calibration else { continue };
+                level = match key {
+                    b'+' => (level + 1).min(aid::LEVEL_COUNT - 1),
+                    b'-' => level.saturating_sub(1),
+                    _ => aid::level_for_brightness(143),
+                };
+                let brightness = Brightness::level(&calibration, level);
+                let result = brightness.write(&Dsim::new());
+                println!(
+                    "level {} ({} nit): {:?}  gamma {:02x?} AOR {:02x?} ELVSS {:02x?}",
+                    level,
+                    aid::nit(level),
+                    result,
+                    &brightness.gamma[1..7],
+                    &brightness.aor[6..],
+                    brightness.elvss[2]
+                );
                 continue;
             }
             b'r' => pmu::restart(BootMode::Normal),

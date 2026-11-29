@@ -18,7 +18,8 @@ cite its files.
   - `chipid`, `drivers::{uart, mct, gic, gpio, pmu}` (PMU: restart, restart into download mode, power off)
   - `drivers::{fimd, dsim, s6e8fa0}`: the display controller (state, bring-up with a buffer
     of its own, drawing into the window it scans out), the DSI master (bring-up in video mode, DCS writes) and the S6E8FA0 panel
-    (reset, power-on and power-off commands)
+    (reset, power-on and power-off commands, 54 brightness levels computed from its
+    calibration as the vendor kernel does)
   - `drivers::{hsi2c, s2mps11}`: the HS-I2C master (polled) and the S2MPS11 PMIC on HS-I2C1
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
@@ -28,7 +29,7 @@ cite its files.
   a moving square into the bootloader's framebuffer
 - `panel_test/`: brings the DSI link and the panel up again with this crate's code
 - `fimd_test/`: sets FIMD up again with this crate's code and a buffer of its own, then the
-  whole display path (DSI master, panel, FIMD) from reset
+  whole display path (DSI master, panel, FIMD) from reset; steps the panel's brightness
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART

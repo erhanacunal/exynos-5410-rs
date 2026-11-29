@@ -375,6 +375,11 @@ core 1 started in 269 us
   protocol 4 and firmware ready (0x40008), and the console reads `RTE (USB-SDIO-CDC)
   6.30.171.24.64 (B0 Station/P2P) on BCM4335 r1 @ 37.4/160.2/160.2MHz`, then the 802.11 driver
   up 59 ms after start. PMU revision 18.
+- Commands over function 2 (SDPCM frames, BCDC): `WLC_GET_VERSION` answers 2 in 258 us (152
+  us the second time); `ver` is `wl0: Mar  5 2015 16:46:55 version 6.30.171.24.64 (B0
+  Station/P2P)`; `cur_etheraddr` is the chip's own 40:f3:08:c4:dd:05 (Samsung's OUI). This
+  firmware refuses `cisdump` (-23, `BCME_UNSUPPORTED`), so the stock kernel's CIS check also
+  fails here and it falls back to the default NVRAM, which is the one used.
 - A byte-mode `CMD53` of 64 bytes from function 0 gets no data (its block size is the limit);
   the host then refuses commands until it is reset, which it now does after any failed
   transfer.

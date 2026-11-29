@@ -4,7 +4,7 @@
 //! Cortex-R4 halted, the RAM size), the firmware and NVRAM built in from `firmware/wifi/`
 //! written to its RAM and read back, the firmware started, and after [`WATCH_MS`] its console
 //! log; then the first commands over function 2 ([`query`]): the command interface's version,
-//! `ver`, the MAC address and the CIS, with the module it names. Key `a` runs the bus tests of
+//! `ver`, the MAC address and the CIS, with the module it names; then a scan ([`scan`]). Key `a` runs the bus tests of
 //! the earlier runs, described below.
 //!
 //! Bus tests: the pins and channel 1 as SBOOT left them; the chip powered ([`bcm4335::power_on`]);
@@ -16,7 +16,7 @@
 //! bits at 12 MHz with all of them, and the cores. Each setup also prints what the FIFO got from the failing read, the data lines' idle levels and a trace
 //! of the bus during a `CMD53` ([`trace`]).
 //!
-//! Keys: `f` the firmware again, `q` the queries, `c` the console, `m` the mailbox, `a` the bus tests, `o` power
+//! Keys: `f` the firmware again, `q` the queries, `s` a scan, `c` the console, `m` the mailbox, `a` the bus tests, `o` power
 //! off, `r` restart, `d` download mode.
 
 #![no_std]
@@ -331,7 +331,19 @@ fn query(chip: &mut Bcm4335) {
             let file = if module == "semco" { "nvram_net.txt" } else { "nvram_net.txt_<module>" };
             println!("vendor tuple (length, id): {:02x?}: module {}, NVRAM {}", vendor, module, file);
         }
-        Err(error) => println!("cisdump: {:?}", error),
+        Err(error) => {
+            println!("cisdump: {:?}", error);
+            match chip.otp("otpdump") {
+                Ok(otp) => {
+                    let used = otp.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+                    println!("otpdump: {} bytes up to the last that is not 0", used);
+                    for (i, row) in otp[..used.next_multiple_of(32).min(otp.len())].chunks(32).enumerate() {
+                        println!("  {:03x}: {:02x?}", i * 32, row);
+                    }
+                }
+                Err(error) => println!("otpdump: {:?}", error),
+            }
+        }
     }
     let mut events = 0;
     while let Ok(Some(event)) = chip.next_event() {
@@ -342,6 +354,52 @@ fn query(chip: &mut Bcm4335) {
         }
     }
     println!("frames read so far: {}", chip.frames_read());
+}
+
+/// How long a scan of all channels may take.
+const SCAN_TIMEOUT_MS: u64 = 15_000;
+/// Networks listed by one scan, each access point once.
+const MAX_NETWORKS: usize = 48;
+
+/// Readies the radio and scans all channels, listing each access point once, with the
+/// strongest signal seen.
+fn scan(chip: &mut Bcm4335) {
+    let mct = Mct::new();
+    let begin = mct.micros();
+    if let Err(error) = chip.prepare_radio() {
+        println!("prepare_radio: {:?}", error);
+        return;
+    }
+    println!("radio ready in {} ms", (mct.micros() - begin) / 1000);
+    let mut seen = [None::<bcm4335::Bss>; MAX_NETWORKS];
+    let mut results = 0u32;
+    let begin = mct.micros();
+    let status = chip.scan(SCAN_TIMEOUT_MS, |bss, _| {
+        results += 1;
+        match seen.iter_mut().find(|slot| slot.is_none_or(|s| s.bssid == bss.bssid)) {
+            Some(slot @ None) => *slot = Some(*bss),
+            Some(Some(old)) if bss.rssi > old.rssi => *old = *bss,
+            _ => {}
+        }
+    });
+    let ms = (mct.micros() - begin) / 1000;
+    println!("scan: {:?} after {} ms, {} results", status, ms, results);
+    for bss in seen.iter().flatten() {
+        let b = bss.bssid;
+        println!(
+            "  {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} ch {:3} {:4} dBm {:?} \"{}\"",
+            b[0], b[1], b[2], b[3], b[4], b[5], bss.channel, bss.rssi, bss.security,
+            text(&bss.ssid[..usize::from(bss.ssid_length)])
+        );
+    }
+    let mut events = 0;
+    while let Ok(Some(event)) = chip.next_event() {
+        println!("event: {:x?}", event);
+        events += 1;
+        if events == 16 {
+            break;
+        }
+    }
 }
 
 /// Powers the chip, starts the card at 4 bits and 12 MHz, attaches, loads the firmware and
@@ -415,6 +473,7 @@ fn firmware(host: DwMmc) -> Option<Bcm4335> {
     mct.delay_ms(WATCH_MS);
     show_console(&mut chip);
     query(&mut chip);
+    scan(&mut chip);
     Some(chip)
 }
 
@@ -429,13 +488,17 @@ fn main(_args: BootArgs) -> ! {
     println!("channel 1 as SBOOT left it: {:x?}", host.state());
     let mut chip = firmware(host);
 
-    println!("Keys: f firmware again, q queries, c console, m mailbox, a bus tests, o power off, r restart, d download");
+    println!("Keys: f firmware again, q queries, s scan, c console, m mailbox, a bus tests, o power off, r restart, d download");
     let uart = console::uart();
     loop {
         match uart.try_read_byte() {
             Some(b'f') => chip = firmware(host),
             Some(b'c') => match chip.as_mut() {
                 Some(chip) => show_console(chip),
+                None => println!("no chip"),
+            },
+            Some(b's') => match chip.as_mut() {
+                Some(chip) => scan(chip),
                 None => println!("no chip"),
             },
             Some(b'q') => match chip.as_mut() {

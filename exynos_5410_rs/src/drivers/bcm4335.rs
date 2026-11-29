@@ -262,6 +262,7 @@ const MESSAGE_FLAGS: usize = 2;
 const MESSAGE_CODE: usize = 4;
 const MESSAGE_STATUS: usize = 8;
 const MESSAGE_REASON: usize = 12;
+const MESSAGE_LENGTH: usize = 20;
 const MESSAGE_SIZE: usize = 48;
 const BROADCOM_OUI: [u8; 3] = [0x00, 0x10, 0x18];
 const SUBTYPE_EVENT: u16 = 1;
@@ -284,6 +285,121 @@ pub mod event_code {
     pub const LINK: u32 = 16;
     #[allow(missing_docs)]
     pub const ESCAN_RESULT: u32 = 69;
+}
+
+/// `WLC_UP`, `WLC_SET_INFRA`, `WLC_SET_PM`, and the scan times `brcmf_config_dongle` sets
+/// (`WLC_SET_SCAN_CHANNEL_TIME`, `_UNASSOC_TIME`, `_PASSIVE_TIME`), ms.
+const IOCTL_UP: u32 = 2;
+const IOCTL_SET_INFRA: u32 = 20;
+const IOCTL_SET_PM: u32 = 86;
+const IOCTL_SCAN_TIMES: [(u32, u32); 3] = [(185, 40), (187, 40), (258, 120)];
+/// Events asked of the firmware for scanning and joining.
+const EVENTS: [u32; 7] = [
+    event_code::SET_SSID,
+    event_code::AUTH,
+    event_code::DEAUTH,
+    event_code::ASSOC,
+    event_code::DISASSOC,
+    event_code::LINK,
+    event_code::ESCAN_RESULT,
+];
+/// The event mask's bytes (`WL_EVENTING_MASK_LEN`).
+const EVENT_MASK_BYTES: usize = 18;
+/// `BRCMF_E_STATUS_PARTIAL`: more scan results follow.
+const STATUS_PARTIAL: u32 = 8;
+
+/// `struct brcmf_escan_params_le` with its `brcmf_scan_params_le` (`fwil_types.h`): version,
+/// action, sync ID, then the scan parameters: the SSID, the BSSID at 44, the BSS type at 50, the
+/// probe count and three times at 52-67 (-1 each for the firmware's defaults), no channels.
+const SCAN_PARAMS_BYTES: usize = 72;
+const SCAN_BSSID: usize = 44;
+const SCAN_BSS_TYPE: usize = 50;
+const SCAN_DEFAULTS: core::ops::Range<usize> = 52..68;
+const SCAN_REQUEST_VERSION: u32 = 1;
+const SCAN_ACTION_START: u16 = 1;
+const SCAN_SYNC_ID: u16 = 0x1234;
+const BSS_TYPE_ANY: u8 = 2;
+/// `struct brcmf_escan_result_le` before its first entry, and offsets in
+/// `struct brcmf_bss_info_le` (the 4412 crate's, checked by compiling the struct).
+const RESULT_HEADER: usize = 12;
+const BSS_LENGTH: usize = 4;
+const BSS_BSSID: usize = 8;
+const BSS_CAPABILITY: usize = 16;
+const BSS_SSID_LENGTH: usize = 18;
+const BSS_SSID: usize = 19;
+const BSS_CHANSPEC: usize = 72;
+const BSS_RSSI: usize = 78;
+const BSS_N_CAPABLE: usize = 81;
+const BSS_CONTROL_CHANNEL: usize = 88;
+const BSS_IE_OFFSET: usize = 116;
+const BSS_IE_LENGTH: usize = 120;
+const BSS_FIXED_SIZE: usize = 128;
+/// The privacy capability bit, and the RSN and vendor element IDs; WPA's vendor prefix.
+const CAPABILITY_PRIVACY: u16 = 1 << 4;
+const IE_RSN: u8 = 48;
+const IE_VENDOR: u8 = 221;
+const WPA_VENDOR_PREFIX: [u8; 4] = [0x00, 0x50, 0xF2, 0x01];
+
+/// What a network asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Security {
+    /// Nothing.
+    Open,
+    /// The privacy bit without WPA elements.
+    Wep,
+    /// A WPA vendor element.
+    Wpa,
+    /// An RSN element.
+    Wpa2,
+}
+
+/// A network seen in a scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bss {
+    /// The access point's address.
+    pub bssid: [u8; 6],
+    /// The network's name, its first [`ssid_length`](Self::ssid_length) bytes.
+    pub ssid: [u8; 32],
+    /// Bytes of the name; 0 for a hidden network.
+    pub ssid_length: u8,
+    /// Signal strength, dBm.
+    pub rssi: i16,
+    /// The control channel.
+    pub channel: u8,
+    #[allow(missing_docs)]
+    pub security: Security,
+}
+
+/// Reads one entry of a scan's results, and finds its RSN element, with its header.
+fn parse_bss(bss: &[u8]) -> Option<(Bss, &[u8])> {
+    let le16 = |at: usize| u16::from_le_bytes([bss[at], bss[at + 1]]);
+    let le32 = |at: usize| u32::from_le_bytes([bss[at], bss[at + 1], bss[at + 2], bss[at + 3]]);
+    if bss.len() < BSS_FIXED_SIZE {
+        return None;
+    }
+    let ssid_length = bss[BSS_SSID_LENGTH].min(32);
+    let mut ssid = [0; 32];
+    ssid[..usize::from(ssid_length)].copy_from_slice(&bss[BSS_SSID..BSS_SSID + usize::from(ssid_length)]);
+    let mut bssid = [0; 6];
+    bssid.copy_from_slice(&bss[BSS_BSSID..BSS_BSSID + 6]);
+    // The chanspec's low byte is the centre of a wide channel; 802.11n gives the control one.
+    let channel = if bss[BSS_N_CAPABLE] != 0 { bss[BSS_CONTROL_CHANNEL] } else { le16(BSS_CHANSPEC) as u8 };
+    let mut security = if le16(BSS_CAPABILITY) & CAPABILITY_PRIVACY != 0 { Security::Wep } else { Security::Open };
+    let start = usize::from(le16(BSS_IE_OFFSET));
+    let elements = bss.get(start..start.checked_add(le32(BSS_IE_LENGTH) as usize)?)?;
+    let mut rest = elements;
+    let mut rsn: &[u8] = &[];
+    while let [id, length, tail @ ..] = rest {
+        let Some(body) = tail.get(..usize::from(*length)) else { break };
+        if *id == IE_RSN {
+            security = Security::Wpa2;
+            rsn = &rest[..2 + body.len()];
+        } else if *id == IE_VENDOR && body.starts_with(&WPA_VENDOR_PREFIX) && security != Security::Wpa2 {
+            security = Security::Wpa;
+        }
+        rest = &tail[usize::from(*length)..];
+    }
+    Some((Bss { bssid, ssid, ssid_length, rssi: le16(BSS_RSSI) as i16, channel, security }, rsn))
 }
 
 /// What `cisdump` reads (`CIS_BUF_SIZE` for chips other than the 4330 and 4334).
@@ -353,6 +469,8 @@ pub enum Error {
     FirmwareHalted(u32),
     /// The firmware refused a command, with its error code (`BCME_*`, negative).
     Firmware(i32),
+    /// A scan did not finish in the time given.
+    ScanTimeout,
     /// The core table is not one this code reads.
     BadCoreTable,
 }
@@ -1191,6 +1309,11 @@ impl Bcm4335 {
     /// Reads an event from a frame on the event channel: an Ethernet frame of type 0x886C with
     /// Broadcom's header and a `brcmf_event_msg`, big-endian (`brcmf_fweh_process_event`).
     fn parse_event(&self, offset: usize, length: usize) -> Option<Event> {
+        self.parse_event_data(offset, length).map(|(event, _, _)| event)
+    }
+
+    /// [`parse_event`](Self::parse_event), with where the event's data starts and ends.
+    fn parse_event_data(&self, offset: usize, length: usize) -> Option<(Event, usize, usize)> {
         let event = self.payload_start(offset, length)?;
         let packet = &self.frame[event..length];
         if packet.len() < EVENT_MESSAGE + MESSAGE_SIZE
@@ -1202,12 +1325,15 @@ impl Bcm4335 {
         }
         let message = &packet[EVENT_MESSAGE..];
         let be32 = |at: usize| u32::from_be_bytes([message[at], message[at + 1], message[at + 2], message[at + 3]]);
-        Some(Event {
+        let start = event + EVENT_MESSAGE + MESSAGE_SIZE;
+        let end = start.saturating_add(be32(MESSAGE_LENGTH) as usize).min(length);
+        let found = Event {
             code: be32(MESSAGE_CODE),
             status: be32(MESSAGE_STATUS),
             reason: be32(MESSAGE_REASON),
             flags: u16::from_be_bytes([message[MESSAGE_FLAGS], message[MESSAGE_FLAGS + 1]]),
-        })
+        };
+        Some((found, start, end))
     }
 
     /// The next event: one kept while waiting first, then from the next frame. Frames on other
@@ -1337,6 +1463,103 @@ impl Bcm4335 {
         let mut mac = [0; 6];
         mac.copy_from_slice(&value[..6]);
         Ok(mac)
+    }
+
+    fn ioctl_set_int(&mut self, command: u32, value: u32) -> Result<(), Error> {
+        let mut bytes = value.to_le_bytes();
+        self.ioctl(command, true, &mut bytes)?;
+        Ok(())
+    }
+
+    /// Brings the radio up (`WLC_UP`) and nothing else.
+    pub fn up(&mut self) -> Result<(), Error> {
+        self.ioctl_set_int(IOCTL_UP, 0)
+    }
+
+    /// Readies the radio for scanning, as a station without power saving, as
+    /// `brcmf_config_dongle` and `brcmf_cfg80211_up` order it (`mpc` off as a scan turns it off,
+    /// `WLC_UP`, the scan times, `PM` off, infrastructure), frames not merged (`bus:txglom` 0,
+    /// which this does not take apart), and the events of scanning and joining asked for.
+    pub fn prepare_radio(&mut self) -> Result<(), Error> {
+        self.set_variable("bus:txglom", 0)?;
+        self.set_variable("mpc", 0)?;
+        self.up()?;
+        for (command, value) in IOCTL_SCAN_TIMES {
+            self.ioctl_set_int(command, value)?;
+        }
+        self.ioctl_set_int(IOCTL_SET_PM, 0)?;
+        self.ioctl_set_int(IOCTL_SET_INFRA, 1)?;
+        let mut mask = [0; EVENT_MASK_BYTES + 16];
+        self.get_variable("event_msgs", &mut mask)?;
+        let mut mask = {
+            let mut bytes = [0; EVENT_MASK_BYTES];
+            bytes.copy_from_slice(&mask[..EVENT_MASK_BYTES]);
+            bytes
+        };
+        for event in EVENTS {
+            mask[(event / 8) as usize] |= 1 << (event % 8);
+        }
+        self.set_variable_bytes("event_msgs", &mask)
+    }
+
+    /// Scans all channels (`escan`, as `brcmf_run_escan` asks for it, with the firmware's
+    /// defaults) and hands each result to `found` with its RSN element; a network usually comes
+    /// more than once. Returns the status the scan ended on, 0 when it finished normally. Call
+    /// [`prepare_radio`](Self::prepare_radio) first.
+    pub fn scan(&mut self, timeout_ms: u64, mut found: impl FnMut(&Bss, &[u8])) -> Result<u32, Error> {
+        let mut params = [0; SCAN_PARAMS_BYTES];
+        params[0..4].copy_from_slice(&SCAN_REQUEST_VERSION.to_le_bytes());
+        params[4..6].copy_from_slice(&SCAN_ACTION_START.to_le_bytes());
+        params[6..8].copy_from_slice(&SCAN_SYNC_ID.to_le_bytes());
+        params[SCAN_BSSID..SCAN_BSSID + 6].fill(0xFF);
+        params[SCAN_BSS_TYPE] = BSS_TYPE_ANY;
+        params[SCAN_DEFAULTS].fill(0xFF);
+        self.set_variable_bytes("escan", &params)?;
+
+        let mct = Mct::new();
+        let begin = mct.micros();
+        while mct.micros() - begin < timeout_ms * 1000 {
+            let Some((channel, offset, length)) = self.receive_frame()? else {
+                continue;
+            };
+            if channel != CHANNEL_EVENT {
+                continue;
+            }
+            let Some((event, start, end)) = self.parse_event_data(offset, length) else {
+                continue;
+            };
+            if event.code != event_code::ESCAN_RESULT {
+                self.keep_event(channel, offset, length);
+                continue;
+            }
+            if event.status != STATUS_PARTIAL {
+                return Ok(event.status);
+            }
+            let data = &self.frame[start..end];
+            if let Some(entries) = data.get(RESULT_HEADER..) {
+                let declared = entries
+                    .get(BSS_LENGTH..BSS_LENGTH + 4)
+                    .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+                if let Some((bss, rsn)) = declared.and_then(|length| entries.get(..length)).and_then(parse_bss) {
+                    found(&bss, rsn);
+                }
+            }
+        }
+        Err(Error::ScanTimeout)
+    }
+
+    /// One of the OTP dumps `dhd_custom_sec.c` reads: `cisdump` (the CIS) or `otpdump` (the raw
+    /// OTP), each a `cis_rw_t` after the name (source 0, from byte 0, [`CIS_BYTES`]).
+    pub fn otp(&mut self, name: &str) -> Result<[u8; CIS_BYTES], Error> {
+        let mut buffer = [0u8; CIS_BYTES];
+        let bytes = name.as_bytes();
+        if bytes.len() > 7 {
+            return Err(Error::BadLength);
+        }
+        buffer[..bytes.len()].copy_from_slice(bytes);
+        buffer[16..20].copy_from_slice(&(CIS_BYTES as u32).to_le_bytes());
+        self.ioctl(IOCTL_GET_VARIABLE, false, &mut buffer)?;
+        Ok(buffer)
     }
 
     /// The module's CIS, from the chip's OTP (`cisdump`, as `dhd_check_module_cid` reads it:

@@ -20,10 +20,10 @@ bootloader left it first, then after our own setup) and has keys for each action
    - faster than 12 MHz: the card clock from a PLL (the kernel's table: 50 MHz from EPLL) and
      high speed;
    - done: the firmware download to the Cortex-R4 and its start; the console reads (README);
-   - next: the 4412 crate's frame and ioctl layer (SDPCM over function 2, BCDC): the firmware's
-     version (`ver`) and MAC address (`cur_etheraddr`), then the module's CIS (`cisdump`), to
-     pick the NVRAM variant as `dhd_custom_sec.c` does (the default `nvram_net.txt` is SEMCO's);
-   - then scan, join and WPA.
+   - done: the 4412 crate's frame and ioctl layer (SDPCM over function 2, BCDC): `ver`, the MAC
+     (README). `cisdump` is unsupported by this firmware (-23); `otpdump` is tried for the
+     module's ID, else the default `nvram_net.txt` stays;
+   - next: scan (`escan`), then join and WPA.
    - The firmware is Broadcom's and is not committed (`firmware/` is ignored). Its place on the
      phone is the eMMC's CACHE partition, read as ext4 (the 4412 crate has a reader to port);
      until then it is loaded another way (built in from `firmware/wifi/`, or over UART).

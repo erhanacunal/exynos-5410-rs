@@ -1,4 +1,5 @@
-//! The eMMC, through the Synopsys DesignWare MMC controller channel 0 (`dw_mmc.0`): reads only.
+//! The eMMC, through the Synopsys DesignWare MMC controller channel 0 (`dw_mmc.0`): reads, and
+//! writes only through a [`PartitionWriter`], bound to one partition the user agreed to write.
 //!
 //! From the vendor kernel: `mach-exynos/board-universal5410-mmc.c` (`universal5410_dwmci0_pdata`:
 //! channel 0 is the eMMC, 8-bit bus on GPC0/GPC3, `bus_hz` 160 MHz, FIFO depth 0x80),
@@ -17,14 +18,23 @@
 //! # Commands
 //!
 //! Only these, all listed in the private `Command` type: `CMD8` (read `EXT_CSD`), `CMD13` (read
-//! status), `CMD17` and `CMD18` (read blocks; the multiple one ends with the controller's own
-//! `CMD12`). None can change the card's contents, and without `CMD6` the user area is the only
-//! hardware partition reachable.
+//! status), `CMD17` and `CMD18` (read blocks), `CMD24` and `CMD25` (write blocks); the multiple
+//! ones end with the controller's own `CMD12`. No erase, and no `CMD6`, so the user area is the
+//! only hardware partition reachable: the boot partitions, where SBOOT is, cannot be.
+//!
+//! # What writes can reach
+//!
+//! Only the blocks of one GPT partition whose name is in [`WRITABLE`], through the
+//! [`PartitionWriter`] made for it, which checks every write against the partition's bounds.
+//! The writer is refused for a partition that starts before [`PROTECTED_BLOCKS`] (the GPT and
+//! what Samsung keeps before the first partition) or that ends past the GPT's last usable
+//! block (the backup GPT is after it). Each write returns once the card has programmed it.
 //!
 //! # Transfer
 //!
-//! Polled, the CPU reading the controller's FIFO; no DMA and no interrupts, so the caches need
-//! no maintenance.
+//! Polled, without interrupts: [`Mmc::read_blocks`] reads the controller's FIFO, the caches need
+//! no maintenance; [`Mmc::read_blocks_dma`] and the writer use the IDMAC, with the buffer
+//! invalidated (reads) or cleaned (writes) around it.
 //!
 //! One core at a time: a transfer is a sequence of accesses to shared registers.
 
@@ -140,6 +150,8 @@ const CMD_PRV_DAT_WAIT: u32 = 1 << 13;
 /// The controller sends `CMD12` itself after the last block.
 const CMD_SEND_STOP: u32 = 1 << 12;
 const CMD_DAT_EXP: u32 = 1 << 9;
+/// The data goes to the card.
+const CMD_DAT_WR: u32 = 1 << 10;
 const CMD_RESP_CRC: u32 = 1 << 8;
 const CMD_RESP_EXP: u32 = 1 << 6;
 
@@ -164,6 +176,14 @@ const R1_STATE_SHIFT: u32 = 9;
 const R1_STATE_MASK: u32 = 0xF;
 /// `R1_STATE_TRAN`.
 pub const STATE_TRANSFER: u32 = 4;
+/// `R1_READY_FOR_DATA`.
+const R1_READY_FOR_DATA: u32 = 1 << 8;
+
+/// The partitions a [`PartitionWriter`] may be made for: what the user agreed to have written.
+pub const WRITABLE: [&str; 1] = ["USERDATA"];
+/// Blocks before the first partition (BOTA0 at 8192): the GPT, and what Samsung keeps there.
+/// No write reaches them.
+pub const PROTECTED_BLOCKS: u64 = 8192;
 /// The error bits of an R1 response, 31 `OUT_OF_RANGE` to 16 `CID_CSD_OVERWRITE`, leaving out
 /// 25 `CARD_IS_LOCKED`, which reports a state.
 const R1_ERRORS: u32 = 0xFDFF_0000;
@@ -181,7 +201,8 @@ const PART_CONFIG_ACCESS_MASK: u8 = 0x7;
 /// Turns a stuck controller or card into an error instead of a hang.
 const POLL_LIMIT: u32 = 50_000_000;
 
-/// Every command this driver can send. None of them can change the card's contents.
+/// Every command this driver can send. Only the write ones change the card, and only a
+/// [`PartitionWriter`] sends them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
     /// `MMC_SEND_EXT_CSD`.
@@ -192,6 +213,10 @@ enum Command {
     ReadSingleBlock,
     /// `MMC_READ_MULTIPLE_BLOCK`.
     ReadMultipleBlock,
+    /// `MMC_WRITE_BLOCK`.
+    WriteBlock,
+    /// `MMC_WRITE_MULTIPLE_BLOCK`.
+    WriteMultipleBlock,
 }
 
 impl Command {
@@ -201,6 +226,8 @@ impl Command {
             Self::SendStatus => (13, 0),
             Self::ReadSingleBlock => (17, CMD_DAT_EXP),
             Self::ReadMultipleBlock => (18, CMD_DAT_EXP | CMD_SEND_STOP),
+            Self::WriteBlock => (24, CMD_DAT_EXP | CMD_DAT_WR),
+            Self::WriteMultipleBlock => (25, CMD_DAT_EXP | CMD_DAT_WR | CMD_SEND_STOP),
         };
         index | extra | CMD_START | CMD_USE_HOLD_REG | CMD_PRV_DAT_WAIT | CMD_RESP_EXP | CMD_RESP_CRC
     }
@@ -231,6 +258,22 @@ pub enum Error {
     BadBuffer,
     /// The IDMAC stopped on an error, or did not finish in time.
     Dma(DmaState),
+    /// A write outside the writer's partition, or before [`PROTECTED_BLOCKS`]. Holds the block.
+    Protected(u64),
+    /// After a write the card did not come back to its transfer state. Holds its last status.
+    NotReady(u32),
+}
+
+/// Why a [`PartitionWriter`] was not made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriterError {
+    /// The partition's name is not in [`WRITABLE`].
+    NotWritable,
+    /// It starts before [`PROTECTED_BLOCKS`], ends past the GPT's last usable block, is empty,
+    /// or lies past what 32-bit block addresses reach.
+    BadBounds,
+    /// The card is not in its transfer state at that address. Holds the status, or the error.
+    Card(Error),
 }
 
 /// Where a DMA transfer stood when it failed, as raw registers.
@@ -420,7 +463,7 @@ impl Mmc {
             let (start, len) = (chunk.as_ptr() as usize, chunk.len());
             // Before the IDMAC writes: no dirty line may be evicted over its data.
             mmu::invalidate_dcache_range(start, len);
-            let result = self.transfer_dma(lba, start, len);
+            let result = self.transfer_dma(lba, start, len, false);
             // The engine is stopped by now; lines the CPU fetched meanwhile are stale.
             mmu::invalidate_dcache_range(start, len);
             result?;
@@ -432,14 +475,48 @@ impl Mmc {
     /// One command's worth, in the order of Linux's `dw_mci_submit_data_dma` and
     /// `dw_mci_idmac_start_dma`: the data registers, `FIFOTH`, the DMA interface, the
     /// descriptors, the IDMAC, then the command.
-    fn transfer_dma(&self, lba: u32, start: usize, length: usize) -> Result<(), Error> {
-        let result = self.run_dma(lba, start, length);
+    /// Writes whole blocks from `data` from block `lba` on, through the IDMAC; each command's
+    /// worth waits until the card has programmed it. Only [`PartitionWriter`] calls it, after its
+    /// own checks; this refuses the protected start by itself too.
+    fn write_blocks_dma(&self, lba: u32, data: &[u8], rca: u16) -> Result<(), Error> {
+        check_dma_buffer(data)?;
+        if u64::from(lba) < PROTECTED_BLOCKS {
+            return Err(Error::Protected(u64::from(lba)));
+        }
+        let mut lba = lba;
+        for chunk in data.chunks(DMA_CHUNK_BYTES) {
+            let (start, len) = (chunk.as_ptr() as usize, chunk.len());
+            // The IDMAC reads DRAM: what the CPU wrote must be there.
+            mmu::clean_dcache_range(start, len);
+            self.transfer_dma(lba, start, len, true)?;
+            self.wait_programmed(rca)?;
+            lba += (len / BLOCK_SIZE) as u32;
+        }
+        Ok(())
+    }
+
+    /// After a write: the card holds `DAT0` low while it programs, then must be back in its
+    /// transfer state, ready for data (Linux's `mmc_blk_card_busy`).
+    fn wait_programmed(&self, rca: u16) -> Result<(), Error> {
+        wait(|| mmio::read(STATUS) & STATUS_BUSY == 0)?;
+        let mut status = 0;
+        for _ in 0..POLL_LIMIT / 1000 {
+            status = self.read_status(rca)?;
+            if status & R1_READY_FOR_DATA != 0 && card_state(status) == STATE_TRANSFER {
+                return Ok(());
+            }
+        }
+        Err(Error::NotReady(status))
+    }
+
+    fn transfer_dma(&self, lba: u32, start: usize, length: usize, write: bool) -> Result<(), Error> {
+        let result = self.run_dma(lba, start, length, write);
         stop_dma();
         mmio::write(FIFOTH, self.fifoth);
         result
     }
 
-    fn run_dma(&self, lba: u32, start: usize, length: usize) -> Result<(), Error> {
+    fn run_dma(&self, lba: u32, start: usize, length: usize, write: bool) -> Result<(), Error> {
         wait(|| mmio::read(STATUS) & STATUS_BUSY == 0)?;
         reset_ctrl(CTRL_FIFO_RESET)?;
         mmio::write(BLKSIZ, BLOCK_SIZE as u32);
@@ -476,7 +553,13 @@ impl Mmc {
         mmio::modify(BMOD, 0, BMOD_IDMAC_ENABLE | BMOD_FIXED_BURST);
         mmio::write(PLDMND, 1);
 
-        let command = if length == BLOCK_SIZE { Command::ReadSingleBlock } else { Command::ReadMultipleBlock };
+        let single = length == BLOCK_SIZE;
+        let (command, dma_done) = match (write, single) {
+            (false, true) => (Command::ReadSingleBlock, IDSTS_RI),
+            (false, false) => (Command::ReadMultipleBlock, IDSTS_RI),
+            (true, true) => (Command::WriteBlock, IDSTS_TI),
+            (true, false) => (Command::WriteMultipleBlock, IDSTS_TI),
+        };
         self.command(command, lba)?;
 
         let mut polls = 0;
@@ -489,7 +572,7 @@ impl Mmc {
             if dma & IDSTS_ERRORS != 0 {
                 return Err(Error::Dma(dma_state()));
             }
-            if status & INT_DATA_OVER != 0 && dma & IDSTS_RI != 0 {
+            if status & INT_DATA_OVER != 0 && dma & dma_done != 0 {
                 break;
             }
             polls += 1;
@@ -497,7 +580,7 @@ impl Mmc {
                 return Err(Error::Dma(dma_state()));
             }
         }
-        if command == Command::ReadMultipleBlock {
+        if !single {
             wait(|| mmio::read(RINTSTS) & INT_ACD != 0)?;
         }
         Ok(())
@@ -637,6 +720,61 @@ impl Mmc {
         let count = buffer.len().saturating_sub(done).min(width);
         buffer[done..done + count].copy_from_slice(&word[..count]);
         done + width
+    }
+}
+
+/// Writes to one partition, and nowhere else. See the module documentation.
+#[derive(Debug)]
+pub struct PartitionWriter {
+    card: Mmc,
+    rca: u16,
+    first: u64,
+    blocks: u64,
+}
+
+impl PartitionWriter {
+    /// A writer for the partition `name`, blocks `first..=last` of the user area (from the
+    /// GPT, whose last usable block is `last_usable`), on the card at `rca`. Refused unless
+    /// `name` is in [`WRITABLE`] and the bounds are as the module documentation says, and the
+    /// card answers in its transfer state.
+    pub fn new(card: Mmc, rca: u16, name: &str, first: u64, last: u64, last_usable: u64) -> Result<Self, WriterError> {
+        if !WRITABLE.contains(&name) {
+            return Err(WriterError::NotWritable);
+        }
+        if first < PROTECTED_BLOCKS || last < first || last > last_usable || last > u64::from(u32::MAX) {
+            return Err(WriterError::BadBounds);
+        }
+        let status = card.read_status(rca).map_err(WriterError::Card)?;
+        if card_state(status) != STATE_TRANSFER {
+            return Err(WriterError::Card(Error::NotReady(status)));
+        }
+        Ok(Self { card, rca, first, blocks: last - first + 1 })
+    }
+
+    /// The partition's first block, and its size in blocks.
+    pub const fn bounds(&self) -> (u64, u64) {
+        (self.first, self.blocks)
+    }
+
+    fn check(&self, block: u64, bytes: usize) -> Result<u32, Error> {
+        let count = (bytes / BLOCK_SIZE) as u64;
+        if block.checked_add(count).is_none_or(|end| end > self.blocks) {
+            return Err(Error::Protected(self.first + block));
+        }
+        Ok((self.first + block) as u32)
+    }
+
+    /// Writes whole blocks, `block` counted from the partition's start, through the IDMAC:
+    /// `data` on cache lines in DRAM. Returns once the card has programmed them.
+    pub fn write(&self, block: u64, data: &[u8]) -> Result<(), Error> {
+        let lba = self.check(block, data.len())?;
+        self.card.write_blocks_dma(lba, data, self.rca)
+    }
+
+    /// Reads whole blocks, `block` counted from the partition's start, through the IDMAC.
+    pub fn read(&self, block: u64, buffer: &mut [u8]) -> Result<(), Error> {
+        let lba = self.check(block, buffer.len())?;
+        self.card.read_blocks_dma(lba, buffer)
     }
 }
 

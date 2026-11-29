@@ -44,6 +44,12 @@ bootloader left it first, then after our own setup) and has keys for each action
    - the read rate (`emmc_test` key `t`), then the IDMAC (DMA) read path of the Exynos 4412
      sibling crate's driver, with cache maintenance around the buffer: done
      (`Mmc::read_blocks_dma`), 55 MiB/s against 12.6 polled, the same data;
+   - written, to run: `mmc::PartitionWriter` (writes by the IDMAC, only inside a partition named
+     in `WRITABLE`, USERDATA alone, never before block 8192 or past the GPT's last usable
+     block), `exynos_5410_ext4` (the user's `ext4_rs`), `ext4_test`. The rule, confirmed by the
+     user: the superblock's magic and the label `exynos5410` mean ours, mounted; anything else is
+     formatted, only with USERDATA at block 12009472, 18759680 blocks, the last partition, and
+     only after the `F` key on the phone;
    - a filesystem to load data from: the 4412 crate has FAT and ext4 readers; which partition
      holds the other project's data: USERDATA, as ext4 (the user's choice).
      On the first run it is formatted as ext4 by this code (the user's decision; it erases

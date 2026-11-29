@@ -49,6 +49,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext4_rs"
+version = "2.0.0"
+source = "git+https://github.com/erhanacunal/ext4_rs?rev=52510ee9cedd2fba2a63a58bd73ad405ae4c47e4#52510ee9cedd2fba2a63a58bd73ad405ae4c47e4"
+
+[[package]]
+name = "ext4_test"
+version = "0.1.0"
+dependencies = [
+ "exynos_5410_ext4",
+ "exynos_5410_rs",
+ "linked_list_allocator",
+]
+
+[[package]]
+name = "exynos_5410_ext4"
+version = "0.1.0"
+dependencies = [
+ "ext4_rs",
+ "exynos_5410_rs",
+]
+
+[[package]]
 name = "exynos_5410_rs"
 version = "0.1.0"
 dependencies = [
@@ -103,6 +125,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "linked_list_allocator"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b23ac50abb8261cb38c6e2a7192d3302e0836dac1628f6a93b82b4fad185897"
+dependencies = [
+ "spinning_top",
+]
+
+[[package]]
+name = "lock_api"
+version = "0.4.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
+dependencies = [
+ "scopeguard",
+]
+
+[[package]]
 name = "managed"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -123,6 +163,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "scopeguard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
 name = "smoltcp"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -140,6 +186,15 @@ name = "smp_test"
 version = "0.1.0"
 dependencies = [
  "exynos_5410_rs",
+]
+
+[[package]]
+name = "spinning_top"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b9eb1a2f4c41445a3a0ff9abc5221c5fcd28e1f13cd7c0397706f9ac938ddb0"
+dependencies = [
+ "lock_api",
 ]
 
 [[package]]

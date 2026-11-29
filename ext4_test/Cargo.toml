@@ -1,0 +1,11 @@
+[package]
+name = "ext4_test"
+version = "0.1.0"
+edition = "2024"
+description = "ext4 on USERDATA: what it holds, the first-run format (after a key), mount, files written and read back"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }
+exynos_5410_ext4 = { path = "../exynos_5410_ext4" }
+linked_list_allocator = "0.10.6"

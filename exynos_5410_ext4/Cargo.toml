@@ -1,0 +1,10 @@
+[package]
+name = "exynos_5410_ext4"
+version = "0.1.0"
+edition = "2024"
+description = "Journaled ext4 (ext4_rs) on the eMMC's USERDATA partition of the Exynos 5410; needs an allocator"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }
+ext4_rs = { git = "https://github.com/erhanacunal/ext4_rs", rev = "52510ee9cedd2fba2a63a58bd73ad405ae4c47e4" }

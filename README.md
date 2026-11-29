@@ -59,6 +59,8 @@ cite its files.
 - `vibe_test/`: sets the vibration motor up and buzzes it from the console: short, long, a
   pattern, the strength in steps
 - `battery_test/`: reads the fuel gauge and the charger every 5 s, writing nothing
+- `ext4_test/`: ext4 on USERDATA (`exynos_5410_ext4`, over the user's `ext4_rs`): what it holds, the
+  first-run format after the `F` key, mount, a counter and an 8 MiB file written and read back
 - `emmc_test/`: reads the eMMC: status, `EXT_CSD`, the GPT, a checksum of each partition's start
 - `wifi_test/`: powers the WiFi chip, starts its SDIO card, loads and starts its firmware (built
   in from the ignored `firmware/wifi/`) and prints the firmware's console; key `a` the bus tests

@@ -57,12 +57,30 @@ On Windows, `make.ps1` has the same targets: `.\make.ps1 img -App uart_boot`,
 The target (`armv7a-none-eabihf`, tuned for the Cortex-A15; the A7 runs the same code) is set in
 `.cargo/config.toml`, the toolchain in `rust-toolchain.toml`.
 
-## The console: UART2 through a jig
+## The console: UART2
 
-The debug UART (UART2, 115200 8N1, `console=ttySAC2`) comes out on the micro-USB port when the
-phone's USB switch sees a UART jig: **619 kΩ between ID (pin 4) and ground**, D− = TX of the
-phone, D+ = RX. Connect a USB serial adapter at the phone's logic level to D+/D−/GND.
-SBOOT prints its own log there too.
+The debug UART (UART2, 115200 8N1, `console=ttySAC2`) can be reached two ways. SBOOT prints its
+own log there too.
+
+**Through a jig on the micro-USB port**: the phone's USB switch routes the UART to the port when
+it sees **619 kΩ between ID (pin 4) and ground**; D− = TX of the phone, D+ = RX. Connect a USB
+serial adapter at the phone's logic level to D+/D−/GND.
+
+**On the AP/CP JTAG connector**, on the main board to the right of the rear camera: wires
+soldered to its pads, no resistor or jig needed (how this repository's measurements were
+taken).
+
+![AP/CP JTAG connector](docs/images/jtag-port.jpeg)
+
+| Pin | Signal |
+|---|---|
+| 11 | `AP_TXD`, the phone's TX: to the adapter's RX |
+| 17 | `AP_RXD`, the phone's RX: to the adapter's TX |
+| 19, 20 | ground |
+| 1 | `VCC_1.8V_AP`: the I/O level is 1.8 V, so the adapter must work at 1.8 V |
+
+The other pins are the application processor's (`AP_JTAG_*`, odd) and the modem's (`*_CP`,
+even) JTAG.
 
 ## Installing uart_boot (once)
 

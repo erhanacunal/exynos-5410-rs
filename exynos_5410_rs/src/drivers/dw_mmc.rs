@@ -420,12 +420,14 @@ impl DwMmc {
         let mct = Mct::new();
         let mut last = mct.micros();
         while done < buffer.len() {
+            // The status before the FIFO count: what came with an error is still taken out of
+            // the FIFO into `buffer`, for the caller to look at.
             let status = mmio::read(self.reg(RINTSTS));
-            if status & DATA_ERRORS != 0 {
-                return Err(Error::Data(status));
-            }
             let words = (mmio::read(self.reg(STATUS)) >> STATUS_FCNT_SHIFT) & STATUS_FCNT_MASK;
             if words == 0 {
+                if status & DATA_ERRORS != 0 {
+                    return Err(Error::Data(status));
+                }
                 if mct.micros() - last > TIMEOUT_US {
                     return Err(Error::Timeout(status));
                 }

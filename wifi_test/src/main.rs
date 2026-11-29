@@ -5,7 +5,8 @@
 //! bus interface, the CIS's manufacturer). Then the chip powered again and started at 1 bit and
 //! 12 MHz ([`Bcm4335::start`]): the CCCR read by `CMD52` and by `CMD53`, the slow clock, the ID
 //! register, the cores. Then 4 bits at 400 kHz with each of [`VARIANTS`], the chip powered again
-//! each time: 4 bits failed with a data CRC error at both rates in the first runs.
+//! each time: 4 bits failed with a data CRC error at both rates in the first runs. Each setup
+//! also prints what the FIFO got from the failing read and the data lines' idle levels.
 //!
 //! Keys: `a` again, `o` power off, `r` restart, `d` download mode.
 
@@ -40,21 +41,11 @@ const fn variant(name: &'static str, clksel: u32, uhs: u32, pull_ups: bool, gpd1
 const CLKSEL: u32 = dw_mmc::WIFI_CLKSEL;
 
 /// Tried at 4 bits, 400 kHz.
-const VARIANTS: [Variant; 14] = [
+const VARIANTS: [Variant; 4] = [
     variant("as before", CLKSEL, 0, false, false),
     variant("UHS_REG 1.8 V", CLKSEL, 1, false, false),
     variant("pull-ups", CLKSEL, 0, true, false),
-    variant("GPD1(1)", CLKSEL, 0, false, true),
     variant("all three", CLKSEL, 1, true, true),
-    variant("CLKSEL bit 31 off", 0x0102_0000, 0, false, false),
-    variant("CLKSEL 0", 0, 0, false, false),
-    variant("sample phase 1", CLKSEL | 1, 0, false, false),
-    variant("sample phase 2", CLKSEL | 2, 0, false, false),
-    variant("sample phase 3", CLKSEL | 3, 0, false, false),
-    variant("sample phase 4", CLKSEL | 4, 0, false, false),
-    variant("sample phase 5", CLKSEL | 5, 0, false, false),
-    variant("sample phase 6", CLKSEL | 6, 0, false, false),
-    variant("sample phase 7", CLKSEL | 7, 0, false, false),
 ];
 
 fn apply(v: &Variant) {
@@ -99,6 +90,23 @@ fn identify(host: DwMmc) {
     println!("manufacturer (vendor, device) {:x?}", card.manufacturer());
 }
 
+/// The levels of D0-D3 with the bus idle, read as GPIO inputs without and with the pads' pull-ups;
+/// the pins go back to the controller after.
+fn levels() {
+    let data = [gpio::GPC1.pin(3), gpio::GPC1.pin(4), gpio::GPC1.pin(5), gpio::GPC1.pin(6)];
+    let mct = Mct::new();
+    for (name, pull) in [("no pull", Pull::None), ("pull-up", Pull::Up), ("pull-down", Pull::Down)] {
+        for pin in data {
+            pin.set_input(pull);
+        }
+        mct.delay_us(100);
+        println!("D0-D3 idle, {}: {:?}", name, data.map(|pin| u8::from(pin.read())));
+    }
+    for pin in data {
+        pin.set_function(2, Pull::None);
+    }
+}
+
 fn attach(host: DwMmc) {
     println!("--- 1 bit, 12 MHz");
     attach_with(host, false, 12_000_000, true, || {});
@@ -131,8 +139,9 @@ fn attach_with(host: DwMmc, four_bits: bool, hz: u32, scan: bool, pads: impl Fn(
     println!("CCCR by CMD52: {:x?}", direct.map(|r| r.unwrap_or(0xEE)));
     match card.read(0, 0, true, 64, &mut cccr) {
         Ok(()) => println!("CCCR by CMD53: {:x?}", cccr),
-        Err(error) => println!("CCCR by CMD53: {:?}, buffer {:x?}", error, cccr),
+        Err(error) => println!("CCCR by CMD53: {:x?}, buffer {:x?}", error, cccr),
     }
+    levels();
     match chip.start_slow_clock() {
         Ok(value) => println!("slow clock: control {:#04x}", value),
         Err(error) => {

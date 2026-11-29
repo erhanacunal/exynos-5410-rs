@@ -17,6 +17,9 @@
 //! interrupts. A key press, a touch key and each finger going down or up are printed; fingers
 //! are drawn as in the touch test.
 //!
+//! Measured: every source arrives, no unhandled or spurious interrupt; the loop wakes about
+//! 100 times a second with nothing touched (README).
+//!
 //! Keys typed: `s` statistics now, `c` clears the screen, `r` restarts, `d` download mode.
 
 #![no_std]

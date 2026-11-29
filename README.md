@@ -17,7 +17,7 @@ cite its files.
   - `atags`: the bootloader's ATAGS (DRAM ranges, command line)
   - `irq`: interrupt handlers per GIC ID, dispatched from the IRQ exception; `wfi` idling
   - `drivers::{combiner, eint}`: the interrupt combiner, and GPIO pins as interrupts (GPX
-    wake-up interrupts, grouped interrupts of the other banks); not yet run on the phone
+    wake-up interrupts, grouped interrupts of the other banks)
   - `chipid`, `drivers::{uart, mct, gic, gpio, pmu}` (PMU: restart, restart into download mode, power off)
   - `drivers::{fimd, dsim, s6e8fa0}`: the display controller (state, bring-up with a buffer
     of its own, drawing into the window it scans out), the DSI master (bring-up in video mode, DCS writes) and the S6E8FA0 panel
@@ -258,6 +258,22 @@ core 1 started in 269 us
   turns the key lights on and off; power off and on (`k`) works again after the fix.
 - The phone gets warm running this (the battery, on a cable, stays cool): one core polls at
   about 800 MHz without `wfi`, and SBOOT's clocks stay on.
+
+`irq_test`:
+
+- Interrupts work through the crate's vector table, IRQ stub and `irq::dispatch`, in the
+  Non-secure view of the GIC: no unhandled or spurious interrupt in over a minute.
+- The MCT local timer of core 0 (ID 152) at 100 Hz: 1000 ticks per 10 s, and the loop wakes
+  from `wfi` about as often (999 wake-ups in the first 10 s with nothing touched).
+- The console's receive interrupt (UART2, ID 85): one per key typed.
+- The keys as wake-up interrupts on both edges, two interrupts per press: volume up and down
+  (EINT2-3, combiner group 25, ID 57), home (EINT5, group 26, ID 58), power (EINT18, the shared
+  EINT16-31, ID 64).
+- The touch screen's attention (EINT14, group 31, ID 63), level low, masked in the handler and
+  unmasked after the fingers are read: about 10 interrupts per touch, none while untouched. It is
+  low after power-on (F01's interrupt status 0x02) and the first interrupt clears it.
+- The touch keys' line (GPH1(3), grouped interrupt 20 of the "right top" block, ID 77),
+  falling edge: one per key down and one per key up.
 
 `pmic_test`:
 

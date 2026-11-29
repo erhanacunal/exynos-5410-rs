@@ -254,6 +254,7 @@ fn serve(
     let uart = console::uart();
     let mut window = [0u8; 8];
     let mut bad_frames = 0;
+    let mut reported_superframes = 0;
     loop {
         server.interface.poll(now(), &mut server.device, &mut server.sockets);
         if let Some(error) = server.device.failure() {
@@ -283,6 +284,13 @@ fn serve(
             println!("uart_boot: no address by DHCP in {} ms; still trying", DHCP_TIMEOUT_MS);
             println!("uart_boot: send a .bin (UART)");
             address = Some(smoltcp::wire::Ipv4Address::UNSPECIFIED);
+        }
+        let superframes = server.device.chip().superframes();
+        if superframes != reported_superframes {
+            if reported_superframes == 0 {
+                println!("uart_boot: WiFi: the chip sends superframes; split");
+            }
+            reported_superframes = superframes;
         }
         let bad = server.device.chip().bad_frames();
         if bad != bad_frames {
@@ -411,11 +419,13 @@ impl Server<'_> {
         let ms = ms_since(begin).max(1);
         let got = crc::crc32(stage);
         println!(
-            "uart_boot: {} bytes in {} ms, {} KiB/s, CRC {:#010x}",
+            "uart_boot: {} bytes in {} ms, {} KiB/s, CRC {:#010x}; {} superframes, {} bad frames so far",
             length,
             ms,
             length as u64 * 1000 / 1024 / ms,
-            got
+            got,
+            self.device.chip().superframes(),
+            self.device.chip().bad_frames()
         );
         if let Some(want) = want
             && want != got

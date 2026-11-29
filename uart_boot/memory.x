@@ -10,5 +10,5 @@ MEMORY
 }
 
 /* Joining WiFi and the HTTP server keep their frames and buffers on the stack: 32 KiB of TCP
- * receive buffer, the device's frames, the handshake. */
-__svc_stack_size = 128K;
+ * receive buffer, the device's frames, the handshake, the driver's 16 KiB frame buffer. */
+__svc_stack_size = 256K;

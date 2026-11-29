@@ -240,11 +240,19 @@ const CHANNEL_MASK: u32 = 0xF;
 const CHANNEL_CONTROL: u8 = 0;
 const CHANNEL_EVENT: u8 = 1;
 const CHANNEL_DATA: u8 = 2;
+/// `SDPCM_GLOM_CHANNEL`: superframes, several frames in one, each announced by a descriptor on
+/// the same channel with `SDPCM_GLOMDESC_FLAG` (bit 7 of the channel byte) that lists their
+/// lengths. The firmware sends them under load whatever `bus:txglom` says (measured: 3 and 4
+/// TCP frames of 1540 bytes in superframes of 4704 and 6272).
+const CHANNEL_GLOM: u8 = 3;
+const GLOM_DESCRIPTOR_FLAG: u32 = 1 << 15;
+/// Frames one superframe may hold.
+const MAX_GLOM: usize = 16;
 const DATA_OFFSET_SHIFT: u32 = 24;
 const WINDOW_SEQUENCE_SHIFT: u32 = 8;
 const FIRST_TX_SEQUENCE: u8 = 255;
-/// The largest frame handled.
-const FRAME_SIZE: usize = 4096;
+/// The largest frame handled, a superframe included.
+const FRAME_SIZE: usize = 16 * 1024;
 
 /// BCDC commands (`brcmfmac/bcdc.c`): the header, its flags, what one message may hold.
 const BCDC_LENGTH: usize = 16;
@@ -713,6 +721,14 @@ pub struct Bcm4335 {
     frames_read: u32,
     /// After a NAK, frames are not read until the chip says it has handled it.
     rx_skip: bool,
+    /// The lengths the last glom descriptor gave, for the superframe that follows it.
+    glom_lengths: [u16; MAX_GLOM],
+    glom_count: usize,
+    /// The frames of the superframe in `frame` still to hand out: channel, start, end.
+    glom_frames: [(u8, usize, usize); MAX_GLOM],
+    glom_next: usize,
+    glom_frames_count: usize,
+    superframes: u32,
     bad_frames: u32,
     /// The last frames' first two words and the bytes read of each, oldest first.
     history: [(u32, u32, usize); FRAME_HISTORY],
@@ -795,6 +811,12 @@ impl Bcm4335 {
             frames_pending: false,
             frames_read: 0,
             rx_skip: false,
+            glom_lengths: [0; MAX_GLOM],
+            glom_count: 0,
+            glom_frames: [(0, 0, 0); MAX_GLOM],
+            glom_next: 0,
+            glom_frames_count: 0,
+            superframes: 0,
             bad_frames: 0,
             history: [(0, 0, 0); FRAME_HISTORY],
             last_bad: [0; FIRST_READ],
@@ -1321,6 +1343,11 @@ impl Bcm4335 {
     /// status says whether one waits; the first 64 bytes give its length, the rest follows. The
     /// frame lands in `self.frame`; returns its channel, and where its contents start and end.
     fn receive_frame(&mut self) -> Result<Option<(u8, usize, usize)>, Error> {
+        if self.glom_next < self.glom_frames_count {
+            let next = self.glom_frames[self.glom_next];
+            self.glom_next += 1;
+            return Ok(Some(next));
+        }
         if !self.frames_pending {
             let sdio = self.core(core_id::SDIO)?;
             let status = self.read_register(sdio.base + SDIO_INT_STATUS)? & HOST_INT_MASK;
@@ -1378,7 +1405,75 @@ impl Bcm4335 {
             self.card.read(FUNCTION2, address, false, block, body)?;
         }
         self.frames_read = self.frames_read.wrapping_add(1);
+        if channel == CHANNEL_GLOM {
+            if software & GLOM_DESCRIPTOR_FLAG != 0 {
+                self.take_glom_descriptor(offset, length);
+                return Ok(None);
+            }
+            return Ok(self.split_superframe(offset, length));
+        }
         Ok(Some((channel, offset, length)))
+    }
+
+    /// Keeps the lengths a glom descriptor lists (16-bit, after its header).
+    fn take_glom_descriptor(&mut self, offset: usize, length: usize) {
+        let mut count = 0;
+        for pair in self.frame[offset..length].as_chunks::<2>().0.iter().take(MAX_GLOM) {
+            self.glom_lengths[count] = u16::from_le_bytes(*pair);
+            count += 1;
+        }
+        self.glom_count = count;
+    }
+
+    /// Splits the superframe in `frame` (its own header `offset` bytes long, `length` in all)
+    /// into the frames its descriptor announced, as `brcmf_sdio_rxglom` does: frame `i` takes the
+    /// descriptor's length `i`, the first after the superframe's header. Each frame's own header
+    /// is checked; the first that fails ends the list. Returns the first frame.
+    fn split_superframe(&mut self, offset: usize, length: usize) -> Option<(u8, usize, usize)> {
+        let count = core::mem::take(&mut self.glom_count);
+        self.glom_next = 0;
+        self.glom_frames_count = 0;
+        if count == 0 {
+            return None;
+        }
+        self.superframes = self.superframes.wrapping_add(1);
+        let word = |bytes: &[u8]| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let mut position = 0;
+        for i in 0..count {
+            let region = usize::from(self.glom_lengths[i]);
+            let candidates = if i == 0 { [position + offset, position + offset] } else { [position, position + offset] };
+            let mut found = None;
+            for start in candidates {
+                let Some(header) = self.frame[..length].get(start..start + HEADER_LENGTH) else { continue };
+                let hardware = word(header);
+                let sub_length = (hardware & 0xFFFF) as usize;
+                let software = word(&header[4..]);
+                let sub_offset = (software >> DATA_OFFSET_SHIFT) as usize;
+                if (sub_length as u32 ^ (hardware >> 16)) == 0xFFFF
+                    && (HEADER_LENGTH..=length - start).contains(&sub_length)
+                    && (HEADER_LENGTH..=sub_length).contains(&sub_offset)
+                {
+                    let channel = ((software >> CHANNEL_SHIFT) & CHANNEL_MASK) as u8;
+                    self.tx_limit = (word(&header[8..]) >> WINDOW_SEQUENCE_SHIFT) as u8;
+                    found = Some((channel, start + sub_offset, start + sub_length));
+                    break;
+                }
+            }
+            let Some(frame) = found else { break };
+            self.glom_frames[self.glom_frames_count] = frame;
+            self.glom_frames_count += 1;
+            position += region;
+        }
+        if self.glom_frames_count == 0 {
+            return None;
+        }
+        self.glom_next = 1;
+        Some(self.glom_frames[0])
+    }
+
+    /// Superframes split so far.
+    pub const fn superframes(&self) -> u32 {
+        self.superframes
     }
 
     /// What `brcmf_sdio_rxfail` does when a frame's header makes no sense: abort the read, end

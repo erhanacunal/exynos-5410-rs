@@ -11,4 +11,5 @@ MEMORY
     RAM : ORIGIN = 0x40008000, LENGTH = 4M
 }
 
-__svc_stack_size = 64K;
+/* The chip's driver holds a 16 KiB frame buffer, and moves by value a few times. */
+__svc_stack_size = 192K;

@@ -17,8 +17,7 @@ bootloader left it first, then after our own setup) and has keys for each action
    `drivers/net/wireless/bcmdhd/`, `CONFIG_BCM4335`). Steps:
    - done: the SDIO host on channel 1 and the card, 4 bits at 12 MHz, the chip ID (4335 B0) and
      its cores (README, `wifi_test`);
-   - faster than 12 MHz: the card clock from a PLL (the kernel's table: 50 MHz from EPLL) and
-     high speed;
+   - done: 50 MHz high speed, the card clock from EPLL started at 400 MHz (README);
    - done: the firmware download to the Cortex-R4 and its start; the console reads (README);
    - done: the 4412 crate's frame and ioctl layer (SDPCM over function 2, BCDC): `ver`, the MAC
      (README). `cisdump` and `otpdump` are unsupported by this firmware (-23): the default
@@ -34,7 +33,9 @@ bootloader left it first, then after our own setup) and has keys for each action
    - The firmware is Broadcom's and is not committed (`firmware/` is ignored). Its place on the
      phone is the eMMC's CACHE partition, read as ext4 (the 4412 crate has a reader to port);
      until then it is loaded another way (built in from `firmware/wifi/`, or over UART).
-2. **eMMC, faster and as files.** Reads work (polled, FIFO); next:
+2. **`uart_boot` over WiFi**: the HTTP upload API the 4412 crate's `uart_boot` has, so an app is
+   sent over the network instead of the 115200-baud UART.
+3. **eMMC, faster and as files.** Reads work (polled, FIFO); next:
    - the read rate (`emmc_test` key `t`), then the IDMAC (DMA) read path of the Exynos 4412
      sibling crate's driver, with cache maintenance around the buffer;
    - a filesystem to load data from: the 4412 crate has FAT and ext4 readers; which partition

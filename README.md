@@ -387,6 +387,9 @@ core 1 started in 269 us
   key from the passphrase in 75 ms (PBKDF2, 4096 rounds); then auth, assoc and link events,
   messages 1 and 3 answered, both keys handed over, connected in 518 ms on 2.4 GHz (channel 11)
   and in 685 ms on 5 GHz (channel 40).
+- Traffic both ways, encrypted with those keys: of 4 DHCP DISCOVERs sent over 10 s (channel 40,
+  -51 dBm), 3 got an OFFER of 192.168.88.160 from 192.168.88.99, the first 2.0 s after joining;
+  the router's 4 ARP probes for that address came too (7 frames, 2010 bytes).
 - A byte-mode `CMD53` of 64 bytes from function 0 gets no data (its block size is the limit);
   the host then refuses commands until it is reset, which it now does after any failed
   transfer.

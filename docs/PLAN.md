@@ -107,4 +107,4 @@ GPUs took teams years). Phases, each a stopping point:
   (`irq_test`).
 - `input`: all input as one event queue from interrupts (`input_test`).
 - Vibration motor: MAX77803 haptic on its bit-banged bus, PWM timer 0, LDO14 (`vibe_test`).
-  The buzz on touch measured in `input_test`; on keys not yet.
+  The buzz on touch and keys in `input_test`.

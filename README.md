@@ -36,8 +36,9 @@ cite its files.
   - `drivers::{pwm, max77803, vibrator}`: the PWM timers, the MAX77803 (charger, MUIC, haptic)
     on its bit-banged bus, and the vibration motor (haptic driver, PWM timer 0, LDO14)
   - `drivers::max17048`: the fuel gauge on its bit-banged bus (voltage, state of charge)
-  - `drivers::mmc`, `gpt`, `crc32`: the eMMC through DW MMC channel 0 as SBOOT leaves it (reading
-    commands only, polled), the GUID partition table, zlib's CRC-32
+  - `drivers::mmc`, `gpt`, `crc32`: the eMMC through DW MMC channel 0 as SBOOT leaves it (reads
+    polled or by the IDMAC; writes only through a `PartitionWriter`, USERDATA alone), the GUID
+    partition table, zlib's CRC-32
   - `drivers::{dw_mmc, sdio, bcm4335}`: DW MMC channel 1 set up from reset as an SDIO host
     (polled), the SDIO card protocol, and the BCM4335 WiFi chip's power, card start, backplane,
     ID and cores, 1 or 4 bits up to 12 MHz; its firmware loaded and started, its console read

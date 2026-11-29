@@ -24,6 +24,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "emmc_test"
+version = "0.1.0"
+dependencies = [
+ "exynos_5410_rs",
+]
+
+[[package]]
 name = "exynos_5410_rs"
 version = "0.1.0"
 

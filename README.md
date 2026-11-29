@@ -36,6 +36,8 @@ cite its files.
   - `drivers::{pwm, max77803, vibrator}`: the PWM timers, the MAX77803 (charger, MUIC, haptic)
     on its bit-banged bus, and the vibration motor (haptic driver, PWM timer 0, LDO14)
   - `drivers::max17048`: the fuel gauge on its bit-banged bus (voltage, state of charge)
+  - `drivers::mmc`, `gpt`, `crc32`: the eMMC through DW MMC channel 0 as SBOOT leaves it (reading
+    commands only, polled), the GUID partition table, zlib's CRC-32
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
   ATAGS, PMU core states, keys), then turns the MMU on and measures memory
@@ -54,6 +56,7 @@ cite its files.
 - `vibe_test/`: sets the vibration motor up and buzzes it from the console: short, long, a
   pattern, the strength in steps
 - `battery_test/`: reads the fuel gauge and the charger every 5 s, writing nothing
+- `emmc_test/`: reads the eMMC: status, `EXT_CSD`, the GPT, a checksum of each partition's start
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART
@@ -327,6 +330,21 @@ core 1 started in 269 us
   fast charge 466 mA, input limit 500 mA, termination 4.35 V.
 - With a cable plugged in, within 5 s: `cable 1`, fast charge in constant current
   (`CHG_DTLS` 1), and the cell's voltage up from 4092 to 4196 mV with the charge current.
+
+`emmc_test`:
+
+- SBOOT leaves DW MMC channel 0 usable: clock gate open, card clock on (`CLKDIV` 1, `CLKSEL`
+  0x03020001), 8-bit bus (`CTYPE` 0x10000), `VERID` 0x241a (so the FIFO is at 0x200), a 64-bit
+  FIFO, DMA and interrupts off. The card answers `CMD13` at address 1 in its transfer state
+  (0x900); address 2 gets no response.
+- `EXT_CSD`: 30777344 blocks (15028 MiB), revision 7, `PARTITION_CONFIG` 0x48 (boot from boot
+  partition 1, reads from the user area), `HS_TIMING` 1, boot partitions of 4 MiB. `BUS_WIDTH`
+  reads 0 although the bus is 8 bits wide.
+- Block 0 is a protective MBR (type 0xEE); the GPT's header and entries check out: 21
+  partitions, from BOTA0 at block 8192 to USERDATA, 9160 MiB from block 12009472.
+- The first MiB of EFS, m9kefs1-3, CARRIER, PARAM, RECOVERY, RADIO and PERSDATA reads the same as
+  the dumps in `galaxy_s4` (zlib CRC-32). BOOT's is `uart_boot.img` padded with zeros, as
+  flashed.
 
 `pmic_test`:
 

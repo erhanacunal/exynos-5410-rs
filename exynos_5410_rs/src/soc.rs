@@ -52,6 +52,10 @@ pub const PMIC_I2C: usize = 1;
 /// See [`PMIC_I2C`].
 pub const PMIC_ADDRESS: u8 = 0x66;
 
+/// DesignWare MMC channel 0, the eMMC. `map.h:258` `EXYNOS5_PA_HSMMC(0)` (the 5410's DW MMC
+/// channels take the HSMMC addresses, `dev-dwmci.c:192` `S3C_PA_HSMMC##_channel`).
+pub const MMC0_BASE: usize = 0x1220_0000;
+
 /// PWM timers 0 to 4. `map.h:341` `EXYNOS5_PA_TIMER`; clocked from `aclk_66`, gated in
 /// `CLKGATE_IP_PERIC` bit 24 (`clock-exynos5410.c`, "timers").
 pub const PWM_BASE: usize = 0x12DD_0000;

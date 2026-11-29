@@ -12,6 +12,7 @@ pub mod i2c;
 pub mod i2c_gpio;
 pub mod max17048;
 pub mod max77803;
+pub mod mmc;
 pub mod mct;
 pub mod pmu;
 pub mod pwm;

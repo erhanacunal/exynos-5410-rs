@@ -13,12 +13,12 @@ bootloader left it first, then after our own setup) and has keys for each action
 
 ## Next
 
-1. **eMMC read.** Load data for the other project (assets, configuration).
-   - Config: `CONFIG_MMC_DW` (Synopsys DesignWare MMC, `dw_mmc`), `board-universal5410-mmc.c`
-     (which channel is the eMMC, its bus width, clock, pins, the `exynos_dwmci` settings).
-   - Start read-only, block reads only: card identification, then reading the first sectors
-     and comparing with the dumps in `E:\repo\galaxy_s4` (read them, never write them).
-   - Never write to the eMMC until reading is solid and the user agrees to it.
+1. **eMMC, faster and as files.** Reads work (polled, FIFO); next:
+   - the read rate (`emmc_test` key `t`), then the IDMAC (DMA) read path of the Exynos 4412
+     sibling crate's driver, with cache maintenance around the buffer;
+   - a filesystem to load data from: the 4412 crate has FAT and ext4 readers; which partition
+     holds the other project's data is the user's choice (CACHE, USERDATA or a new one).
+   - Still never write to the eMMC until the user agrees to it.
 
 ## Graphics: 2D first, the GPU as a research track
 
@@ -68,7 +68,9 @@ GPUs took teams years). Phases, each a stopping point:
   reachable from the Non-secure world.
 - **G1 (weeks): look at real traffic.** Get the stock SYSTEM image (the user's choice where
   from), find `pvrsrvinit` and the microkernel in it, and the init scripts; on stock Android,
-  dump compiled shaders. Decide from what is there whether G2 is worth it.
+  dump compiled shaders. Decide from what is there whether G2 is worth it. A `system.img`
+  (Android sparse format, 2.5 GB) is now in `E:epo\galaxy_s4`; the phone's own SYSTEM
+  partition (2764 MiB) can also be read with `drivers::mmc`.
 - **G2 (months): first triangle.** Microkernel loaded, MMU page tables, one kick of a hand-built
   control stream with harvested shaders.
 - **G3: a usable 3D path.** Only if G2 succeeds.
@@ -107,3 +109,5 @@ GPUs took teams years). Phases, each a stopping point:
   The buzz on touch and keys in `input_test`.
 - Battery and charger, read only: MAX17048 fuel gauge (voltage, state of charge, rate) and the
   MAX77803 charger's status, cable in and out (`battery_test`).
+- eMMC read, polled, through DW MMC channel 0 as SBOOT leaves it; the GPT; partitions compared
+  with the dumps (`emmc_test`).

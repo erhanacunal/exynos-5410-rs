@@ -4,7 +4,8 @@
 //! `EXT_CSD`, block 0 (the MBR, protective for a GPT), the GPT and its partitions. Then, for
 //! each partition, the CRC-32 (zlib's) of its first MiB, to compare with the dumps on the PC.
 //!
-//! Keys: `t` reads BOOT whole and prints its CRC and the rate, `p` the partitions again, `s` the
+//! Keys: `t` reads BOOT whole and prints its CRC and the rate, polled through the FIFO, then
+//! through the IDMAC (DMA) in 64 KiB and 1 MiB commands; `p` the partitions again, `s` the
 //! card's status, `r` restart, `d` download mode.
 
 #![no_std]
@@ -28,6 +29,45 @@ const SUMMED: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 40;
 
 const EMPTY: Entry = Entry { type_guid: [0; 16], first: 0, last: 0, attributes: 0, name: [0; gpt::NAME_LEN] };
+
+/// A DMA buffer: 1 MiB, on a cache line, in `.bss` (DRAM, mapped flat).
+#[repr(C, align(64))]
+struct DmaBuffer([u8; mmc::DMA_CHUNK_BYTES]);
+
+static mut DMA_BUFFER: DmaBuffer = DmaBuffer([0; mmc::DMA_CHUNK_BYTES]);
+
+/// As [`checksum`], through the IDMAC, `chunk` bytes per command.
+fn checksum_dma(card: &Mmc, lba: u64, bytes: u64, buffer: &mut [u8], chunk: usize) -> Result<(u32, u64), mmc::Error> {
+    let mct = Mct::new();
+    let begin = mct.micros();
+    let mut crc = crc32::START;
+    let mut done = 0u64;
+    while done < bytes {
+        let len = (bytes - done).min(chunk as u64) as usize;
+        let block = lba + done / BLOCK_SIZE as u64;
+        card.read_blocks_dma(block as u32, &mut buffer[..len])?;
+        crc = crc32::update(crc, &buffer[..len]);
+        done += len as u64;
+    }
+    Ok((crc32::finish(crc), mct.micros() - begin))
+}
+
+/// Reads, without the CRC: the card's and the transfer's share of the time.
+fn read_only_dma(card: &Mmc, lba: u64, bytes: u64, buffer: &mut [u8]) -> Result<u64, mmc::Error> {
+    let mct = Mct::new();
+    let begin = mct.micros();
+    let mut done = 0u64;
+    while done < bytes {
+        let len = (bytes - done).min(buffer.len() as u64) as usize;
+        card.read_blocks_dma((lba + done / BLOCK_SIZE as u64) as u32, &mut buffer[..len])?;
+        done += len as u64;
+    }
+    Ok(mct.micros() - begin)
+}
+
+fn rate(bytes: u64, us: u64) -> u64 {
+    bytes * 1_000_000 / 1024 / us.max(1)
+}
 
 /// The CRC of `bytes` bytes from block `lba`, and the time it took in µs.
 fn checksum(card: &Mmc, lba: u64, bytes: u64, buffer: &mut [u8; CHUNK]) -> Result<(u32, u64), mmc::Error> {
@@ -150,16 +190,46 @@ fn main(_args: BootArgs) -> ! {
             Some(b't') => match entries[..count].iter().find(|e| e.name() == "BOOT") {
                 Some(boot) => {
                     let bytes = boot.blocks() * BLOCK_SIZE as u64;
-                    match checksum(&card, boot.first, bytes, &mut buffer) {
+                    let polled = checksum(&card, boot.first, bytes, &mut buffer);
+                    match polled {
                         Ok((crc, us)) => println!(
-                            "BOOT, {} bytes: crc32 {:08x}, {} ms, {} KiB/s",
+                            "BOOT, {} bytes, polled: crc32 {:08x}, {} ms, {} KiB/s",
                             bytes,
                             crc,
                             us / 1000,
-                            bytes * 1_000_000 / 1024 / us.max(1)
+                            rate(bytes, us)
                         ),
-                        Err(error) => println!("BOOT: {:?}", error),
+                        Err(error) => println!("BOOT, polled: {:?}", error),
                     }
+                    let (fifoth, dma_fifoth) = card.fifoth();
+                    println!("FIFOTH {:#010x} (SBOOT's), {:#010x} for DMA", fifoth, dma_fifoth);
+                    // SAFETY: the only reference to the buffer, in this one loop.
+                    let dma = unsafe { &mut (*core::ptr::addr_of_mut!(DMA_BUFFER)).0 };
+                    for chunk in [CHUNK, mmc::DMA_CHUNK_BYTES] {
+                        match checksum_dma(&card, boot.first, bytes, dma, chunk) {
+                            Ok((crc, us)) => println!(
+                                "BOOT, DMA, {} KiB per command: crc32 {:08x} ({}), {} ms, {} KiB/s",
+                                chunk / 1024,
+                                crc,
+                                if polled.map(|(p, _)| p) == Ok(crc) { "same" } else { "DIFFERS" },
+                                us / 1000,
+                                rate(bytes, us)
+                            ),
+                            Err(error) => println!("BOOT, DMA, {} KiB per command: {:?}", chunk / 1024, error),
+                        }
+                    }
+                    match read_only_dma(&card, boot.first, bytes, dma) {
+                        Ok(us) => println!("BOOT, DMA, no CRC: {} ms, {} KiB/s", us / 1000, rate(bytes, us)),
+                        Err(error) => println!("BOOT, DMA, no CRC: {:?}", error),
+                    }
+                    let mut crc_only = crc32::START;
+                    let begin = mct.micros();
+                    for _ in 0..(bytes / dma.len() as u64) {
+                        crc_only = crc32::update(crc_only, dma);
+                    }
+                    let us = mct.micros() - begin;
+                    println!("CRC alone over {} bytes: {} ms ({:08x})", bytes, us / 1000, crc32::finish(crc_only));
+                    status(&card);
                 }
                 None => println!("no BOOT partition"),
             },

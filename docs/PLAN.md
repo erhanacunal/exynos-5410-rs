@@ -42,7 +42,8 @@ bootloader left it first, then after our own setup) and has keys for each action
      by itself), `/flash` and `/system/<NAME>` (the WiFi settings and firmware on USERDATA).
 3. **eMMC, faster and as files.** Reads work (polled, FIFO); next:
    - the read rate (`emmc_test` key `t`), then the IDMAC (DMA) read path of the Exynos 4412
-     sibling crate's driver, with cache maintenance around the buffer;
+     sibling crate's driver, with cache maintenance around the buffer; written
+     (`Mmc::read_blocks_dma`), key `t` compares both: to measure;
    - a filesystem to load data from: the 4412 crate has FAT and ext4 readers; which partition
      holds the other project's data: USERDATA, as ext4 (the user's choice).
      On the first run it is formatted as ext4 by this code (the user's decision; it erases

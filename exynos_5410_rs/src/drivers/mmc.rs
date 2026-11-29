@@ -30,7 +30,9 @@
 
 use core::arch::asm;
 
-use crate::{mmio, soc};
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use crate::{cpu, mmio, mmu, soc};
 
 /// Bytes in one block.
 pub const BLOCK_SIZE: usize = 512;
@@ -51,6 +53,15 @@ const FIFOTH: usize = soc::MMC0_BASE + 0x04C;
 const VERID: usize = soc::MMC0_BASE + 0x06C;
 const HCON: usize = soc::MMC0_BASE + 0x070;
 const BMOD: usize = soc::MMC0_BASE + 0x080;
+/// `SDMMC_PLDMND`: any write makes the IDMAC read the descriptors again.
+const PLDMND: usize = soc::MMC0_BASE + 0x084;
+/// `SDMMC_DBADDR`: the first descriptor.
+const DBADDR: usize = soc::MMC0_BASE + 0x088;
+const IDSTS: usize = soc::MMC0_BASE + 0x08C;
+const IDINTEN: usize = soc::MMC0_BASE + 0x090;
+/// The descriptor and the buffer address the IDMAC is at.
+const DSCADDR: usize = soc::MMC0_BASE + 0x094;
+const BUFADDR: usize = soc::MMC0_BASE + 0x098;
 /// `SDMMC_CLKSEL`, Exynos's sample and drive phase selection (`dw_mmc.h:57`).
 const CLKSEL: usize = soc::MMC0_BASE + 0x09C;
 
@@ -62,9 +73,48 @@ const GATE_MMC0: u32 = 1 << 12;
 const CTRL_USE_IDMAC: u32 = 1 << 25;
 const CTRL_DMA_ENABLE: u32 = 1 << 5;
 const CTRL_INT_ENABLE: u32 = 1 << 4;
+const CTRL_DMA_RESET: u32 = 1 << 2;
 const CTRL_FIFO_RESET: u32 = 1 << 1;
 const CLKENA_ENABLE: u32 = 1 << 0;
 const BMOD_IDMAC_ENABLE: u32 = 1 << 7;
+/// Fixed bursts, as Linux sets.
+const BMOD_FIXED_BURST: u32 = 1 << 1;
+const BMOD_SWRESET: u32 = 1 << 0;
+
+/// The IDMAC's status (`dw_mmc.h`): abnormal and normal summaries, card error summary,
+/// descriptor unavailable, fatal bus error, receive and transmit done.
+const IDSTS_AI: u32 = 1 << 9;
+const IDSTS_NI: u32 = 1 << 8;
+const IDSTS_CES: u32 = 1 << 5;
+const IDSTS_DU: u32 = 1 << 4;
+const IDSTS_FBE: u32 = 1 << 2;
+const IDSTS_RI: u32 = 1 << 1;
+const IDSTS_TI: u32 = 1 << 0;
+const IDSTS_ALL: u32 = IDSTS_AI | IDSTS_NI | IDSTS_CES | IDSTS_DU | IDSTS_FBE | IDSTS_RI | IDSTS_TI;
+const IDSTS_ERRORS: u32 = IDSTS_CES | IDSTS_DU | IDSTS_FBE;
+
+/// 32-bit descriptor control (`IDMAC_DES0_*`): disable completion interrupt, last, first,
+/// chained, owned by the IDMAC.
+const DES0_DIC: u32 = 1 << 1;
+const DES0_LD: u32 = 1 << 2;
+const DES0_FD: u32 = 1 << 3;
+const DES0_CH: u32 = 1 << 4;
+const DES0_OWN: u32 = 1 << 31;
+/// What one descriptor moves (`DW_MCI_DESC_DATA_LENGTH`).
+const DESCRIPTOR_BYTES: usize = 0x1000;
+/// Descriptors in the chain: one page of them, as Linux has.
+const DESCRIPTORS: usize = 256;
+const DESCRIPTOR_WORDS: usize = 4;
+/// The most one command moves through the IDMAC; longer reads take several.
+pub const DMA_CHUNK_BYTES: usize = DESCRIPTORS * DESCRIPTOR_BYTES;
+
+/// `SDMMC_GET_TRANS_MODE`: 0 is the internal DMA; `SDMMC_GET_ADDR_CONFIG`: 64-bit descriptors.
+const HCON_TRANS_MODE_SHIFT: u32 = 16;
+const HCON_TRANS_MODE_MASK: u32 = 0x3;
+const HCON_ADDR_64: u32 = 1 << 27;
+/// The FIFO's depth when `FIFOTH` says nothing better: the 4412's measured, and Exynos 5's
+/// `fifo-depth` of 0x80 in Linux's device trees.
+const FIFO_DEPTH: u32 = 0x80;
 
 const INT_EBE: u32 = 1 << 15;
 const INT_ACD: u32 = 1 << 14;
@@ -175,6 +225,67 @@ pub enum Error {
     Data(u32),
     /// Nothing happened within the time limit.
     Timeout(u32),
+    /// The controller has no IDMAC, or one with 64-bit descriptors. Holds `HCON`.
+    NoIdmac(u32),
+    /// A DMA buffer that does not start and end on a cache line, or is not in DRAM.
+    BadBuffer,
+    /// The IDMAC stopped on an error, or did not finish in time.
+    Dma(DmaState),
+}
+
+/// Where a DMA transfer stood when it failed, as raw registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaState {
+    /// `RINTSTS`.
+    pub rintsts: u32,
+    /// `IDSTS`.
+    pub idsts: u32,
+    /// Bits 29:17 count the words left in the FIFO.
+    pub status: u32,
+    /// The descriptor the IDMAC was at, and the chain's start to compare it with.
+    pub dscaddr: u32,
+    /// `DBADDR`.
+    pub dbaddr: u32,
+    /// The address it was writing.
+    pub bufaddr: u32,
+}
+
+fn dma_state() -> DmaState {
+    DmaState {
+        rintsts: mmio::read(RINTSTS),
+        idsts: mmio::read(IDSTS),
+        status: mmio::read(STATUS),
+        dscaddr: mmio::read(DSCADDR),
+        dbaddr: mmio::read(DBADDR),
+        bufaddr: mmio::read(BUFADDR),
+    }
+}
+
+/// The descriptor chain. Only [`Mmc::read_blocks_dma`] touches it, one call at a time.
+#[repr(C, align(64))]
+struct Descriptors([AtomicU32; DESCRIPTORS * DESCRIPTOR_WORDS]);
+
+static DESCRIPTORS_RING: Descriptors = Descriptors([const { AtomicU32::new(0) }; DESCRIPTORS * DESCRIPTOR_WORDS]);
+
+/// `FIFOTH` for 512-byte blocks (`dw_mci_adjust_fifoth`): the burst is the largest of 1 to 256
+/// words that divides both a block and the free half of the FIFO, the receive watermark one
+/// less than it.
+const fn fifoth_for_blocks(fifo_width: u32, depth: u32) -> u32 {
+    const SIZES: [u32; 8] = [1, 4, 8, 16, 32, 64, 128, 256];
+    let block_words = BLOCK_SIZE as u32 / fifo_width;
+    let tx_wmark = depth / 2;
+    let tx_free = depth - tx_wmark;
+    let mut index = SIZES.len() - 1;
+    let (mut msize, mut rx_wmark) = (0, 1);
+    while index > 0 {
+        if block_words.is_multiple_of(SIZES[index]) && tx_free.is_multiple_of(SIZES[index]) {
+            msize = index as u32;
+            rx_wmark = SIZES[index] - 1;
+            break;
+        }
+        index -= 1;
+    }
+    ((msize & 0x7) << 28) | ((rx_wmark & 0xFFF) << 16) | (tx_wmark & 0xFFF)
 }
 
 /// What [`Mmc::read_ext_csd`] finds.
@@ -262,6 +373,9 @@ pub const fn card_state(status: u32) -> u32 {
 pub struct Mmc {
     fifo: usize,
     fifo_64: bool,
+    /// What the polled path leaves in `FIFOTH` (SBOOT's), and what DMA transfers set.
+    fifoth: u32,
+    dma_fifoth: u32,
 }
 
 impl Mmc {
@@ -279,7 +393,114 @@ impl Mmc {
         mmio::modify(CTRL, CTRL_USE_IDMAC | CTRL_DMA_ENABLE | CTRL_INT_ENABLE, 0);
         mmio::modify(BMOD, BMOD_IDMAC_ENABLE, 0);
         let offset = if mmio::read(VERID) & 0xFFFF < VERID_240A { FIFO_OFFSET } else { FIFO_240A_OFFSET };
-        Ok(Self { fifo: soc::MMC0_BASE + offset, fifo_64: hdata == HDATA_64 })
+        let fifoth = mmio::read(FIFOTH);
+        let fifo_64 = hdata == HDATA_64;
+        Ok(Self {
+            fifo: soc::MMC0_BASE + offset,
+            fifo_64,
+            fifoth,
+            dma_fifoth: fifoth_for_blocks(if fifo_64 { 8 } else { 4 }, FIFO_DEPTH),
+        })
+    }
+
+    /// `FIFOTH` as SBOOT left it, and the value DMA transfers use.
+    pub const fn fifoth(&self) -> (u32, u32) {
+        (self.fifoth, self.dma_fifoth)
+    }
+
+    /// Reads whole blocks into `buffer` from block `lba`, as [`read_blocks`](Self::read_blocks)
+    /// does, but through the IDMAC. `buffer` must start and end on a cache line and lie in
+    /// DRAM, where addresses are physical (the MMU maps DRAM flat). Reads of more than
+    /// [`DMA_CHUNK_BYTES`] take one command each. The buffer is dropped from the caches before
+    /// and after, and every return stops the engine first.
+    pub fn read_blocks_dma(&self, lba: u32, buffer: &mut [u8]) -> Result<(), Error> {
+        check_dma_buffer(buffer)?;
+        let mut lba = lba;
+        for chunk in buffer.chunks_mut(DMA_CHUNK_BYTES) {
+            let (start, len) = (chunk.as_ptr() as usize, chunk.len());
+            // Before the IDMAC writes: no dirty line may be evicted over its data.
+            mmu::invalidate_dcache_range(start, len);
+            let result = self.transfer_dma(lba, start, len);
+            // The engine is stopped by now; lines the CPU fetched meanwhile are stale.
+            mmu::invalidate_dcache_range(start, len);
+            result?;
+            lba += (len / BLOCK_SIZE) as u32;
+        }
+        Ok(())
+    }
+
+    /// One command's worth, in the order of Linux's `dw_mci_submit_data_dma` and
+    /// `dw_mci_idmac_start_dma`: the data registers, `FIFOTH`, the DMA interface, the
+    /// descriptors, the IDMAC, then the command.
+    fn transfer_dma(&self, lba: u32, start: usize, length: usize) -> Result<(), Error> {
+        let result = self.run_dma(lba, start, length);
+        stop_dma();
+        mmio::write(FIFOTH, self.fifoth);
+        result
+    }
+
+    fn run_dma(&self, lba: u32, start: usize, length: usize) -> Result<(), Error> {
+        wait(|| mmio::read(STATUS) & STATUS_BUSY == 0)?;
+        reset_ctrl(CTRL_FIFO_RESET)?;
+        mmio::write(BLKSIZ, BLOCK_SIZE as u32);
+        mmio::write(BYTCNT, length as u32);
+        mmio::write(FIFOTH, self.dma_fifoth);
+
+        let count = length.div_ceil(DESCRIPTOR_BYTES);
+        for index in 0..count {
+            let bytes = (length - index * DESCRIPTOR_BYTES).min(DESCRIPTOR_BYTES);
+            let last = index == count - 1;
+            let mut control = DES0_OWN;
+            if index == 0 {
+                control |= DES0_FD;
+            }
+            // `dw_mci_prepare_desc32`: all but the last chained, without their interrupt.
+            control |= if last { DES0_LD } else { DES0_CH | DES0_DIC };
+            let words = &DESCRIPTORS_RING.0[index * DESCRIPTOR_WORDS..][..DESCRIPTOR_WORDS];
+            words[0].store(control, Ordering::Relaxed);
+            words[1].store(bytes as u32, Ordering::Relaxed);
+            words[2].store((start + index * DESCRIPTOR_BYTES) as u32, Ordering::Relaxed);
+            words[3].store(words[DESCRIPTOR_WORDS..].as_ptr() as u32, Ordering::Relaxed);
+        }
+        let ring = DESCRIPTORS_RING.0.as_ptr() as usize;
+        mmu::clean_dcache_range(ring, count * DESCRIPTOR_WORDS * 4);
+
+        mmio::modify(CTRL, 0, CTRL_DMA_ENABLE);
+        reset_ctrl(CTRL_DMA_RESET)?;
+        mmio::modify(BMOD, 0, BMOD_SWRESET);
+        // As Linux enables them; with `CTRL_INT_ENABLE` off none leaves the controller.
+        mmio::write(IDINTEN, IDSTS_NI | IDSTS_RI | IDSTS_TI);
+        mmio::write(IDSTS, IDSTS_ALL);
+        mmio::write(DBADDR, ring as u32);
+        mmio::modify(CTRL, 0, CTRL_USE_IDMAC);
+        mmio::modify(BMOD, 0, BMOD_IDMAC_ENABLE | BMOD_FIXED_BURST);
+        mmio::write(PLDMND, 1);
+
+        let command = if length == BLOCK_SIZE { Command::ReadSingleBlock } else { Command::ReadMultipleBlock };
+        self.command(command, lba)?;
+
+        let mut polls = 0;
+        loop {
+            let status = mmio::read(RINTSTS);
+            let dma = mmio::read(IDSTS);
+            if status & DATA_ERRORS != 0 {
+                return Err(Error::Data(status));
+            }
+            if dma & IDSTS_ERRORS != 0 {
+                return Err(Error::Dma(dma_state()));
+            }
+            if status & INT_DATA_OVER != 0 && dma & IDSTS_RI != 0 {
+                break;
+            }
+            polls += 1;
+            if polls == POLL_LIMIT {
+                return Err(Error::Dma(dma_state()));
+            }
+        }
+        if command == Command::ReadMultipleBlock {
+            wait(|| mmio::read(RINTSTS) & INT_ACD != 0)?;
+        }
+        Ok(())
     }
 
     /// Whether the FIFO is 64 bits wide, rather than 32.
@@ -417,6 +638,40 @@ impl Mmc {
         buffer[done..done + count].copy_from_slice(&word[..count]);
         done + width
     }
+}
+
+/// A DMA buffer: whole blocks, whole cache lines, in DRAM; and an IDMAC with 32-bit
+/// descriptors.
+fn check_dma_buffer(buffer: &[u8]) -> Result<(), Error> {
+    if buffer.is_empty() || !buffer.len().is_multiple_of(BLOCK_SIZE) || buffer.len() > u32::MAX as usize {
+        return Err(Error::BadLength);
+    }
+    let start = buffer.as_ptr() as usize;
+    let line = cpu::dcache_line();
+    let in_dram = start >= soc::DRAM_BASE && start + buffer.len() <= soc::DRAM_NS_END;
+    if !start.is_multiple_of(line) || !buffer.len().is_multiple_of(line) || !in_dram {
+        return Err(Error::BadBuffer);
+    }
+    let hcon = mmio::read(HCON);
+    if (hcon >> HCON_TRANS_MODE_SHIFT) & HCON_TRANS_MODE_MASK != 0 || hcon & HCON_ADDR_64 != 0 {
+        return Err(Error::NoIdmac(hcon));
+    }
+    Ok(())
+}
+
+/// Sets reset bits in `CTRL` and waits for them to clear (`dw_mci_ctrl_reset`).
+fn reset_ctrl(bits: u32) -> Result<(), Error> {
+    mmio::modify(CTRL, 0, bits);
+    wait(|| mmio::read(CTRL) & bits == 0)
+}
+
+/// Takes the controller back from the IDMAC (`dw_mci_idmac_stop_dma`), the DMA interface off,
+/// as [`Mmc::new`] leaves it for polled reads.
+fn stop_dma() {
+    mmio::write(CTRL, (mmio::read(CTRL) & !(CTRL_USE_IDMAC | CTRL_DMA_ENABLE)) | CTRL_DMA_RESET);
+    mmio::write(BMOD, (mmio::read(BMOD) & !(BMOD_IDMAC_ENABLE | BMOD_FIXED_BURST)) | BMOD_SWRESET);
+    // A reset that does not finish: the next transfer's own reset reports it.
+    let _ = wait(|| mmio::read(CTRL) & CTRL_DMA_RESET == 0);
 }
 
 /// Polls `ready` until it holds, or [`POLL_LIMIT`] times.

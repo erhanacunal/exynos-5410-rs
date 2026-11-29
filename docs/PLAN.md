@@ -53,8 +53,8 @@ bootloader left it first, then after our own setup) and has keys for each action
      31 read back; the second start finds it ours;
    - done: `uart_boot` reads `system/wififw.bin`, `wifinv.txt`, `wifi.txt` from USERDATA
      (falling back to the build's copies), `POST /system/<NAME>` saves them, `httpboot.py
-     --system`; all three read back and WiFi joined with them. Next: a `uart_boot` built with
-     `UART_BOOT_BUILT_IN=0` (265 KB, no Broadcom file or network in it), then flashed;
+     --system`; all three read back and WiFi joined with them, also by a `uart_boot` built with
+     `UART_BOOT_BUILT_IN=0` (265 KB, no Broadcom file or network in it), the one to flash;
    - a filesystem to load data from: the 4412 crate has FAT and ext4 readers; which partition
      holds the other project's data: USERDATA, as ext4 (the user's choice).
      On the first run it is formatted as ext4 by this code (the user's decision; it erases

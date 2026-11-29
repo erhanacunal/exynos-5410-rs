@@ -70,6 +70,32 @@ fn levels() {
     }
 }
 
+/// `CMD53` reads of function 0 from address 0, in byte mode, of each length in [`LENGTHS`],
+/// each compared with the same bytes read by `CMD52`. At 4 bits an 8-byte block ends before the
+/// card's response does; a longer one does not.
+fn lengths(card: Sdio) {
+    let mut direct = [0u8; 64];
+    for (i, byte) in direct.iter_mut().enumerate() {
+        *byte = card.read_byte(0, i as u32).unwrap_or(0xEE);
+    }
+    for length in LENGTHS {
+        let mut buffer = [0u8; 64];
+        let result = card.read(0, 0, true, 64, &mut buffer[..length]);
+        let same = buffer[..length] == direct[..length];
+        let late = (1..length).find(|&k| buffer[k..length] == direct[..length - k]);
+        println!(
+            "CMD53 of {:2} bytes: {:x?}, same as CMD52 {}, late by {:?}, first {:x?}",
+            length,
+            result.err(),
+            same,
+            if same { None } else { late },
+            &buffer[..8]
+        );
+    }
+}
+
+const LENGTHS: [usize; 6] = [4, 8, 12, 16, 32, 64];
+
 /// GPC1 samples kept by [`trace`].
 const SAMPLES: usize = 16 * 1024;
 
@@ -115,7 +141,7 @@ fn trace(host: DwMmc) {
 }
 
 /// `DDR200_RDDQS_EN` values tried at 4 bits, 400 kHz: bit 1 is `RXDATA_START_BIT_SEL`.
-const RDDQS: [u32; 4] = [dw_mmc::RDDQS_EN_DEFAULT, dw_mmc::RDDQS_EN_DEFAULT | 2, 0, 2];
+const RDDQS: [u32; 1] = [dw_mmc::RDDQS_EN_DEFAULT];
 
 fn attach(host: DwMmc) {
     println!("--- 1 bit, 12 MHz");
@@ -161,6 +187,7 @@ fn attach_with(host: DwMmc, four_bits: bool, hz: u32, scan: bool, pads: impl Fn(
         Ok(()) => println!("CCCR by CMD53: {:x?}", cccr),
         Err(error) => println!("CCCR by CMD53: {:x?}, buffer {:x?}", error, cccr),
     }
+    lengths(card);
     levels();
     if hz <= 400_000 {
         trace(host);

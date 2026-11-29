@@ -65,6 +65,8 @@ cite its files.
 - `emmc_test/`: reads the eMMC: status, `EXT_CSD`, the GPT, a checksum of each partition's start
 - `wifi_test/`: powers the WiFi chip, starts its SDIO card, loads and starts its firmware (built
   in from the ignored `firmware/wifi/`) and prints the firmware's console; key `a` the bus tests
+- `gpu_test/`: wakes the PowerVR SGX544MP3 (phase G0): `vdd_g3d`, the power domain, VPLL and
+  the GPU's clocks, init script part 1, the MP reset, the master's and each core's ID registers
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART
@@ -468,6 +470,23 @@ core 1 started in 269 us
 - A byte-mode `CMD53` of 64 bytes from function 0 gets no data (its block size is the limit);
   the host then refuses commands until it is reset, which it now does after any failed
   transfer.
+
+`gpu_test` (the PowerVR SGX544MP3, phase G0):
+
+- As SBOOT leaves it: `vdd_g3d` (S2MPS11 BUCK4) on at 1000 mV; the G3D power domain on
+  (`G3D_CONFIGURATION` 7, `STATUS` 0x00060007); VPLL off (`VPLL_CON0` 0x00b00205), `mout_g3d`
+  on CPLL, the `_sub` muxes on the crystal. The master answers: `CORE_ID` 0x01191301 (0x0119,
+  3 cores, system level cache), `CORE_REVISION` 0x00010105 (1.1.5).
+- VPLL started at 350 MHz (P 3, M 175, S 2) and routed undivided: `sclk_g3d_core` 350 MHz.
+- SBOOT leaves `MASTER_CLKGATECTL` (0x4004) at 0: the cores' clocks are off, and any access to a
+  core's registers stops the bus. `libsrv_init.so`'s init script part 1 (`MASTER_CORE` 2,
+  0x4020 = 0x2AA, 0x4004 = 0x2A), which the kernel runs before the reset, turns them on.
+- Then the MP reset as `sgxreset.c` does: all three cores give the same `CORE_ID` and
+  revision as the master; `MASTER_SOFT_RESET` 0, the system cache set; each core's
+  `CLKGATECTL` 0x002aaaaa, `CLKGATECTL2` 0x0a8a8aaa, `BIF_CTRL` 0, `BIF_FAULT` 0.
+- 0x0..0x4000 broadcasts writes to the cores (`CLKGATECTL` written at 0x0 reads back in all
+  three banks); a read there stops the bus. The cores' own registers are at `0x8000 + n *
+  0x4000`.
 
 `pmic_test`:
 

@@ -106,7 +106,8 @@ GPUs took teams years). Phases, each a stopping point:
 - **G0 (days): wake it.** Power domain and clocks as `sec_control_pwr_clk.c` does, reset as
   `sgxreset.c`, read the core ID and revision registers (`EUR_CR_CORE_ID`,
   `EUR_CR_CORE_REVISION`) and the MP core count. Proves the register map and that the GPU is
-  reachable from the Non-secure world.
+  reachable from the Non-secure world. Done (`gpu_test`, `drivers::sgx`, README): 1.1.5, three cores; init
+  script part 1 must come before any access to the cores.
 - **G1 (weeks): look at real traffic.** Get the stock SYSTEM image (the user's choice where
   from), find `pvrsrvinit` and the microkernel in it, and the init scripts; on stock Android,
   dump compiled shaders. Decide from what is there whether G2 is worth it. A `system.img`

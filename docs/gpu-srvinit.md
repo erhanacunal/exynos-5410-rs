@@ -264,8 +264,9 @@ virtual addresses above resolve, and memory for all the buffers.
 ## Next
 
 - Extract the blobs above from the ELF to files (outside the repo) for G2.
-- G0: power, clocks, reset, read `EUR_CR_CORE_ID` (0x20) / `CORE_REVISION` (0x24); this is
-  steps 0 and 3 only, no microkernel.
+- G0 is done (`gpu_test`): measured, part 1 is not optional. SBOOT leaves 0x4004 at 0, the
+  cores' clocks off, and any access to a core's bank stops the bus until part 1 has run.
+  0x0..0x4000 broadcasts writes to all cores and must not be read.
 - The GPU MMU from `mmu.c` and the heaps from `sgxconfig.h`.
 - Disassemble the microkernel's USSE: the encoders in `libusc.so` (`Encode*Instruction`, one
   per opcode, with DWARF) give the bit layout.

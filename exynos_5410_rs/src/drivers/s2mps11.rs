@@ -33,6 +33,12 @@ pub const REG_CTRL1: u8 = 0x0C;
 pub const REG_L1CTRL: u8 = 0x3D;
 /// Number of LDOs.
 pub const LDOS: u8 = 38;
+/// `S2MPS11_REG_B1CTRL1`; for bucks 1 to 4, buck n's control register (mode in bits 6-7, as
+/// an LDO's) is `REG_B1CTRL1 + 2 * (n - 1)` and its voltage register the one after it
+/// (`s2mps11_get_register`, `s2mps11_get_voltage_register`).
+pub const REG_B1CTRL1: u8 = 0x25;
+/// The buck of the GPU's `vdd_g3d` (`board-universal5410-pmic-sec.c`, `s2m_buck4_consumer`).
+pub const BUCK_G3D: u8 = 4;
 
 /// LDO of the SoC's MIPI 1.0 V (`vmipi_1.0v_ap`).
 pub const LDO_MIPI_1V0: u8 = 6;
@@ -86,6 +92,22 @@ pub struct Ldo {
     pub mode: Mode,
     /// The voltage it is set to, in millivolts.
     pub millivolts: u32,
+}
+
+/// The state of one of bucks 1 to 4.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Buck {
+    /// Buck number, 1 to 4.
+    pub number: u8,
+    /// Its control register as read.
+    pub control: u8,
+    /// Its voltage register as read.
+    pub selector: u8,
+    /// Its mode.
+    pub mode: Mode,
+    /// The voltage it is set to, in microvolts: 0.6 V plus 6.25 mV per step
+    /// (`buck_voltage_val1`).
+    pub microvolts: u32,
 }
 
 /// The PMIC.
@@ -148,6 +170,25 @@ impl S2mps11 {
     pub fn ldo(&self, number: u8) -> Result<Ldo, hsi2c::Error> {
         assert!((1..=LDOS).contains(&number));
         Ok(Self::decode_ldo(number, self.read(REG_L1CTRL + number - 1)?))
+    }
+
+    /// The state of buck `number`, 1 to 4. Read only: these supply the SoC's cores, memory
+    /// and GPU, and this crate never writes them.
+    ///
+    /// # Panics
+    ///
+    /// If `number` is out of range.
+    pub fn buck(&self, number: u8) -> Result<Buck, hsi2c::Error> {
+        assert!((1..=4).contains(&number));
+        let mut raw = [0u8; 2];
+        self.read_many(REG_B1CTRL1 + 2 * (number - 1), &mut raw)?;
+        let mode = match raw[0] >> 6 {
+            0 => Mode::Off,
+            1 => Mode::OnWithPwren,
+            2 => Mode::LowPower,
+            _ => Mode::On,
+        };
+        Ok(Buck { number, control: raw[0], selector: raw[1], mode, microvolts: 600_000 + u32::from(raw[1]) * 6250 })
     }
 
     /// Sets LDO `number`'s mode, keeping its voltage (`s2mps11_reg_enable` /

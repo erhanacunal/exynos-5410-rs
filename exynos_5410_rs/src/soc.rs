@@ -52,6 +52,9 @@ pub const PMIC_I2C: usize = 1;
 /// See [`PMIC_I2C`].
 pub const PMIC_ADDRESS: u8 = 0x66;
 
+/// The PowerVR SGX544MP3's registers, 128 KiB. `drivers/gpu/pvr/services4/system/exynos5410/
+/// sysconfig.c:49-50` `SGX544_BASEADDR`, `SGX_REG_SIZE`.
+pub const SGX_BASE: usize = 0x1180_0000;
 /// DesignWare MMC channel 0, the eMMC. `map.h:258` `EXYNOS5_PA_HSMMC(0)` (the 5410's DW MMC
 /// channels take the HSMMC addresses, `dev-dwmci.c:192` `S3C_PA_HSMMC##_channel`).
 pub const MMC0_BASE: usize = 0x1220_0000;

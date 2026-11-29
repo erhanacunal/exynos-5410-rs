@@ -59,6 +59,18 @@ pub enum Mode {
     On,
 }
 
+impl Mode {
+    /// Bits 6-7 of the control register.
+    pub const fn bits(self) -> u8 {
+        match self {
+            Mode::Off => 0,
+            Mode::OnWithPwren => 1,
+            Mode::LowPower => 2,
+            Mode::On => 3,
+        }
+    }
+}
+
 /// The state of one LDO.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ldo {
@@ -132,5 +144,21 @@ impl S2mps11 {
     pub fn ldo(&self, number: u8) -> Result<Ldo, hsi2c::Error> {
         assert!((1..=LDOS).contains(&number));
         Ok(Self::decode_ldo(number, self.read(REG_L1CTRL + number - 1)?))
+    }
+
+    /// Sets LDO `number`'s mode, keeping its voltage (`s2mps11_reg_enable` /
+    /// `_disable`: a read-modify-write of bits 6-7), and returns its state read back.
+    ///
+    /// Switching off an LDO the SoC or the memory runs on stops the phone: only the supplies of
+    /// devices this code drives should be touched. The PMIC keeps the setting through a
+    /// restart of the SoC.
+    ///
+    /// # Panics
+    ///
+    /// If `number` is out of range.
+    pub fn set_ldo_mode(&self, number: u8, mode: Mode) -> Result<Ldo, hsi2c::Error> {
+        let ldo = self.ldo(number)?;
+        self.write(REG_L1CTRL + number - 1, (ldo.raw & 0x3F) | (mode.bits() << 6))?;
+        self.ldo(number)
     }
 }

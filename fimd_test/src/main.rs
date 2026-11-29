@@ -15,6 +15,10 @@
 //! Measured: `f`, `g`, `a` and `z` all show the new buffer at 60 frames per second; the
 //! brightness keys dim the panel down to 10 nit and back.
 //!
+//! Supplies (the PMIC's LDO25 and LDO28): `o` turns the display off with them, `p` on again
+//! with [`display::power_on`], `c` does both with 0.5 s off. The PMIC keeps them off through a
+//! restart: `p` (or holding the power key until the phone restarts) brings them back.
+//!
 //! Brightness: `+` and `-` step through the panel's 54 levels (10 to 300 nit), `l` goes to the
 //! kernel's default (143 nit), all computed from the panel's calibration, read at start.
 //!
@@ -29,7 +33,9 @@ use exynos_5410_rs::drivers::display;
 use exynos_5410_rs::drivers::dsim::{self, Dsim};
 use exynos_5410_rs::drivers::fimd::{self, Framebuffer, Path, Window};
 use exynos_5410_rs::drivers::mct::Mct;
+use exynos_5410_rs::drivers::hsi2c;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
+use exynos_5410_rs::drivers::s2mps11::{self, S2mps11};
 use exynos_5410_rs::drivers::s6e8fa0::{self, Brightness, aid};
 use exynos_5410_rs::{BootArgs, console, mmu, println};
 
@@ -92,6 +98,17 @@ fn mode(label: &str) {
     }
 }
 
+fn supplies(label: &str) {
+    let pmic = S2mps11::new();
+    pmic.bus().init(hsi2c::DEFAULT_SPEED_HZ);
+    for number in [s2mps11::LDO_LCD_1V8, s2mps11::LDO_LCD_2V8] {
+        match pmic.ldo(number) {
+            Ok(ldo) => println!("{}: LDO{} {:#04x} {:?} {} mV", label, number, ldo.raw, ldo.mode, ldo.millivolts),
+            Err(error) => println!("{}: LDO{} read failed: {:?}", label, number, error),
+        }
+    }
+}
+
 fn report(title: &str, path: Path) {
     println!("{} (planned for {:?}, * differs):", title, path);
     for (name, address, planned) in fimd::planned_registers(&fimd::GT_I9500_TIMING, WINDOW, &FB, path) {
@@ -139,6 +156,7 @@ fn main(_args: BootArgs) -> ! {
         println!("  {:10} {:#010x}", name, fimd::ielcd_register(offset));
     }
     mode("as the bootloader left it");
+    supplies("as the bootloader left it");
     let calibration = match s6e8fa0::read_calibration(&Dsim::new()) {
         Ok(c) => {
             println!("calibration: MTP offsets VT..V255 {:?}", c.offsets());
@@ -159,6 +177,7 @@ fn main(_args: BootArgs) -> ! {
     println!("  a everything from reset: DSIM, panel reset and power-on, FIMD (through mDNIe)");
     println!("  z as a, mDNIe bypassed");
     println!("  x display::init (as z, in one call), 143 nit");
+    println!("  o display off with its supplies (LDO25, LDO28), p on again, c off 0.5 s and on");
     println!("  + / - brightness one level up / down, l the kernel's default (143 nit)");
     println!("  m panel power mode, r restart, d download mode");
     let uart = console::uart();
@@ -178,6 +197,28 @@ fn main(_args: BootArgs) -> ! {
                 let begin = mct.micros();
                 let result = display::init(&FB, calibration.as_ref(), level);
                 println!("display::init: {:?} in {} us", result, mct.micros() - begin);
+                mct.delay_ms(100);
+                mode("after");
+                refresh(&mct);
+                square(&FB);
+                continue;
+            }
+            key @ (b'o' | b'p' | b'c') => {
+                if key != b'p' {
+                    println!("display::power_off: {:?}", display::power_off());
+                    supplies("off");
+                    mode("off");
+                    if key == b'o' {
+                        continue;
+                    }
+                    mct.delay_ms(500);
+                }
+                bars(&FB);
+                level = aid::level_for_brightness(143);
+                let begin = mct.micros();
+                let result = display::power_on(&FB, calibration.as_ref(), level);
+                println!("display::power_on: {:?} in {} us", result, mct.micros() - begin);
+                supplies("on");
                 mct.delay_ms(100);
                 mode("after");
                 refresh(&mct);

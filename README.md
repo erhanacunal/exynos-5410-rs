@@ -20,7 +20,8 @@ cite its files.
     of its own, drawing into the window it scans out), the DSI master (bring-up in video mode, DCS writes) and the S6E8FA0 panel
     (reset, power-on and power-off commands, 54 brightness levels computed from its
     calibration as the vendor kernel does)
-  - `drivers::display`: the whole display from reset in one call, with a brightness level
+  - `drivers::display`: the whole display from reset in one call, with a brightness level,
+    and with its PMIC supplies off and on
   - `drivers::{hsi2c, s2mps11}`: the HS-I2C master (polled) and the S2MPS11 PMIC on HS-I2C1
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
@@ -199,7 +200,7 @@ core 1 started in 269 us
   SBOOT's display setup is used; the PMIC supplies are still SBOOT's.
 - Brightness: the 54 levels computed from the panel's MTP dim it from 300 down to 10 nit and
   back. The ELVSS base, the second parameter of `0xB6` read as the kernel does (3-byte DCS
-  read), is 0x0A after SBOOT, so ELVSS goes from 0x0A (300 nit) to 0x19 (105 nit and below).
+  read; `28 0a 00`), is 0x0A after SBOOT, so ELVSS goes from 0x0A (300 nit) to 0x19 (105 nit and below).
 
 `pmic_test`:
 

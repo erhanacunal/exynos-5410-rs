@@ -18,8 +18,9 @@
 //!
 //! Faster takes EPLL ([`with_epll`](DwMmc::with_epll)), as the kernel does for this channel
 //! (`exynos5_mmc_clock_init`; its `exynos_dwmci_clk_rates_for_epll` pairs a 50 MHz card clock
-//! with 100 MHz in): source 7, divided by `CLKDIV_FSYS1` to at most the rate given. EPLL is used
-//! as SBOOT left it, not programmed.
+//! with 100 MHz in): source 7, divided by `CLKDIV_FSYS1` to at most the rate given. SBOOT leaves
+//! EPLL off (`CON0` 0x00b00205), so [`init`](DwMmc::init) starts it at the kernel's 400 MHz
+//! ([`clock::start_epll_400mhz`]) if it is not running.
 //!
 //! Transfers are polled, through the FIFO; no DMA, no interrupts. One core at a time.
 
@@ -303,6 +304,9 @@ impl DwMmc {
         let (source, ratio, pre_ratio) = if self.epll_max_hz == 0 {
             (SOURCE_XXTI, 1, 1)
         } else {
+            if clock::epll_hz() == 0 && !clock::start_epll_400mhz() {
+                return Err(Error::NoEpll(clock::epll_con().0));
+            }
             let epll = clock::epll_hz();
             if epll == 0 {
                 return Err(Error::NoEpll(clock::epll_con().0));

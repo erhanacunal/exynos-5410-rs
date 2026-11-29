@@ -517,7 +517,7 @@ fn firmware(host: DwMmc) -> Option<Bcm4335> {
         "EPLL: CON0 {:#010x}, CON1 {:#010x}, {} Hz into the mux, mout_epll {} Hz",
         con0,
         con1,
-        exynos_5410_rs::clock::pll36xx_hz(con0, con1),
+        exynos_5410_rs::clock::pll2650_hz(con0, con1),
         exynos_5410_rs::clock::epll_hz()
     );
     for (hz, from_epll) in RATES {

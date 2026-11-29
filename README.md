@@ -73,7 +73,8 @@ cite its files.
   or, with WiFi built in, over HTTP
 - `tools/`: `uartboot.py` and `httpboot.py` (senders), `mkbootimg.py` (boot image laid out as the
   stock one),
-  `odintar.py` (Odin `.tar.md5`)
+  `odintar.py` (Odin `.tar.md5`), `sgx_blobs.py` (the GPU's microkernel and PDS programs out of
+  the stock `libsrv_init.so`, into the ignored `firmware/sgx/`)
 
 **Next steps:** [docs/PLAN.md](docs/PLAN.md).
 

@@ -29,7 +29,14 @@ tree) runs the scripts when it powers the GPU up. On bare metal we do both halve
 | `pbUSEProgramTASARestore`, `g_pui32PDSTASARESTORE` | 0x10, 0xac | secondary attribute restore |
 | `aui32ClipperBugVDMStream`, `aui32ClipperBugPDSProgram`, `pbuClipperBugUSEProgram` | 0x28, 0xf0, 0x140 | clear-clip hardware workaround |
 
-The blobs are proprietary; extract them from the phone's own firmware, do not commit them.
+The blobs are proprietary; extract them from the phone's own firmware, do not commit them:
+`python -I tools/sgx_blobs.py <vendor/lib/libsrv_init.so>` writes each to `firmware/sgx/<symbol>.bin`
+(ignored by git) with a `manifest.txt` of sizes and SHA-256s. It finds them by symbol and
+refuses a build whose sizes differ from the table. From this phone's firmware
+(`libsrv_init.so` 177168 bytes, SHA-256 `d1716283…602627d`): `pbuKernelProgram.bin`
+`4c0decb7…7be417c6`. The PDS programs start with their data segment, left zero in the blob
+and patched by `SGXInit` (`INIT_PRIM1`: 16 bytes of zeros, then the code `0x07000185`,
+`0xaf000000`).
 
 ## Memory the microkernel needs
 
@@ -299,7 +306,7 @@ The shared 3D parameters heap is empty (`SUPPORT_PERCONTEXT_PB`).
 
 ## Next
 
-- Extract the blobs above from the ELF to files (outside the repo) for G2.
+- The blobs: done (`tools/sgx_blobs.py`).
 - G0 is done (`gpu_test`): measured, part 1 is not optional. SBOOT leaves 0x4004 at 0, the
   cores' clocks off, and any access to a core's bank stops the bus until part 1 has run.
   0x0..0x4000 broadcasts writes to all cores and must not be read.

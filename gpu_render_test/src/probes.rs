@@ -1,0 +1,227 @@
+//! Probes: pixel programs of constants, each leaving one 32-bit result in pa0 (the pixel's
+//! packed colour), drawn as small flat triangles, 16 to a scene, and read back at one pixel
+//! each: what an instruction does, measured on the GPU, many in one run.
+//!
+//! The values: F32 1.0 0x3f800000, −2.0 0xc0000000, 0.5 0x3f000000, 2.0 0x40000000, 3.0
+//! 0x40400000, 300.0 0x43960000, −3.0 0xc0400000, 1.5 0x3fc00000, 2.5 0x40200000, 1000.0
+//! 0x447a0000, 70000.0 0x47886000, −1.0 0xbf800000; F16 1.0 0x3c00, −2.0 0xc000, 0.5 0x3800,
+//! 2.0 0x4000.
+//!
+//! Measured (docs/gpu-render.md, "Packs"): float to integer rounds to the nearest, ties to
+//! even (1.5 to 2, 2.5 to 2), and saturates; C10 is a signed 10-bit lane, 1.0 = 0xff.
+
+use exynos_5410_rs::drivers::sgx_render::{Depth, Mesh, OwnPixel, Shading, Vertex};
+
+/// A probe: what it tests, its code (constants into r0..r7, the result into pa0), and the
+/// word pa0 should hold.
+pub struct Probe {
+    pub name: &'static str,
+    pub code: &'static str,
+    pub expected: u32,
+}
+
+/// Probes a scene.
+pub const PER_SCENE: usize = 16;
+
+pub const PROBES: [Probe; 31] = [
+    Probe {
+        name: "vpckf16f32 1.0, -2.0 into lanes x, y",
+        code: "limm.skipinv r0, #0x3f800000\nlimm.skipinv r1, #0xc0000000\nlimm.skipinv pa0, #0\nvpckf16f32.skipinv pa0.xy, r0, r2, xyzw",
+        expected: 0xc000_3c00,
+    },
+    Probe {
+        name: "vpckf16f32 1.0 (x) into lane y alone",
+        code: "limm.skipinv r0, #0x3f800000\nlimm.skipinv pa0, #0x55555555\nvpckf16f32.skipinv pa0.y, r0, r2, xxxx",
+        expected: 0x3c00_5555,
+    },
+    Probe {
+        name: "vpckf32f16 lanes x, y: the first float",
+        code: "limm.skipinv r2, #0xc0003c00\nlimm.skipinv r3, #0\nvpckf32f16.skipinv r4.xy, r2, xyzw\nmov.skipinv pa0, r4",
+        expected: 0x3f80_0000,
+    },
+    Probe {
+        name: "vpckf32f16 lanes x, y: the second float",
+        code: "limm.skipinv r2, #0xc0003c00\nlimm.skipinv r3, #0\nvpckf32f16.skipinv r4.xy, r2, xyzw\nmov.skipinv pa0, r5",
+        expected: 0xc000_0000,
+    },
+    Probe {
+        name: "vpckf32f16 lanes z, w (the pair's second register): the first float",
+        code: "limm.skipinv r2, #0\nlimm.skipinv r3, #0x40003800\nvpckf32f16.skipinv r4.xy, r2, zwzw\nmov.skipinv pa0, r4",
+        expected: 0x3f00_0000,
+    },
+    Probe {
+        name: "vpckf32f16 lanes z, w: the second float",
+        code: "limm.skipinv r2, #0\nlimm.skipinv r3, #0x40003800\nvpckf32f16.skipinv r4.xy, r2, zwzw\nmov.skipinv pa0, r5",
+        expected: 0x4000_0000,
+    },
+    Probe {
+        name: "vpcku8f32 unscaled 3.0, 300.0",
+        code: "limm.skipinv r0, #0x40400000\nlimm.skipinv r1, #0x43960000\nlimm.skipinv pa0, #0\nvpcku8f32.skipinv pa0.xy, r0, r2, xyzw",
+        expected: 0x0000_ff03,
+    },
+    Probe {
+        name: "vpcku8f32 unscaled -3.0, 2.5 (to 0; to the even 2)",
+        code: "limm.skipinv r0, #0xc0400000\nlimm.skipinv r1, #0x40200000\nlimm.skipinv pa0, #0\nvpcku8f32.skipinv pa0.xy, r0, r2, xyzw",
+        expected: 0x0000_0200,
+    },
+    Probe {
+        name: "vpcks8f32 scaled -1.0, 1.0",
+        code: "limm.skipinv r0, #0xbf800000\nlimm.skipinv r1, #0x3f800000\nlimm.skipinv pa0, #0\nvpcks8f32.skipinv.scale pa0.xy, r0, r2, xyzw",
+        expected: 0x0000_7f81,
+    },
+    Probe {
+        name: "vpcko8f32 scaled 0.0, 1.0",
+        code: "limm.skipinv r0, #0\nlimm.skipinv r1, #0x3f800000\nlimm.skipinv pa0, #0\nvpcko8f32.skipinv.scale pa0.xy, r0, r2, xyzw",
+        expected: 0x0000_ff80,
+    },
+    Probe {
+        name: "vpcku16f32 unscaled 1000.0, 70000.0",
+        code: "limm.skipinv r0, #0x447a0000\nlimm.skipinv r1, #0x47886000\nlimm.skipinv pa0, #0\nvpcku16f32.skipinv pa0.xy, r0, r2, xyzw",
+        expected: 0xffff_03e8,
+    },
+    Probe {
+        name: "vpcks16f32 unscaled -3.0, 1.5 (to the nearest: 2)",
+        code: "limm.skipinv r0, #0xc0400000\nlimm.skipinv r1, #0x3fc00000\nlimm.skipinv pa0, #0\nvpcks16f32.skipinv pa0.xy, r0, r2, xyzw",
+        expected: 0x0002_fffd,
+    },
+    Probe {
+        name: "vpcku16f32 scaled 0.5, 1.0",
+        code: "limm.skipinv r0, #0x3f000000\nlimm.skipinv r1, #0x3f800000\nlimm.skipinv pa0, #0\nvpcku16f32.skipinv.scale pa0.xy, r0, r2, xyzw",
+        expected: 0xffff_8000,
+    },
+    Probe {
+        name: "vpcks16f32 scaled -1.0, 0.5",
+        code: "limm.skipinv r0, #0xbf800000\nlimm.skipinv r1, #0x3f000000\nlimm.skipinv pa0, #0\nvpcks16f32.skipinv.scale pa0.xy, r0, r2, xyzw",
+        expected: 0x4000_8001,
+    },
+    Probe {
+        name: "vpckf32u16 lane x of 0x000303e8",
+        code: "limm.skipinv r2, #0x000303e8\nvpckf32u16.skipinv r4.x, r2, xxxx\nmov.skipinv pa0, r4",
+        expected: 0x447a_0000,
+    },
+    Probe {
+        name: "vpckf32u16 lane y of 0x000303e8",
+        code: "limm.skipinv r2, #0x000303e8\nvpckf32u16.skipinv r4.x, r2, yyyy\nmov.skipinv pa0, r4",
+        expected: 0x4040_0000,
+    },
+    Probe {
+        name: "vpckf32s16 0xfffd",
+        code: "limm.skipinv r2, #0x0000fffd\nvpckf32s16.skipinv r4.x, r2, xxxx\nmov.skipinv pa0, r4",
+        expected: 0xc040_0000,
+    },
+    Probe {
+        name: "vpckf32s8 scaled 0x81",
+        code: "limm.skipinv r2, #0x00007f81\nvpckf32s8.skipinv.scale r4.x, r2, xxxx\nmov.skipinv pa0, r4",
+        expected: 0xbf80_0000,
+    },
+    Probe {
+        name: "vpckf32o8 scaled 0x80",
+        code: "limm.skipinv r2, #0x00000080\nvpckf32o8.skipinv.scale r4.x, r2, xxxx\nmov.skipinv pa0, r4",
+        expected: 0x0000_0000,
+    },
+    Probe {
+        name: "vpcku8u8 0x44332211 by yxyx",
+        code: "limm.skipinv r2, #0x44332211\nlimm.skipinv pa0, #0\nvpcku8u8.skipinv pa0, r2, yxyx",
+        expected: 0x1122_1122,
+    },
+    Probe {
+        name: "vpcku8u16 0x0045, 0x0123",
+        code: "limm.skipinv r2, #0x01230045\nlimm.skipinv pa0, #0\nvpcku8u16.skipinv pa0.xy, r2, xyxy",
+        expected: 0x0000_ff45,
+    },
+    Probe {
+        name: "vpcku8s16 -5, 300",
+        code: "limm.skipinv r2, #0x012cfffb\nlimm.skipinv pa0, #0\nvpcku8s16.skipinv pa0.xy, r2, xyxy",
+        expected: 0x0000_ff00,
+    },
+    Probe {
+        name: "vpcks16u8 0xf0 into lane x",
+        code: "limm.skipinv r2, #0x000000f0\nlimm.skipinv pa0, #0x55555555\nvpcks16u8.skipinv pa0.x, r2, xxxx",
+        expected: 0x5555_00f0,
+    },
+    Probe {
+        name: "vpckc10f32 scaled 1.0, 0.5 (10-bit lanes, 1.0 is 0xff)",
+        code: "limm.skipinv r0, #0x3f800000\nlimm.skipinv r1, #0x3f000000\nlimm.skipinv pa0, #0\nvpckc10f32.skipinv.scale pa0.xy, r0, r2, xyzw",
+        expected: 0x0002_00ff,
+    },
+    Probe {
+        name: "vpckf32c10 scaled 0x3ff (signed: -1/255)",
+        code: "limm.skipinv r2, #0x000003ff\nlimm.skipinv r3, #0\nvpckf32c10.skipinv.scale r4.x, r2, xxxx\nmov.skipinv pa0, r4",
+        expected: 0xbb80_8081,
+    },
+    Probe {
+        name: "vpckf16u8 scaled 0xff, 0x80",
+        code: "limm.skipinv r2, #0x000080ff\nlimm.skipinv pa0, #0\nvpckf16u8.skipinv.scale pa0.xy, r2, xyzw",
+        expected: 0x3804_3c00,
+    },
+    Probe {
+        name: "vpcku8f16 scaled 0.5, 1.0",
+        code: "limm.skipinv r2, #0x3c003800\nlimm.skipinv r3, #0\nlimm.skipinv pa0, #0\nvpcku8f16.skipinv.scale pa0.xy, r2, xyzw",
+        expected: 0x0000_ff80,
+    },
+    Probe {
+        name: "vpckf16f16 lanes swapped",
+        code: "limm.skipinv r2, #0xc0003c00\nlimm.skipinv r3, #0\nlimm.skipinv pa0, #0\nvpckf16f16.skipinv pa0.xy, r2, yxzw",
+        expected: 0x3c00_c000,
+    },
+    Probe {
+        name: "vpckf32c10 scaled 0x0ff (1.0)",
+        code: "limm.skipinv r2, #0x000000ff\nlimm.skipinv r3, #0\nvpckf32c10.skipinv.scale r4.x, r2, xxxx\nmov.skipinv pa0, r4",
+        expected: 0x3f80_0000,
+    },
+    Probe {
+        name: "vpckf32c10 scaled 0x200 (the least: -2.0, not -512/255)",
+        code: "limm.skipinv r2, #0x00000200\nlimm.skipinv r3, #0\nvpckf32c10.skipinv.scale r4.x, r2, xxxx\nmov.skipinv pa0, r4",
+        expected: 0xc000_0000,
+    },
+    Probe {
+        name: "vpckc10f32 scaled -1.0 (-255 in 10 bits)",
+        code: "limm.skipinv r0, #0xbf800000\nlimm.skipinv pa0, #0\nvpckc10f32.skipinv.scale pa0.x, r0, r2, xyzw",
+        expected: 0x0000_0301,
+    },
+];
+
+/// Where probe `k` of a scene is drawn: a cell of a 4 × 4 grid, the triangle's centre.
+fn centre(k: usize) -> (u32, u32) {
+    (135 + 270 * (k % 4) as u32, 240 + 480 * (k / 4) as u32)
+}
+
+/// The pixel each probe is read at: inside its triangle, clear of its edges.
+pub fn pixel(k: usize) -> (u32, u32) {
+    let (x, y) = centre(k);
+    (x, y - 80)
+}
+
+/// The triangles of probes `first..first + n` (at most [`PER_SCENE`]), to `f` as meshes.
+pub fn with_meshes<R>(first: usize, n: usize, f: impl FnOnce(&[Mesh]) -> R) -> R {
+    let zero = Vertex { x: 0.0, y: 0.0, z: 0.5, colour: 0, u: 0.0, v: 0.0 };
+    let mut vertices = [[zero; 3]; PER_SCENE];
+    for (k, slot) in vertices.iter_mut().enumerate().take(n) {
+        let (x, y) = centre(k);
+        let (x, y) = (x as f32, y as f32);
+        let at = |x, y| Vertex { x, y, ..zero };
+        *slot = [at(x - 110.0, y - 150.0), at(x + 110.0, y - 150.0), at(x, y + 150.0)];
+    }
+    let mesh = |k: usize| Mesh {
+        vertices: &vertices[k],
+        indices: &[0, 1, 2],
+        shading: Shading::Flat,
+        viewport: None,
+        depth: Depth::OFF,
+        transform: None,
+        colour: None,
+        texture: None,
+        modulate: false,
+        own: Some(OwnPixel::Probe((first + k) as u8)),
+    };
+    let mut meshes = [mesh(0); PER_SCENE];
+    for (k, slot) in meshes.iter_mut().enumerate().take(n) {
+        *slot = mesh(k);
+    }
+    f(&meshes[..n])
+}
+
+/// The packed colour pa0 held, from the framebuffer's pixel: the PBE swaps bytes 0 and 2.
+pub fn pa0(pixel: u32) -> u32 {
+    (pixel & 0xFF00_FF00) | (pixel >> 16 & 0xFF) | (pixel & 0xFF) << 16
+}

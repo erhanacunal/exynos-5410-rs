@@ -37,12 +37,12 @@ pub enum Op {
     Vlog,
     /// `vexp d, s`: 2^s.
     Vexp,
-    /// `vpcku8f32 d, a, b, swizzle`: four floats (x, y of the pair `a`, z, w of `b`) to the
-    /// bytes of `d`; with `.scale`, 0.0..1.0 to 0..255.
-    Vpcku8f32,
-    /// `vpckf32u8 d, s, swizzle`: bytes of `s` to floats in `d`, one a lane written, the
-    /// swizzle picking each lane's byte; with `.scale`, 0..255 to 0.0..1.0.
-    Vpckf32u8,
+    /// `vpck<d><s> d, s, swizzle` (`vpcku8f32 d, a, b, swizzle` from F32, which reads two
+    /// pairs: x, y of `a`, z, w of `b`): the lanes of `s` in format `s`, picked by the
+    /// swizzle, converted to format `d` into the lanes of `d` the mask writes. With `.scale`
+    /// (between an integer format and a float), the integer range is 0.0..1.0 (−1.0..1.0
+    /// signed). Only the pairs [`PackFormat::pairs`] lists.
+    Vpck(PackFormat, PackFormat),
     /// `smp1d d, coord, state, drc`: a texture sample.
     Smp1d,
     /// `smp2d d, coord, state, drc`.
@@ -155,59 +155,74 @@ impl Op {
         )
     }
 
-    /// All of them, in order.
-    pub const ALL: [Op; 50] = [
-        Op::Mov,
-        Op::Limm,
-        Op::Vmad,
-        Op::Vmul,
-        Op::Vadd,
-        Op::Vfrc,
-        Op::Vdsx,
-        Op::Vdsy,
-        Op::Vmin,
-        Op::Vmax,
-        Op::Vdp,
-        Op::Vrcp,
-        Op::Vrsq,
-        Op::Vlog,
-        Op::Vexp,
-        Op::Vpcku8f32,
-        Op::Vpckf32u8,
-        Op::Smp1d,
-        Op::Smp2d,
-        Op::Smp3d,
-        Op::Smp1dbias,
-        Op::Smp2dbias,
-        Op::Smp3dbias,
-        Op::Smp1dreplace,
-        Op::Smp2dreplace,
-        Op::Smp3dreplace,
-        Op::Smp1dgrad,
-        Op::Smp2dgrad,
-        Op::Smp3dgrad,
-        Op::Wdf,
-        Op::Phas,
-        Op::Emitstate,
-        Op::Emitvertex,
-        Op::Br,
-        Op::Ba,
-        Op::And,
-        Op::Or,
-        Op::Xor,
-        Op::Shl,
-        Op::Shr,
-        Op::Asr,
-        Op::Rol,
-        Op::Ima16,
-        Op::Imae,
-        Op::Iadd16,
-        Op::Isub16,
-        Op::Imul16,
-        Op::Iaddu16,
-        Op::Isubu16,
-        Op::Imulu16,
-    ];
+    /// How many: 48, and the 54 packs.
+    pub const COUNT: usize = 48 + PackFormat::PAIRS.len();
+
+    /// All of them, in order (the packs as [`PackFormat::PAIRS`] lists them).
+    pub const ALL: [Op; Op::COUNT] = {
+        const PLAIN: [Op; 48] = [
+            Op::Mov,
+            Op::Limm,
+            Op::Vmad,
+            Op::Vmul,
+            Op::Vadd,
+            Op::Vfrc,
+            Op::Vdsx,
+            Op::Vdsy,
+            Op::Vmin,
+            Op::Vmax,
+            Op::Vdp,
+            Op::Vrcp,
+            Op::Vrsq,
+            Op::Vlog,
+            Op::Vexp,
+            Op::Smp1d,
+            Op::Smp2d,
+            Op::Smp3d,
+            Op::Smp1dbias,
+            Op::Smp2dbias,
+            Op::Smp3dbias,
+            Op::Smp1dreplace,
+            Op::Smp2dreplace,
+            Op::Smp3dreplace,
+            Op::Smp1dgrad,
+            Op::Smp2dgrad,
+            Op::Smp3dgrad,
+            Op::Wdf,
+            Op::Phas,
+            Op::Emitstate,
+            Op::Emitvertex,
+            Op::Br,
+            Op::Ba,
+            Op::And,
+            Op::Or,
+            Op::Xor,
+            Op::Shl,
+            Op::Shr,
+            Op::Asr,
+            Op::Rol,
+            Op::Ima16,
+            Op::Imae,
+            Op::Iadd16,
+            Op::Isub16,
+            Op::Imul16,
+            Op::Iaddu16,
+            Op::Isubu16,
+            Op::Imulu16,
+        ];
+        let mut all = [Op::Mov; Op::COUNT];
+        let mut k = 0;
+        while k < 48 {
+            all[k] = PLAIN[k];
+            k += 1;
+        }
+        while k < Op::COUNT {
+            let (d, s) = PackFormat::PAIRS[k - 48];
+            all[k] = Op::Vpck(d, s);
+            k += 1;
+        }
+        all
+    };
 
     /// The mnemonic.
     pub const fn name(self) -> &'static str {
@@ -227,8 +242,7 @@ impl Op {
             Op::Vrsq => "vrsq",
             Op::Vlog => "vlog",
             Op::Vexp => "vexp",
-            Op::Vpcku8f32 => "vpcku8f32",
-            Op::Vpckf32u8 => "vpckf32u8",
+            Op::Vpck(d, s) => VPCK_NAMES[d as usize][s as usize],
             Op::Smp1d => "smp1d",
             Op::Smp2d => "smp2d",
             Op::Smp3d => "smp3d",
@@ -286,8 +300,8 @@ impl Op {
             | Op::Vmax
             | Op::Vdp => &[Dest, VecSrc, VecSrc],
             Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => &[Dest, CompSrc],
-            Op::Vpcku8f32 => &[Dest, Src, Src, Swizzle],
-            Op::Vpckf32u8 => &[Dest, Src, Swizzle],
+            Op::Vpck(_, PackFormat::F32) => &[Dest, Src, Src, Swizzle],
+            Op::Vpck(..) => &[Dest, Src, Swizzle],
             Op::Smp1d | Op::Smp2d | Op::Smp3d => &[Dest, Src, Src, Drc],
             Op::Smp1dbias
             | Op::Smp2dbias
@@ -331,8 +345,8 @@ impl Op {
     }
 
     /// The write mask when the text gives none: the two single-precision lanes of the vector
-    /// instructions, one component for the complex ones, four bytes for a pack, two floats for
-    /// an unpack.
+    /// instructions, one component for the complex ones, four lanes for a pack to bytes or C10,
+    /// two for one to 16 bits or floats.
     pub const fn default_mask(self) -> u8 {
         match self {
             Op::Vmad
@@ -345,12 +359,116 @@ impl Op {
             | Op::Vmax
             | Op::Vdp => 0b11,
             Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => 0b01,
-            Op::Vpcku8f32 => 0b1111,
-            Op::Vpckf32u8 => 0b11,
+            Op::Vpck(PackFormat::U8 | PackFormat::S8 | PackFormat::O8 | PackFormat::C10, _) => 0b1111,
+            Op::Vpck(..) => 0b11,
             _ => 0,
         }
     }
 }
+
+/// A pack's data format, as the encoding numbers them (the destination's at w1[8:6], the
+/// source's at w1[11:9]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackFormat {
+    /// Unsigned bytes.
+    U8,
+    /// Signed bytes.
+    S8,
+    /// Offset bytes (a byte less 128).
+    O8,
+    /// Unsigned 16 bits.
+    U16,
+    /// Signed 16 bits.
+    S16,
+    /// Half precision.
+    F16,
+    /// Single precision.
+    F32,
+    /// Fixed point of 10 bits (the C10 colour format).
+    C10,
+}
+
+impl PackFormat {
+    /// Every (destination, source) pair there is an instruction for, in libusc's order.
+    pub const PAIRS: [(PackFormat, PackFormat); 54] = [
+        (PackFormat::U8, PackFormat::U8),
+        (PackFormat::U8, PackFormat::S8),
+        (PackFormat::U8, PackFormat::O8),
+        (PackFormat::U8, PackFormat::U16),
+        (PackFormat::U8, PackFormat::S16),
+        (PackFormat::U8, PackFormat::F16),
+        (PackFormat::U8, PackFormat::F32),
+        (PackFormat::S8, PackFormat::U8),
+        (PackFormat::S8, PackFormat::S8),
+        (PackFormat::S8, PackFormat::O8),
+        (PackFormat::S8, PackFormat::U16),
+        (PackFormat::S8, PackFormat::S16),
+        (PackFormat::S8, PackFormat::F16),
+        (PackFormat::S8, PackFormat::F32),
+        (PackFormat::O8, PackFormat::U8),
+        (PackFormat::O8, PackFormat::S8),
+        (PackFormat::O8, PackFormat::O8),
+        (PackFormat::O8, PackFormat::U16),
+        (PackFormat::O8, PackFormat::S16),
+        (PackFormat::O8, PackFormat::F16),
+        (PackFormat::O8, PackFormat::F32),
+        (PackFormat::U16, PackFormat::U8),
+        (PackFormat::U16, PackFormat::S8),
+        (PackFormat::U16, PackFormat::O8),
+        (PackFormat::U16, PackFormat::U16),
+        (PackFormat::U16, PackFormat::S16),
+        (PackFormat::U16, PackFormat::F16),
+        (PackFormat::U16, PackFormat::F32),
+        (PackFormat::S16, PackFormat::U8),
+        (PackFormat::S16, PackFormat::S8),
+        (PackFormat::S16, PackFormat::O8),
+        (PackFormat::S16, PackFormat::U16),
+        (PackFormat::S16, PackFormat::S16),
+        (PackFormat::S16, PackFormat::F16),
+        (PackFormat::S16, PackFormat::F32),
+        (PackFormat::F16, PackFormat::U8),
+        (PackFormat::F16, PackFormat::S8),
+        (PackFormat::F16, PackFormat::O8),
+        (PackFormat::F16, PackFormat::U16),
+        (PackFormat::F16, PackFormat::S16),
+        (PackFormat::F16, PackFormat::F16),
+        (PackFormat::F16, PackFormat::F32),
+        (PackFormat::F16, PackFormat::C10),
+        (PackFormat::F32, PackFormat::U8),
+        (PackFormat::F32, PackFormat::S8),
+        (PackFormat::F32, PackFormat::O8),
+        (PackFormat::F32, PackFormat::U16),
+        (PackFormat::F32, PackFormat::S16),
+        (PackFormat::F32, PackFormat::F16),
+        (PackFormat::F32, PackFormat::F32),
+        (PackFormat::F32, PackFormat::C10),
+        (PackFormat::C10, PackFormat::F16),
+        (PackFormat::C10, PackFormat::F32),
+        (PackFormat::C10, PackFormat::C10),
+    ];
+
+    /// The encoding's number.
+    pub const fn code(self) -> u32 {
+        self as u32
+    }
+
+    /// F16 or F32.
+    pub const fn is_float(self) -> bool {
+        matches!(self, PackFormat::F16 | PackFormat::F32)
+    }
+}
+
+/// `vpck<d><s>`, by destination and source format ("" where there is none).
+const VPCK_NAMES: [[&str; 8]; 8] = [
+    ["vpcku8u8", "vpcku8s8", "vpcku8o8", "vpcku8u16", "vpcku8s16", "vpcku8f16", "vpcku8f32", ""],
+    ["vpcks8u8", "vpcks8s8", "vpcks8o8", "vpcks8u16", "vpcks8s16", "vpcks8f16", "vpcks8f32", ""],
+    ["vpcko8u8", "vpcko8s8", "vpcko8o8", "vpcko8u16", "vpcko8s16", "vpcko8f16", "vpcko8f32", ""],
+    ["vpcku16u8", "vpcku16s8", "vpcku16o8", "vpcku16u16", "vpcku16s16", "vpcku16f16", "vpcku16f32", ""],
+    ["vpcks16u8", "vpcks16s8", "vpcks16o8", "vpcks16u16", "vpcks16s16", "vpcks16f16", "vpcks16f32", ""],
+    ["vpckf16u8", "vpckf16s8", "vpckf16o8", "vpckf16u16", "vpckf16s16", "vpckf16f16", "vpckf16f32", "vpckf16c10"],
+    ["vpckf32u8", "vpckf32s8", "vpckf32o8", "vpckf32u16", "vpckf32s16", "vpckf32f16", "vpckf32f32", "vpckf32c10"],
+    ["", "", "", "", "", "vpckc10f16", "vpckc10f32", "vpckc10c10"],
+];
 
 /// How a texture sample picks its level of detail (its mip-map level).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

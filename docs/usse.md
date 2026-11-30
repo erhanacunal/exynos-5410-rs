@@ -12,7 +12,7 @@ under Unicorn and changing one thing at a time, and is checked against it contin
 | Where | What |
 |---|---|
 | `exynos_5410_usse/` | The assembler: instructions (`Inst`, `Op`, `Operand`), `encode` to two words, text `parse` and printing, `assemble` of a whole program; `useasm::lower` gives the `USE_INST` libusc takes. `no_std`, no allocator: it runs on the phone too (`drivers::usse` re-exports it). |
-| `exynos_5410_usse/tests/` | Host tests: `libusc_vectors.txt` (2311 random instructions both assemblers agreed on, as `text ; words`) and the words the first GPU programs were written with. No blob or Python needed. |
+| `exynos_5410_usse/tests/` | Host tests: `libusc_vectors.txt` (5365 random instructions both assemblers agreed on, as `text ; words`) and the words the first GPU programs were written with. No blob or Python needed. |
 | `tools/blob_emu.py` | Loads a stock ARM blob at 0x10000 (Ghidra's base), applies its relocations, stubs its imports, calls its functions. |
 | `tools/libusc.py` | The oracle: `UseAssembleInstruction` for the SGX544 revision 0x73 core description, as a library or a line server (`--serve`). A rejection names the check's address. |
 | `tools/usse_probe.py` | Finds where fields go: changes each flag bit, register number bit, type, argument flag and index of an instruction in turn and prints the bits of the words that change (`--map` compact). |
@@ -164,17 +164,29 @@ pn 3).
 - **Complex** (00110): `vrcp`, `vrsq`, `vlog`, `vexp` at w1[10:9]; dest w0[27:21] and src slot 1
   w0[13:7] (7-bit pair fields); the component w1[4:3]; mask (x 1, y 2) w0[1:0]; −s w1[5], |s|
   w1[6]; repeat − 1 w1[15:12].
-- **`vpcku8f32`** (01000): dest w0[27:21] (not a pair), a slot 1 w0[13:8], b slot 2 w0[6:1], the
-  byte mask w1[5:2], source format F32 6 << 9, scale w0[18]. Four select slots: 0 (w0[0],
-  w0[7]), 1 w0[17:16], 2 w0[15:14], 3 w0[20:19]. Scaled, each written byte's select is in its
-  own slot. Not scaled, the written bytes' selects are in consecutive slots, three bytes are
-  rejected, and with four the third and fourth must repeat the first two (`abab`).
-- **`vpckf32u8`** d, s, swizzle (libusc's VPCKF32U8, 345, three arguments): the pack's encoding
-  with the formats the other way (destination F32 6 << 6, source U8 0 at w1[11:9]). Two floats
-  an instruction: mask x, y or both (w1[5:2] as 1..3), into d and d + 1. One source, any
-  register: its number halved in slot 1's pair field w0[13:8], the low bit at w0[7]; slot 2 is
-  the immediate 0 (bank bits as for an immediate, w1[16] set), its number field w0[6:1] lane 0's
-  select's high bit. Unscaled, only the mask x is accepted.
+- **The packs** (01000, `EncodeVecPackInstruction`; libusc's `VPCK*`, 302–355):
+  `vpck<d><s> d, s, swizzle`, from F32 `vpck<d>f32 d, a, b, swizzle`. The formats U8 0, S8 1,
+  O8 2, U16 3, S16 4, F16 5, F32 6, C10 7: the destination's at w1[8:6], the source's at
+  w1[11:9]. There are 54 pairs: to U8, S8, O8, U16 or S16 from any but C10; to F16 or F32 from
+  any; to C10 from F16, F32 or C10. Dest w0[27:21] (32 bits, not a pair), mask w1[5:2];
+  long predicate w1[26:24], skip-invalid w1[23], no-schedule w1[22], `.f2` w1[20], end
+  w1[18], repeat − 1 w1[15:12] (up to 16). `.scale` w0[18], only between an integer format
+  (C10 counts as one) and a float.
+  The sources: from F32 two pairs, x, y from slot 1 (w0[13:8]), z, w from slot 2 (w0[6:1]);
+  from F16 or C10 one pair in slot 1 (w0[13:8]), its two registers' halves or lanes x, y, z,
+  w; from an integer format one register in slot 1 (w0[13:7]), lanes x, y only from 16 bits.
+  With one source, slot 2 is the immediate 0 (w0[29], w1[16]).
+  The selects (the swizzle, x..w each): slot 0 w0[1:0] (from F32 w0[0] and w0[7]), 1
+  w0[17:16], 2 w0[15:14], 3 w0[20:19]. **Sparse** (float to float, a float and C10, U8 and a
+  float with `.scale`): each written lane's select in its own slot, any mask (to F32 lanes x
+  and y). **Otherwise** the written lanes' selects in consecutive slots, two at most: to U8,
+  S8, O8 or C10 any mask but three lanes, and four only if the third and fourth selects repeat
+  the first two (`abab`); to U16, S16 or F16 lanes x and y; to F32 lane x alone. To F32 the
+  lanes are registers d and d + 1; to 16 bits, halves; to bytes, bytes; to C10, 10 bits each.
+  Measured on the GPU (docs/gpu-render.md, "Packs"): float to integer rounds to the nearest,
+  ties to even, and saturates; C10 is a signed 10-bit lane with 1.0 = 0xff.
+  libusc's older `PCK*` and `UNPCK*` (20–78, `EncodePackInstruction`) are for cores without
+  the vector unit: it rejects them when the core `SupportsVEC34`, as this one does.
 - **Samples** (11100): `smp1d/2d/3d` and their `bias`, `replace` and `grad` forms (libusc's
   `SMP*D`, `SMP*DBIAS`, `SMP*DREPLACE`, `SMP*DGRAD`, opcodes 111–122): `smp2dbias d, coord,
   state, lod, drc`. Dest w0[27:21] (temp, or primary w1[7]); coord pair w0[20:14] with its bank
@@ -251,7 +263,7 @@ pn 3).
 - Not covered yet: dual issue, the branches' other flags (above), labels resolved by libusc
   (its fixups: the oracle answers every label at once),
   the integer instructions above and `ima8`, `ima32`, `adif`, the 8-bit and 32-bit
-  shorthands (`iadd8`, `isub32`), the other packs and unpacks, data formats other than F32
+  shorthands (`iadd8`, `isub32`), the packs' internal registers (`i0`..), data formats other than F32
   (but a sample's coordinates), index registers, globals and internal
   registers. libusc also lets a sample write r124–r127, which `encode` refuses.
 

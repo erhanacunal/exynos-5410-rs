@@ -6,7 +6,7 @@
 //! second word.
 
 use crate::isa::{
-    Bank, Chan, Format, Half, Inst, Mods, Op, Operand, Pred, SampleMode, Swizzle, Test,
+    Bank, Chan, Format, Half, Inst, Mods, Op, Operand, PackFormat, Pred, SampleMode, Swizzle, Test,
 };
 
 /// Why an instruction cannot be encoded.
@@ -60,7 +60,7 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
             vec2(i)
         }
         Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => vcomplex(i),
-        Op::Vpcku8f32 | Op::Vpckf32u8 => vpck(i),
+        Op::Vpck(d, s) => vpck(i, d, s),
         Op::Smp1d
         | Op::Smp2d
         | Op::Smp3d
@@ -949,7 +949,21 @@ fn vcomplex(i: &Inst) -> R<[u32; 2]> {
     Ok([w0, w1])
 }
 
-fn vpck(i: &Inst) -> R<[u32; 2]> {
+/// The packs (`EncodeVecPackInstruction`). Which lanes the mask may write, and where each
+/// written lane's select goes, depend on the formats:
+///
+/// - sparse (float to float, a float and C10, U8 and a float scaled): each lane's select in
+///   its own slot, any mask (to F32 at most x and y);
+/// - otherwise the written lanes' selects in consecutive slots, two at most: to bytes or C10
+///   any mask but three lanes, four repeating the first two (`abab`); to 16 bits or F16
+///   lanes x and y; to F32 x alone.
+///
+/// The select slots: 0 w0[1:0] (from F32 w0[0] and w0[7]), 1 w0[17:16], 2 w0[15:14], 3
+/// w0[20:19]. From F32 two pairs in slots 1 and 2; from F16 or C10 one pair in slot 1; from
+/// an integer format one register in slot 1. Without a second source, slot 2 is the
+/// immediate 0.
+fn vpck(i: &Inst, df: PackFormat, sf: PackFormat) -> R<[u32; 2]> {
+    use PackFormat::*;
     only(
         i,
         Mods::SKIPINV
@@ -960,96 +974,99 @@ fn vpck(i: &Inst) -> R<[u32; 2]> {
         Preds::Long,
         16,
     )?;
-    // vpckf32u8 has one source, in slot 1; slot 2 holds the immediate 0, its number field
-    // the high bit of lane 0's select (probed against libusc).
-    let unpack = i.op == Op::Vpckf32u8;
-    let zero = Operand::imm(0);
-    let (d, a, b, s) = if unpack {
-        (&i.args[0], &i.args[1], &zero, &i.args[2])
-    } else {
-        (&i.args[0], &i.args[1], &i.args[2], &i.args[3])
+    let scale = i.mods.has(Mods::SCALE);
+    if scale && df.is_float() == sf.is_float() {
+        return err(".scale: between an integer format and a float only");
+    }
+    let d = &i.args[0];
+    let mask = d.mask as u32;
+    if mask == 0 || mask > 0xF {
+        return at(0, err("mask: the lanes written"));
+    }
+    let integer = if df.is_float() { sf } else { df };
+    let sparse = (df.is_float() && sf.is_float())
+        || (df.is_float() != sf.is_float() && (integer == C10 || (integer == U8 && scale)));
+    let (lanes, replicate) = match (sparse, df) {
+        (true, F32) => (2, false),
+        (true, _) => (4, false),
+        (false, F32) => (1, false),
+        (false, U16 | S16 | F16) => (2, false),
+        (false, _) => (4, true),
     };
-    if unpack && !i.mods.has(Mods::SCALE) && d.mask != 1 {
-        return at(0, err("vpckf32u8 without .scale: lane x alone"));
+    let count = mask.count_ones();
+    let highest = 31 - mask.leading_zeros();
+    if replicate && count == 3 {
+        return at(0, err("mask: one, two or four lanes, not three"));
     }
-    if unpack && !(1..=3).contains(&d.mask) {
-        return at(0, err("mask: x, y or both (two floats an instruction)"));
+    if !replicate && (highest >= lanes || (!sparse && count > 2)) {
+        return at(0, err("mask: a lane this pack cannot write"));
     }
-    if d.mask == 0 || d.mask > 0xF {
-        return at(0, err("mask: the bytes written"));
-    }
-    at(1, plain(a))?;
-    at(2, plain(b))?;
     let dn = at(0, number(d, 7, false))?;
     let db = at(0, dest_bank(d))?;
-    // The unpack's source is any register (or immediate): its number halved in the pair
-    // field, the low bit at w0[7] (which the pack gives lane 0's select).
-    let (an, odd) = if unpack {
-        let n = at(1, number(a, 7, false))?;
-        (n >> 1, n & 1)
+    // The sources: pairs from F16, F32 and C10, a register from the integer formats.
+    let zero = Operand::imm(0);
+    let pair = matches!(sf, F16 | F32 | C10);
+    let (a, b, s_at) = if sf == F32 {
+        (&i.args[1], &i.args[2], 3)
     } else {
-        (at(1, number(a, 6, true))?, 0)
+        (&i.args[1], &zero, 2)
+    };
+    at(1, plain(a))?;
+    at(2, plain(b))?;
+    let an = if pair {
+        at(1, number(a, 6, true))? << 8
+    } else {
+        at(1, number(a, 7, false))? << 7
     };
     let (a0, a1) = at(1, slot1(a, true))?;
     let bn = at(2, number(b, 6, true))?;
     let (b0, b1) = at(2, slot2(b, true))?;
-    let sw_at = if unpack { 2 } else { 3 };
+    let s = &i.args[s_at];
     if s.bank != Bank::Swizzle {
-        return at(sw_at, err("a swizzle is wanted"));
+        return at(s_at, err("a swizzle is wanted"));
     }
-    let sw = Swizzle(s.num as u16);
-    // Scaled, each written byte's select in its own slot; not scaled, the written bytes'
-    // selects in consecutive slots, of which there are two: the third and fourth repeat the
-    // first and second.
-    let scale = i.mods.has(Mods::SCALE);
-    let mut l = [0u32; 4];
+    let sw = s.num;
+    if replicate && mask == 0xF && (sw & 7 != sw >> 6 & 7 || sw >> 3 & 7 != sw >> 9 & 7) {
+        return at(s_at, err("four lanes: the third and fourth repeat the first two selects"));
+    }
+    let mut slots = [0u32; 4];
     let mut k = 0;
     for ch in 0..4 {
-        if d.mask >> ch & 1 != 0 {
-            let sel = sw.lane(ch) as u32;
-            if sel > 3 {
-                return at(sw_at, err("swizzle: x, y, z or w in each lane written"));
-            }
-            l[if scale { ch } else { k }] = sel;
-            k += 1;
+        if mask >> ch & 1 == 0 {
+            continue;
         }
+        let sel = sw >> (3 * ch) & 7;
+        if sel > 3 {
+            return at(s_at, err("swizzle: x, y, z or w in each lane written"));
+        }
+        if matches!(sf, U16 | S16) && sel > 1 {
+            return at(s_at, err("swizzle: x or y from 16 bits"));
+        }
+        let slot = if sparse { ch } else { k };
+        k += 1;
+        slots[slot as usize] = sel;
     }
-    if !scale && k == 3 {
-        return at(0, err("without .scale, one, two or four bytes"));
-    }
-    if !scale && k == 4 && (l[2] != l[0] || l[3] != l[1]) {
-        return at(
-            3,
-            err("without .scale, the third and fourth bytes written repeat the first two selects"),
-        );
-    }
-    // Lane 0's select: its low bit w0[0], its high bit w0[7] (the pack), or in slot 2's
-    // number field, w0[1] (the unpack).
-    let (bn, l0_high) = if unpack {
-        (l[0] >> 1, odd)
+    // Lane 0's select: from F32 its low bit w0[0] and its high bit w0[7]; else w0[1:0],
+    // where slot 2 holds the immediate 0.
+    let l0 = if sf == F32 {
+        (slots[0] & 1) | (slots[0] >> 1) << 7
     } else {
-        (bn, l[0] >> 1)
+        slots[0]
     };
     let w0 = a0
         | b0
         | dn << 21
-        | l[3] << 19
+        | slots[3] << 19
         | flag(i, Mods::SCALE, 18)
-        | l[1] << 16
-        | l[2] << 14
-        | an << 8
-        | l0_high << 7
+        | slots[1] << 16
+        | slots[2] << 14
+        | an
         | bn << 1
-        | (l[0] & 1);
+        | l0;
     let rpt = if i.repeat > 1 {
         (i.repeat as u32 - 1) << 12
     } else {
         0
-    };
-    // The source format at w1[11:9], the destination's at w1[8:6]: U8 0, F32 6.
-    let formats = match i.op {
-        Op::Vpckf32u8 => 6 << 6,
-        _ => 6 << 9,
     };
     let w1 = 0x4000_0000
         | pred(i.pred, Preds::Long)? << 24
@@ -1060,8 +1077,9 @@ fn vpck(i: &Inst) -> R<[u32; 2]> {
         | a1
         | b1
         | rpt
-        | formats
-        | (d.mask as u32) << 2
+        | sf.code() << 9
+        | df.code() << 6
+        | mask << 2
         | db;
     Ok([w0, w1])
 }

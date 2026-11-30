@@ -181,8 +181,12 @@ GPUs took teams years). Phases, each a stopping point:
    bits out), 116 000 random ones agreed; on the GPU, each measured with constants, and one
    pixel program from the colour, pixel exact (README). Carry in/out and the byte formats not
    yet.
-   Next, as the work needs them, each through `usse diff`: the other packs and unpacks,
-   dual issue; a disassembler (decode by the same tables, checked by round trips).
+   Done: the packs, all 54 format pairs of `vpck` (libusc's older `PCK`/`UNPCK` are for cores
+   without the vector unit): of 108 000 random ones, 76 656 the same as libusc's, the rest
+   rejected by both; on the GPU, 31 probes of constants (`gpu_render_test`'s `probes.rs`, a
+   pixel program each, read back at one pixel): rounding, saturation, the scaled ranges, F16
+   halves, C10 measured (README).
+   Next, as the work needs them, each through `usse diff`: dual issue; a disassembler (decode by the same tables, checked by round trips).
 3. The compiler: a small shading language (or a Rust embedded one) to these instructions,
    with register allocation over temporaries and pairs; checked on the phone against the
    reference rasteriser as the hand-written programs were.

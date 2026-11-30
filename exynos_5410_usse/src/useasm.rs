@@ -134,8 +134,19 @@ impl Op {
             Op::Vrsq => 299,
             Op::Vlog => 300,
             Op::Vexp => 301,
-            Op::Vpcku8f32 => 308,
-            Op::Vpckf32u8 => 345,
+            Op::Vpck(d, s) => {
+                // VPCKU8U8 302 on: the 8- and 16-bit destinations seven sources each (U8 to
+                // F32), F16 and F32 eight (C10 too), C10 three (F16, F32, C10).
+                use crate::isa::PackFormat::*;
+                match (d, s) {
+                    (C10, F16) => 353,
+                    (C10, F32) => 354,
+                    (C10, _) => 355,
+                    (F32, _) => 345 + s.code(),
+                    (F16, _) => 337 + s.code(),
+                    _ => 302 + 7 * d.code() + s.code(),
+                }
+            }
             Op::Smp1d => 111,
             Op::Smp2d => 112,
             Op::Smp3d => 113,

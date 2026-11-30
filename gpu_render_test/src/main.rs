@@ -21,6 +21,9 @@
 //!    viewport, then two triangles without and with the depth test, overlapping and
 //!    intersecting. Each pixel is checked against a reference rasteriser.
 //!
+//!    Then the probes of `probes`: pixel programs of constants, each one's result read back
+//!    at one pixel against the value it should have (what an instruction does on the GPU).
+//!
 //! 5. Then depth across renders through a depth buffer: the near triangle with its depth
 //!    stored, then the far one in a render of its own that loads it (hidden where the near one
 //!    was, though that one is not drawn again), and the far one without the load (whole).
@@ -59,6 +62,7 @@ use exynos_5410_rs::drivers::sgx_uk::{self, Blobs, Microkernel};
 use exynos_5410_rs::drivers::sgx_render::Mesh;
 use exynos_5410_rs::{BootArgs, console, irq, mmu, print, println, soc};
 
+mod probes;
 mod scenes;
 
 exynos_5410_rs::entry!(main);
@@ -175,6 +179,8 @@ struct Gpu {
     depth: DepthBuffer,
     near: Scene,
     far: Scene,
+    /// The probes ([`probes::PROBES`]), [`probes::PER_SCENE`] a scene.
+    probes: [Scene; PROBE_SCENES],
     status: Buffer,
     source: Buffer,
     destination: Buffer,
@@ -315,6 +321,7 @@ fn main(_args: BootArgs) -> ! {
     println!("\nagain, into the other RT data:");
     render(&gpu, &gpu.scene, None, compare);
     triangles(&gpu);
+    run_probes(&gpu);
     depth_across(&gpu);
     animate(&gpu, &mut memory);
     done(Some((&gpu, &mut memory)))
@@ -352,7 +359,9 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
     let source_surface = Surface { va: source.va, ..surface };
     let depth = sgx_render::create_depth(memory, &target).map_err(|_| "depth buffer")?;
     let status = memory.alloc(GENERAL_HEAP, 16, 0x10, sgx_mem::CONSISTENT).map_err(|_| "status")?;
-    let programs = Programs::new(memory).map_err(|_| "programs")?;
+    let mut programs = Programs::new(memory).map_err(|_| "programs")?;
+    let codes = probes::PROBES.map(|p| p.code);
+    programs.add_probes(memory, &codes).map_err(|_| "probes")?;
     // Every scene of the tests, packed: they stay for the keys to render again.
     let packed = &mut Packed::new(memory);
     let output = Output::new(packed, &programs, &target, &source_surface, &surface, PIXEL_EVENT).map_err(|_| "output")?;
@@ -366,9 +375,19 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
     let triangles = triangles.map(|scene| scene.expect("built"));
     let near = scene_of(&scenes::DEPTH_NEAR)?;
     let far = scene_of(&scenes::DEPTH_FAR)?;
+    let mut probe_scenes = [const { None }; PROBE_SCENES];
+    for (k, slot) in probe_scenes.iter_mut().enumerate() {
+        let first = k * probes::PER_SCENE;
+        let n = (probes::PROBES.len() - first).min(probes::PER_SCENE);
+        *slot = Some(probes::with_meshes(first, n, |meshes| Scene::new(packed, &programs, &output, meshes)).map_err(|_| "probe scene")?);
+    }
+    let probes = probe_scenes.map(|scene| scene.expect("built"));
     let scene = Scene::new(packed, &programs, &output, &[]).map_err(|_| "scene")?;
-    Ok(Gpu { uk, context, target, programs, output, scene, triangles, depth, near, far, status, source, destination, surface, window })
+    Ok(Gpu { uk, context, target, programs, output, scene, triangles, depth, near, far, probes, status, source, destination, surface, window })
 }
+
+/// Scenes for [`probes::PROBES`].
+const PROBE_SCENES: usize = probes::PROBES.len().div_ceil(probes::PER_SCENE);
 
 /// What the framebuffer is cleared to before a render: magenta, which the pattern never has.
 const CLEAR: u32 = 0x00FF_00FF;
@@ -379,6 +398,33 @@ fn triangles(gpu: &Gpu) {
         println!("\ntriangles, {}:", test.name);
         render(gpu, &gpu.triangles[i], None, |gpu| compare_scene(gpu, &gpu.destination, test, &[], false));
     }
+}
+
+/// The probes, a scene at a time: each one's pa0, read back at its pixel, against what it
+/// should be.
+fn run_probes(gpu: &Gpu) {
+    let mut right = 0;
+    for (k, scene) in gpu.probes.iter().enumerate() {
+        println!("
+probes, scene {}:", k);
+        render(gpu, scene, None, |gpu| {
+            let first = k * probes::PER_SCENE;
+            let n = (probes::PROBES.len() - first).min(probes::PER_SCENE);
+            for j in 0..n {
+                let p = &probes::PROBES[first + j];
+                let (x, y) = probes::pixel(j);
+                let got = probes::pa0(cached(&gpu.destination, y * gpu.surface.stride + 4 * x));
+                let verdict = if got == p.expected {
+                    right += 1;
+                    "right"
+                } else {
+                    "DIFFERS"
+                };
+                println!("probe {:2}: {:#010x} {} (expected {:#010x}): {}", first + j, got, verdict, p.expected, p.name);
+            }
+        });
+    }
+    println!("probes: {} of {} as expected", right, probes::PROBES.len());
 }
 
 /// Depth across renders: the near triangle with its depth stored, the far one loading it, then

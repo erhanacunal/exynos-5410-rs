@@ -59,6 +59,8 @@ pub enum Error {
     /// A mesh whose indices are not whole triangles, are none or more than [`MAX_INDICES`], or
     /// name a vertex it does not have.
     Indices,
+    /// A probe's code does not assemble, is too long, or there are more than [`MAX_PROBES`].
+    Probe,
 }
 
 impl From<sgx_mem::Error> for Error {
@@ -686,6 +688,9 @@ pub enum OwnPixel {
     Bitwise,
     /// The integer instructions on the packed colour ([`INTEGER_PIXEL_CORE`]).
     Integer,
+    /// Probe `k` of [`Programs::add_probes`]: a program of constants whose result is pa0,
+    /// the pixel's packed colour, read back to see what an instruction does.
+    Probe(u8),
 }
 
 /// [`OwnPixel::Predicate`]: the condition, and how the program obeys the predicate.
@@ -1326,6 +1331,8 @@ fn pixel_kind(mesh: &Mesh) -> usize {
         }
         Some(OwnPixel::Bitwise) => return 6 + 4 * usse::Cond::ALL.len() + gouraud,
         Some(OwnPixel::Integer) => return 8 + 4 * usse::Cond::ALL.len() + gouraud,
+        // Not one of `pixel`'s: `Programs::probes`.
+        Some(OwnPixel::Probe(_)) => return 0,
         None => {}
     }
     match (&mesh.texture, &mesh.colour) {
@@ -1357,6 +1364,36 @@ pub struct Programs {
     pixel: [PixelProgram; PIXEL_KINDS],
     vertex: [Buffer; 6],
     emit: [Buffer; 16],
+    /// [`OwnPixel::Probe`]'s programs, the first `probe_count` of them.
+    probes: [PixelProgram; MAX_PROBES],
+    probe_count: usize,
+}
+
+/// The most probes [`Programs::add_probes`] keeps.
+pub const MAX_PROBES: usize = 32;
+/// The most instructions a probe's code has.
+const PROBE_INSTRUCTIONS: usize = 24;
+/// The temporaries a probe may use: r0..r7 (with two primaries, as [`BITWISE_PRIMARIES`]).
+const PROBE_TEMPS: u32 = 8;
+
+/// A pixel program for `use_code` with `iterators`, as `PDSGeneratePixelShaderProgram` makes
+/// it (under an emulator): the task control, then an FPU iterator a data word, padded to 16
+/// bytes; in the code a DOUTI issue per iterator (0x07040c02, then 0x07041102 for the
+/// second's word), each into the primaries after the one before, its size in words less one
+/// at bits 4..5 (aui8LayerSize, as GLES sets it: 3 for the colour's four floats, 1 for the two
+/// coordinates; with 0, one word each, the coordinates land a register late: measured).
+fn pixel_program(a: &mut impl Allocator, use_code: &[u32], iterators: &[u32], temps: u32, primaries: u32) -> Result<PixelProgram, Error> {
+    let code = sgx_mem::PLAIN;
+    let pixel_use = a.alloc_words(PIXEL_USSE_HEAP, use_code, 16, code)?;
+    let task = pixel_code(&pixel_use) | (temps + 3) >> 2 << 24;
+    let (pds, data) = if let [first, second] = iterators {
+        let words = [task, 6, 0, *first, *second, 0, 0, 0, 0x0700_01B5, 0x0704_0C32, 0x0704_1112, 0xAF00_0000];
+        (a.alloc_words(PDS_PIXEL_HEAP, &words, 16, code)?, 32)
+    } else {
+        let words = [task, 6, 0, iterators[0], 0x0700_01B5, 0x0704_0C02, 0xAF00_0000];
+        (a.alloc_words(PDS_PIXEL_HEAP, &words, 16, code)?, 16)
+    };
+    Ok(PixelProgram { pds, data, primaries, temps })
 }
 
 impl Programs {
@@ -1379,25 +1416,6 @@ impl Programs {
         let pt_off = a.alloc_words(PIXEL_USSE_HEAP, &NOP_END, 8, code)?;
         let bg_use = a.alloc_words(PIXEL_USSE_HEAP, &[PHAS[0], PHAS[1], 0xA000_0000, 0x50A5_0009], 8, code)?;
 
-        // PDSGeneratePixelShaderProgram (under an emulator): the task control, then an FPU
-        // iterator a data word, padded to 16 bytes; in the code a DOUTI issue per iterator
-        // (0x07040c02, then 0x07041102 for the second's word), each into the primaries after the
-        // one before, its size in words less one at bits 4..5 (aui8LayerSize, as GLES sets it:
-        // 3 for the colour's four floats, 1 for the two coordinates; with 0, one word each, the
-        // coordinates land a register late: measured).
-        fn pixel_program(a: &mut impl Allocator, use_code: &[u32], iterators: &[u32], temps: u32, primaries: u32) -> Result<PixelProgram, Error> {
-            let code = sgx_mem::PLAIN;
-            let pixel_use = a.alloc_words(PIXEL_USSE_HEAP, use_code, 16, code)?;
-            let task = pixel_code(&pixel_use) | (temps + 3) >> 2 << 24;
-            let (pds, data) = if let [first, second] = iterators {
-                let words = [task, 6, 0, *first, *second, 0, 0, 0, 0x0700_01B5, 0x0704_0C32, 0x0704_1112, 0xAF00_0000];
-                (a.alloc_words(PDS_PIXEL_HEAP, &words, 16, code)?, 32)
-            } else {
-                let words = [task, 6, 0, iterators[0], 0x0700_01B5, 0x0704_0C02, 0xAF00_0000];
-                (a.alloc_words(PDS_PIXEL_HEAP, &words, 16, code)?, 16)
-            };
-            Ok(PixelProgram { pds, data, primaries, temps })
-        }
         // The clear's (colour mask 0xf, the colour iterated packed), the colour transform's
         // (iterated as four floats), the texture's (the coordinates as floats), the modulated
         // texture's (the colour and the coordinates).
@@ -1439,7 +1457,27 @@ impl Programs {
         let at = 8 + 4 * usse::Cond::ALL.len();
         pixel[at] = pixel_program(a, &words, &[flat], INTEGER_TEMPS, BITWISE_PRIMARIES)?;
         pixel[at + 1] = pixel_program(a, &words, &[gouraud], INTEGER_TEMPS, BITWISE_PRIMARIES)?;
-        Ok(Programs { dummy_pixel, dummy_vertex, secondary, terminate_use, sa_update, pt_off, bg_use, pixel, vertex, emit })
+        Ok(Programs { dummy_pixel, dummy_vertex, secondary, terminate_use, sa_update, pt_off, bg_use, pixel, vertex, emit, probes: [first; MAX_PROBES], probe_count: 0 })
+    }
+
+    /// Adds a probe for each of `cores` (USSE text: constants into r0..r7, the result into
+    /// pa0), in `memory` (pages that must outlive every scene drawing them): `phas`, the core,
+    /// the clear's `mov o0, pa0`. The first is [`OwnPixel::Probe`] of the count before.
+    pub fn add_probes(&mut self, memory: &mut Memory, cores: &[&str]) -> Result<(), Error> {
+        if self.probe_count + cores.len() > MAX_PROBES {
+            return Err(Error::Probe);
+        }
+        let a = &mut Packed::new(memory);
+        let flat = Shading::Flat.iterator();
+        for core in cores {
+            let mut code = [0; 2 * PROBE_INSTRUCTIONS + 4];
+            code[..2].copy_from_slice(&PHAS);
+            let n = usse::assemble(core, &mut code[2..2 + 2 * PROBE_INSTRUCTIONS]).map_err(|_| Error::Probe)?;
+            code[2 + n..4 + n].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
+            self.probes[self.probe_count] = pixel_program(a, &code[..4 + n], &[flat], PROBE_TEMPS, BITWISE_PRIMARIES)?;
+            self.probe_count += 1;
+        }
+        Ok(())
     }
 }
 
@@ -1542,7 +1580,10 @@ fn mesh_stream(alloc: &mut impl Allocator, programs: &Programs, mesh: &Mesh) -> 
         (secondary, secondary_data) = uniforms(alloc, PDS_PIXEL_HEAP, &c.uniforms(), programs.dummy_pixel)?;
         secondaries = COLOUR_SECONDARIES;
     }
-    let pixel = &programs.pixel[pixel_kind(mesh)];
+    let pixel = match mesh.own {
+        Some(OwnPixel::Probe(k)) => programs.probes.get(k as usize).filter(|_| (k as usize) < programs.probe_count).ok_or(Error::Probe)?,
+        _ => &programs.pixel[pixel_kind(mesh)],
+    };
     let pds = pds_state(&secondary, secondary_data, &pixel.pds, pixel.data, pixel_dms(pixel.primaries, pixel.temps, secondaries));
 
     let (words, count) = mte_state(mesh, &pds);

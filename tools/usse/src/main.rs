@@ -245,7 +245,7 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
             Mods::SKIPINV => 50,
             Mods::F2 => 15,
             Mods::NOSCHED | Mods::END => 10,
-            Mods::SCALE if matches!(op, Op::Vpcku8f32 | Op::Vpckf32u8) => 50,
+            Mods::SCALE if matches!(op, Op::Vpck(..)) => 50,
             Mods::F32 | Mods::F16 | Mods::DATA | Mods::INFO | Mods::MINPACK if is_smp(op) => 20,
             Mods::FREEP if matches!(op, Op::Emitstate | Op::Emitvertex) => 30,
             Mods::ALLINST | Mods::ANYINST if matches!(op, Op::Br | Op::Ba) => 20,

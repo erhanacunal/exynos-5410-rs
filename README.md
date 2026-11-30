@@ -720,6 +720,12 @@ core 1 started in 269 us
   after it, tested at the end of a page: no fault, all 45 scene checks pixel exact. The
   fault seen with 64 pixel programs in the cache was at the page after the copy's stream;
   64 programs alone run clean.
+- The packs: all 54 of `vpck<d><s>` (U8, S8, O8, U16, S16, F16, F32, C10; libusc's
+  `EncodeVecPackInstruction` gives which lanes each pair may write): of 108000 random ones,
+  76656 the same as `libusc`'s, the rest rejected by both. On the GPU, 31 probes (a pixel
+  program of constants each, 16 to a scene, pa0 read back at one pixel) in one run: float to
+  integer rounds to the nearest, ties to even, and saturates; F16 lane x is the low half; C10 is a signed 10-bit lane, 1.0 = 0xff (0x200
+  reads back as −2.0 exactly). All 45 scene checks of the run still pixel exact.
 
 `pmic_test`:
 

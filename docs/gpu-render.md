@@ -1029,3 +1029,34 @@ memory after its streams.
 worst case, with the stream and those 512 bytes ending 4 bytes before an unmapped page (0x117dddd0):
 no fault, and every scene of the run pixel exact. The exact read-ahead (between 84 and 512
 bytes) was not measured: each faulting run hangs the phone until it is restarted by hand.
+
+## Packs
+
+The probes (`gpu_render_test`'s `probes.rs`, `OwnPixel::Probe`, `Programs::add_probes`): a
+pixel program of constants for each, `limm` into r0..r7 and the result into pa0, drawn as a
+small flat triangle, 16 to a scene, and pa0 read back at one pixel (the framebuffer's bytes 0
+and 2 swapped back, as the PBE swaps them). Every probe's instructions were checked word for
+word against libusc first (`usse check`). 31 probes, two scenes, one run; with them the 45
+scene checks of the run stayed pixel exact.
+
+Measured (F32 constants as floats, results as words):
+
+- F16 from F32: 1.0, −2.0 to 0xc0003c00, lane x the low half; lane y alone written leaves
+  the low half (0x3c005555). Back, `vpckf32f16 r4.xy`: 1.0 into r4, −2.0 into r5; from lanes
+  z, w, the pair's second register. `vpckf16f16 pa0.xy, r2, yxzw` swaps the halves.
+- Float to integer rounds to the nearest, ties to even, and saturates: `vpcku8f32` 3.0, 300.0
+  to 0x03, 0xff, and −3.0, 2.5 to 0, 2; `vpcks16f32` −3.0, 1.5 to 0xfffd, 2; `vpcku16f32`
+  1000.0, 70000.0 to 0x03e8, 0xffff.
+- Scaled: `vpcks8f32` −1.0, 1.0 to 0x81, 0x7f; `vpcko8f32` 0.0, 1.0 to 0x80, 0xff;
+  `vpcku16f32` 0.5, 1.0 to 0x8000, 0xffff; `vpcks16f32` −1.0, 0.5 to 0x8001, 0x4000;
+  `vpcku8f16` 0.5, 1.0 to 0x80, 0xff; `vpckf16u8` 0xff, 0x80 to F16 1.0, 0x3804 (128/255).
+- Integer to float: `vpckf32u16` 0x03e8, 0x0003 (lanes x, y of one register) to 1000.0, 3.0;
+  `vpckf32s16` 0xfffd to −3.0; `vpckf32s8.scale` 0x81 to −1.0; `vpckf32o8.scale` 0x80 to 0.0.
+- Integer to integer saturates: `vpcku8u16` 0x0045, 0x0123 to 0x45, 0xff; `vpcku8s16` −5, 300
+  to 0, 0xff; `vpcks16u8` 0xf0 to 0x00f0 in the low half alone. `vpcku8u8` by `yxyx` of
+  0x44332211: 0x11221122.
+- C10 is a signed 10-bit lane, 1.0 = 0xff: `vpckc10f32.scale` 1.0, 0.5 to 0x0ff, 0x080 at
+  bits 0 and 10 (0x000200ff), −1.0 to 0x301; back, 0x0ff to 1.0 and 0x3ff to −1/255
+  (0xbb808081), but 0x200, the least, to −2.0 exactly, not −512/255: the conversion is not
+  a plain division there (a clamp to −2.0, or another scale at the ends; not measured
+  further).

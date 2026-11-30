@@ -647,6 +647,14 @@ core 1 started in 269 us
   cleaned up afterwards (`SGXMKIF_CMD_CLEANUP` for the RT data set, the context and its PB,
   71 µs all three) and their 277 pages handed back, GPU memory in use as before the animation;
   then the first context's copy again, pixel exact. See [docs/gpu-render.md](docs/gpu-render.md).
+- A program cache: every program that is the same for any scene (the six kinds of vertex and
+  pixel program, the pixel PDS programs, the state emits, the dummies) put in GPU memory once
+  (`sgx_render::Programs`), the pixel event, background and terminate once per target and
+  surfaces (`Output`), and what a frame owns packed several to a page (`sgx_mem::Packed`).
+  The animation again: a frame built in 108 µs instead of 447, in 4 pages instead of 25, 195.9
+  frames a second; the whole test in 17740 KiB of GPU memory instead of 19820. Every check
+  as before (the 18 scenes, the depth renders, frames 0, 1, 80 and 239), and the panel at 10 %
+  brightness (25 nit) for the tests now.
 - The assembler (`exynos_5410_usse`, on the host, no phone): 33 instructions (`mov`, `limm`,
   `vmad`, the two-source vector ones, `vrcp`/`vrsq`/`vlog`/`vexp`, `vpcku8f32`, `vpckf32u8`, the texture
   samples `smp1d/2d/3d` with their bias, replace and gradient forms and F16/C10 coordinates,

@@ -106,6 +106,91 @@ impl Buffer {
     }
 }
 
+/// What hands out GPU memory: [`Memory`] a page or more for each buffer, [`Packed`] small
+/// buffers several to a page.
+pub trait Allocator {
+    /// `size` bytes of the heap that starts at `heap`, at a multiple of `align`, mapped with
+    /// the `PTE_*` flags in `flags`, zeroed.
+    fn alloc(&mut self, heap: u32, size: u32, align: u32, flags: u32) -> Result<Buffer, Error>;
+
+    /// [`alloc`](Self::alloc), filled with `words`.
+    fn alloc_words(&mut self, heap: u32, words: &[u32], align: u32, flags: u32) -> Result<Buffer, Error> {
+        let buffer = self.alloc(heap, 4 * words.len() as u32, align, flags)?;
+        buffer.write_words(0, words);
+        Ok(buffer)
+    }
+
+    /// [`alloc`](Self::alloc), filled with `blob`.
+    fn alloc_blob(&mut self, heap: u32, blob: &[u8], align: u32, flags: u32) -> Result<Buffer, Error> {
+        let buffer = self.alloc(heap, blob.len() as u32, align, flags)?;
+        buffer.fill_from(blob);
+        Ok(buffer)
+    }
+}
+
+impl Allocator for Memory<'_> {
+    fn alloc(&mut self, heap: u32, size: u32, align: u32, flags: u32) -> Result<Buffer, Error> {
+        Memory::alloc(self, heap, size, align, flags)
+    }
+}
+
+/// The page a [`Packed`] fills in one heap: the page, its flags, the bytes used.
+#[derive(Clone, Copy)]
+struct Open {
+    page: Buffer,
+    flags: u32,
+    used: u32,
+}
+
+/// Buffers of up to [`PACKED_MAX`] bytes packed into shared pages of a [`Memory`], one page
+/// open in each heap, filled upwards; larger ones (or of other flags than the open page's)
+/// a page or more of their own, as [`Memory::alloc`] gives them. The pages stay the
+/// `Memory`'s (handed back by [`Memory::release`] as any): for many small buffers made
+/// together, the programs and state of a frame, where a page each cost a page of zeroing each.
+pub struct Packed<'m, 'a> {
+    memory: &'m mut Memory<'a>,
+    open: [Option<Open>; HEAPS.len()],
+}
+
+/// The largest buffer [`Packed`] puts in a shared page.
+pub const PACKED_MAX: u32 = 1024;
+
+impl<'m, 'a> Packed<'m, 'a> {
+    /// Packs into new pages of `memory`.
+    pub fn new(memory: &'m mut Memory<'a>) -> Self {
+        Packed { memory, open: [None; HEAPS.len()] }
+    }
+
+    /// The memory the pages come from.
+    pub fn memory(&mut self) -> &mut Memory<'a> {
+        self.memory
+    }
+}
+
+impl Allocator for Packed<'_, '_> {
+    fn alloc(&mut self, heap: u32, size: u32, align: u32, flags: u32) -> Result<Buffer, Error> {
+        let size = size.max(1);
+        if size > PACKED_MAX || align > PAGE_SIZE as u32 {
+            return self.memory.alloc(heap, size, align, flags);
+        }
+        let index = self.memory.heap(heap)?;
+        let align = align.max(4);
+        if let Some(open) = &mut self.open[index]
+            && open.flags == flags
+        {
+            let offset = open.used.next_multiple_of(align);
+            if offset + size <= PAGE_SIZE as u32 {
+                open.used = offset + size;
+                // The page was zeroed when it was taken, and nothing else had these bytes.
+                return Ok(Buffer { va: open.page.va + offset, pa: open.page.pa + offset, size });
+            }
+        }
+        let page = self.memory.alloc(heap, PAGE_SIZE as u32, PAGE_SIZE as u32, flags)?;
+        self.open[index] = Some(Open { page, flags, used: size });
+        Ok(Buffer { size, ..page })
+    }
+}
+
 /// Where a [`Memory`]'s allocation stood ([`Memory::mark`]), to go back to with
 /// [`Memory::release`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

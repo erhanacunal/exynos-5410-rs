@@ -147,7 +147,9 @@ GPUs took teams years). Phases, each a stopping point:
   (`Memory::mark`/`release` for each frame's scene, `sgx_render::wait` asleep in `wfi` on the
   GPU's interrupt, `destroy_target`/`destroy_context` by `SGXMKIF_CMD_CLEANUP`): 240 frames of
   the turning grid at 183.7 frames a second, checked frames pixel exact, the context and
-  target cleaned up and their memory handed back (README).
+  target cleaned up and their memory handed back (README). A program cache (`Programs`,
+  `Output`, `sgx_mem::Packed`): a frame built in 108 µs and 4 pages, 195.9 frames a second
+  (README).
 - **G3: a usable 3D path.** Only if G2 succeeds.
 
 **Our own shader compiler**, in steps, each usable on its own:
@@ -171,8 +173,7 @@ GPUs took teams years). Phases, each a stopping point:
 
 - GPU render, after a render a frame: frames overlapped (build frame n + 1 while n renders,
   the two RT data in turn, so two marks alive), and rendering into a back buffer that FIMD
-  flips to at vsync instead of the scanned-out framebuffer (tearing now). A program cache, so
-  that a frame uploads only its vertices and uniforms, not the same code again.
+  flips to at vsync instead of the scanned-out framebuffer (tearing now).
 
 - The vibration motor's pulses wait in a busy loop, and each on or off costs about 2.5 ms of
   bit-banged I2C. For the UI: stop it from a timer interrupt instead, and keep `LSCNFG` cached

@@ -815,3 +815,30 @@ before and released after:
   error 1.
 - The cleanup of the target, the context and the PB: all `DONE`, 71 µs together. 277 pages
   handed back, GPU memory in use as before. The first context's copy afterwards: pixel exact.
+
+## A program cache
+
+Most of what a scene put in GPU memory was the same in every scene: the dummy programs, the
+terminate's, the vertex and pixel code of each kind of mesh, the state emits. And every
+buffer, even 24 bytes, took a page of its own, zeroed through the uncached view. Now:
+
+- `Programs::new`, once: the dummy pixel and vertex programs and the dummy secondary, the
+  terminate's USSE program and secondary update, the PT-off and background USSE programs, the
+  six pixel programs (the clear's flat and Gouraud, the colour transform's flat and Gouraud,
+  the texture's, the modulated texture's), each with its PDS program (the task control word
+  and the FPU iterators depend only on the kind), the six vertex programs (with or without a
+  transform, by three texture coordinate layouts), and the state emit for 1 to 16 words.
+- `Output::new`, once per target, source and destination: the terminate's state programs
+  (the target's last tile), the pixel event with its end-of-tile and end-of-render programs
+  (the destination's PBE state), the background object's PDS program (the source's TAG state).
+- `Scene::new`, a frame: the VDM stream, and for each mesh its MTE state, the copy and vertex
+  PDS programs that name it, its vertices and indices, its uniforms and the secondary programs
+  that load them, a texture's secondary (its TAG state).
+
+`sgx_mem::Packed` hands out buffers of up to 1 KiB from one page open in each heap (16-byte
+alignment, as the programs ask), larger ones a page of their own. Nothing needed the old page
+alignment: every check is as before.
+
+The animation: 4 pages a frame instead of 25, built in 108 µs instead of 447, 195.9 frames a
+second instead of 183.7 (the render itself, 5.0 ms, unchanged). The whole test's GPU memory
+17740 KiB instead of 19820.

@@ -8,12 +8,16 @@
 //! - [`create_target`]: `SGXAddRenderTarget` / `SetupRTDataSet` for one surface: macro tiles,
 //!   region headers, tail pointers, the HW RT data set, the render details, the background
 //!   object's vertices.
-//! - [`Scene`]: the programs of a frame with nothing in it but the ISP background object, as
-//!   `libGLESv2`'s `OutputTerminateState`, `SetupPixelEventProgram` and `SetupBGObject` make
-//!   them: the VDM control stream (secondary attribute update, dummy state, terminate), the
-//!   end-of-tile pixel event that writes each tile to the destination through the PBE, and the
-//!   background object's pixel program, which takes each pixel from a source surface through
-//!   the TAG (texture unit). So the 3D pass copies the source to the destination.
+//! - [`Programs`]: the program cache, every program that is the same for any scene, put in GPU
+//!   memory once.
+//! - [`Output`]: where scenes render, as `libGLESv2`'s `OutputTerminateState`,
+//!   `SetupPixelEventProgram` and `SetupBGObject` make it: the end-of-tile pixel event that
+//!   writes each tile to the destination through the PBE, the background object's pixel
+//!   program, which takes each pixel from a source surface through the TAG (texture unit), and
+//!   the terminate (secondary attribute update, dummy state, terminate). So the 3D pass copies
+//!   the source to the destination, under the meshes.
+//! - [`Scene`]: a frame, the VDM control stream that draws its meshes, and what only it has
+//!   (vertices, indices, uniforms, states), best from a [`Packed`].
 //! - [`kick`]: `SGXKickTA` and `SGXDoKickKM`: an `SGXMKIF_CMDTA` in the TA CCB, and
 //!   `SGXMKIF_CMD_TA` in the kernel CCB.
 //! - [`wait`]: a status word awaited asleep in `wfi`, woken by the GPU's interrupt.
@@ -26,7 +30,7 @@
 
 use core::cell::Cell;
 
-use super::sgx_mem::{self, Buffer, Memory};
+use super::sgx_mem::{self, Allocator, Buffer, Memory, Packed};
 use super::sgx_mmu::{
     GENERAL_HEAP, KERNEL_DATA_HEAP, PARAMETERS_HEAP, PDS_PIXEL_HEAP, PDS_VERTEX_HEAP, PIXEL_USSE_HEAP, SYNC_HEAP,
     TA_DATA_HEAP, VERTEX_USSE_HEAP,
@@ -715,7 +719,7 @@ fn uniform_program(values: u32, count: u32, dummy: u32) -> [u32; 11] {
 
 /// The uniforms `words` in GPU memory and the PDS program in `heap` that loads them
 /// ([`uniform_program`]), with its data size in bytes.
-fn uniforms(memory: &mut Memory, heap: u32, words: &[u32], dummy: u32) -> Result<(Buffer, u32), Error> {
+fn uniforms(memory: &mut impl Allocator, heap: u32, words: &[u32], dummy: u32) -> Result<(Buffer, u32), Error> {
     let values = memory.alloc_words(GENERAL_HEAP, words, 16, sgx_mem::PLAIN)?;
     let program = uniform_program(values.va, words.len() as u32, dummy);
     Ok((memory.alloc_words(heap, &program, 16, sgx_mem::PLAIN)?, 32))
@@ -896,17 +900,17 @@ pub const TEXCOORD1_VERTEX_CORE: &str = "
     mov.skipinv o9, pa5
 ";
 
-/// The vertex program of `mesh`, and how many words of it there are: the clear's
-/// ([`CLEAR_VERTEX_CODE`]) with the copy of the position replaced by the transform
-/// ([`transform_vertex_code`]) if the mesh has one, and with a texture the texture coordinates
-/// ([`TEXCOORD_VERTEX_CORE`]) in place of the colour.
+/// The vertex program of a mesh of kind `kind` ([`VertexKind`]), and how many words of it there
+/// are: the clear's ([`CLEAR_VERTEX_CODE`]) with the copy of the position replaced by the
+/// transform ([`transform_vertex_code`]) if the mesh has one, and with a texture the texture
+/// coordinates ([`TEXCOORD_VERTEX_CORE`]) in place of the colour.
 ///
 ///     phas
 ///     mov o0..2, pa0..2  or  TRANSFORM_VERTEX_CORE
 ///     mov o3, 1.0
 ///     the colour unpacked to o4..o7  or  TEXCOORD_VERTEX_CORE  or  both, TEXCOORD1_VERTEX_CORE
 ///     emitvertex, end
-fn vertex_program(mesh: &Mesh) -> ([u32; 24], usize) {
+fn vertex_program(kind: VertexKind) -> ([u32; 24], usize) {
     let mut code = [0; 24];
     let mut n = 0;
     let mut put = |words: &[u32]| {
@@ -914,14 +918,14 @@ fn vertex_program(mesh: &Mesh) -> ([u32; 24], usize) {
         n += words.len();
     };
     put(&CLEAR_VERTEX_CODE[..2]);
-    if mesh.transform.is_some() {
+    if kind.transform {
         put(&transform_vertex_code()[2..8]);
     } else {
         put(&CLEAR_VERTEX_CODE[2..4]);
     }
     put(&CLEAR_VERTEX_CODE[4..6]);
     let mut texcoords = [0; 4];
-    match (mesh.texture.is_some(), mesh.modulate) {
+    match (kind.texture, kind.modulate) {
         (true, false) => {
             assemble_into(TEXCOORD_VERTEX_CORE, &mut texcoords);
             put(&texcoords);
@@ -1084,10 +1088,163 @@ pub struct Mesh<'a> {
     pub modulate: bool,
 }
 
-/// What a frame's kick needs: the programs and the values they are reached by.
+/// What a frame's kick needs: its VDM control stream, and the [`Output`]'s values the kick
+/// names.
 pub struct Scene {
     /// The VDM control stream (`ui32VDMCtrlStreamBase`).
     pub vdm: Buffer,
+    /// The pixel event PDS program (`ui32EDMPixelPDSAddr`), the output's.
+    pub pixel_event: Buffer,
+    /// The background object's PDS state (`aui32SpecObject`), the output's.
+    pub spec_object: [u32; 3],
+    /// How many meshes it draws.
+    pub meshes: usize,
+}
+
+/// How a mesh's vertex program differs from the others: with a transform of its own, with
+/// texture coordinates (in place of the colour, or after it when modulated).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VertexKind {
+    transform: bool,
+    texture: bool,
+    modulate: bool,
+}
+
+impl VertexKind {
+    /// The kinds there are, in the order of [`Programs`]' vertex programs.
+    const ALL: [VertexKind; 6] = [
+        VertexKind { transform: false, texture: false, modulate: false },
+        VertexKind { transform: false, texture: true, modulate: false },
+        VertexKind { transform: false, texture: true, modulate: true },
+        VertexKind { transform: true, texture: false, modulate: false },
+        VertexKind { transform: true, texture: true, modulate: false },
+        VertexKind { transform: true, texture: true, modulate: true },
+    ];
+
+    fn of(mesh: &Mesh) -> usize {
+        let texture = match (mesh.texture.is_some(), mesh.modulate) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+        };
+        3 * mesh.transform.is_some() as usize + texture
+    }
+}
+
+/// A pixel program as [`Programs`] keeps it: its PDS program (the task control word and the FPU
+/// iterators, in front of the USSE code), the PDS data size, and what its DMS info needs.
+#[derive(Clone, Copy, Debug)]
+struct PixelProgram {
+    pds: Buffer,
+    data: u32,
+    primaries: u32,
+    temps: u32,
+}
+
+/// Which of [`Programs`]' pixel programs draws `mesh`: the clear's flat or Gouraud, the colour
+/// transform's flat or Gouraud, the texture's, the modulated texture's.
+fn pixel_kind(mesh: &Mesh) -> usize {
+    let gouraud = (mesh.shading == Shading::Gouraud) as usize;
+    match (&mesh.texture, &mesh.colour) {
+        (Some(_), _) if mesh.modulate => 5,
+        (Some(_), _) => 4,
+        (None, Some(_)) => 2 + gouraud,
+        (None, None) => gouraud,
+    }
+}
+
+/// The program cache: every program a scene uses that is the same for any scene, put in GPU
+/// memory once (packed, a few pages in all), so that a frame uploads only what is its own:
+/// vertices, indices, uniforms, MTE states, the PDS programs that name them, the VDM stream.
+///
+/// The dummy pixel and vertex programs (what a secondary program starts), the dummy secondary
+/// pixel program, the terminate's USSE program and secondary update, the PT-off and background
+/// object USSE programs, a pixel program for each of the six kinds of mesh ([`pixel_kind`]: its
+/// USSE code and its PDS program, whose FPU iterators depend only on the kind), a vertex
+/// program for each of the six [`VertexKind`]s, and the state emit program for each count of
+/// words.
+pub struct Programs {
+    dummy_pixel: u32,
+    dummy_vertex: u32,
+    secondary: Buffer,
+    terminate_use: Buffer,
+    sa_update: Buffer,
+    pt_off: Buffer,
+    bg_use: Buffer,
+    pixel: [PixelProgram; 6],
+    vertex: [Buffer; 6],
+    emit: [Buffer; 16],
+}
+
+impl Programs {
+    /// Puts every program in `memory` (pages that must outlive every scene built with it).
+    pub fn new(memory: &mut Memory) -> Result<Programs, Error> {
+        let a = &mut Packed::new(memory);
+        let code = sgx_mem::PLAIN;
+        let dummy_fragment = a.alloc_words(PIXEL_USSE_HEAP, &NOP_END, 8, code)?;
+        let dummy_pixel = pixel_code(&dummy_fragment);
+        let secondary = a.alloc_words(PDS_PIXEL_HEAP, &[dummy_pixel, 0, 0, 0, 0x0700_01A5, 0xAF00_0000], 16, code)?;
+        let dummy = a.alloc_words(VERTEX_USSE_HEAP, &NOP_END, 8, code)?;
+        let dummy_vertex = vertex_code(&dummy);
+        let terminate_use = a.alloc_words(
+            VERTEX_USSE_HEAP,
+            &[0x0000_0000, 0xFA44_0700, 0xA000_0000, 0x50A1_1009, 0xA020_0000, 0xFB2F_4000],
+            8,
+            code,
+        )?;
+        let sa_update = a.alloc_words(PDS_VERTEX_HEAP, &[dummy_vertex, 0, 0, 0, 0x0700_01A5, 0xAF00_0000], 16, code)?;
+        let pt_off = a.alloc_words(PIXEL_USSE_HEAP, &NOP_END, 8, code)?;
+        let bg_use = a.alloc_words(PIXEL_USSE_HEAP, &[PHAS[0], PHAS[1], 0xA000_0000, 0x50A5_0009], 8, code)?;
+
+        // PDSGeneratePixelShaderProgram (under an emulator): the task control, then an FPU
+        // iterator a data word, padded to 16 bytes; in the code a DOUTI issue per iterator
+        // (0x07040c02, then 0x07041102 for the second's word), each into the primaries after the
+        // one before, its size in words less one at bits 4..5 (aui8LayerSize, as GLES sets it:
+        // 3 for the colour's four floats, 1 for the two coordinates; with 0, one word each, the
+        // coordinates land a register late: measured).
+        let mut pixel_program = |use_code: &[u32], iterators: &[u32], temps: u32, primaries: u32| -> Result<PixelProgram, Error> {
+            let pixel_use = a.alloc_words(PIXEL_USSE_HEAP, use_code, 16, code)?;
+            let task = pixel_code(&pixel_use) | (temps + 3) >> 2 << 24;
+            let (pds, data) = if let [first, second] = iterators {
+                let words = [task, 6, 0, *first, *second, 0, 0, 0, 0x0700_01B5, 0x0704_0C32, 0x0704_1112, 0xAF00_0000];
+                (a.alloc_words(PDS_PIXEL_HEAP, &words, 16, code)?, 32)
+            } else {
+                let words = [task, 6, 0, iterators[0], 0x0700_01B5, 0x0704_0C02, 0xAF00_0000];
+                (a.alloc_words(PDS_PIXEL_HEAP, &words, 16, code)?, 16)
+            };
+            Ok(PixelProgram { pds, data, primaries, temps })
+        };
+        // The clear's (colour mask 0xf, the colour iterated packed), the colour transform's
+        // (iterated as four floats), the texture's (the coordinates as floats), the modulated
+        // texture's (the colour and the coordinates).
+        let (flat, gouraud) = (Shading::Flat.iterator(), Shading::Gouraud.iterator());
+        let pixel = [
+            pixel_program(&CLEAR_PIXEL_CODE, &[flat], 0, 1)?,
+            pixel_program(&CLEAR_PIXEL_CODE, &[gouraud], 0, 1)?,
+            pixel_program(&colour_pixel_code(), &[flat | FLOAT_ITERATION], COLOUR_TEMPS, 4)?,
+            pixel_program(&colour_pixel_code(), &[gouraud | FLOAT_ITERATION], COLOUR_TEMPS, 4)?,
+            pixel_program(&texture_pixel_code(), &[TEXCOORD0_ITERATOR], TEXTURE_TEMPS, 2)?,
+            pixel_program(&modulate_pixel_code(), &MODULATE_ITERATORS, MODULATE_TEMPS, 6)?,
+        ];
+
+        let mut vertex = [secondary; 6];
+        for (slot, kind) in vertex.iter_mut().zip(VertexKind::ALL) {
+            let (program, len) = vertex_program(kind);
+            *slot = a.alloc_words(VERTEX_USSE_HEAP, &program[..len], 16, code)?;
+        }
+        let mut emit = [secondary; 16];
+        for (count, slot) in (1..).zip(emit.iter_mut()) {
+            *slot = a.alloc_words(VERTEX_USSE_HEAP, &state_emit_code(count), 8, code)?;
+        }
+        Ok(Programs { dummy_pixel, dummy_vertex, secondary, terminate_use, sa_update, pt_off, bg_use, pixel, vertex, emit })
+    }
+}
+
+/// Where and over what scenes render: the end-of-tile pixel event that writes each tile to the
+/// destination through the PBE, the background object that takes each pixel from the source
+/// through the TAG, and the terminate's state for the target's tiles. The same for every frame
+/// into one destination from one source, so made once ([`Output::new`]).
+pub struct Output {
     /// The pixel event PDS program (`ui32EDMPixelPDSAddr`).
     pub pixel_event: Buffer,
     /// The background object's PDS state (`aui32SpecObject`).
@@ -1096,8 +1253,8 @@ pub struct Scene {
     pub end_of_tile: Buffer,
     /// The background object's pixel PDS program (with the TAG state).
     pub background: Buffer,
-    /// How many meshes it draws.
-    pub meshes: usize,
+    /// The VDM stream's end: secondary attribute update, dummy state, terminate.
+    terminate: [u32; 11],
 }
 
 /// The USSE attribute registers of the core (`ui32NumUSEAttributeRegisters`,
@@ -1159,118 +1316,74 @@ fn pds_state(secondary: &Buffer, secondary_data: u32, primary: &Buffer, primary_
 /// The VDM words that draw `mesh`, before the terminate: the MTE state update and the
 /// primitive block (`SendClearPrims`, `WriteMTEStateCopyPrograms`, `SetupStateUpdate`,
 /// `SetupVerticesAndShaderForClear`, `GLES2EmitState`), and before them the vertex secondary
-/// update that loads the vertex program's uniforms, if it has any. `dummy` and `dummy_vertex`
-/// are the task control words of the dummy pixel and vertex USSE programs a secondary program
-/// starts. Returns the words, how many there are, and the vertex buffer.
-fn mesh_stream(
-    memory: &mut Memory,
-    mesh: &Mesh,
-    secondary: &Buffer,
-    dummy: u32,
-    dummy_vertex: u32,
-) -> Result<([u32; MESH_STREAM_WORDS], usize, Buffer), Error> {
+/// update that loads the vertex program's uniforms, if it has any. The code comes from
+/// `programs`; what is the mesh's own (its state, the PDS programs that name it, its vertices,
+/// indices and uniforms, a texture's secondary program) from `alloc`. Returns the words and how
+/// many there are.
+fn mesh_stream(alloc: &mut impl Allocator, programs: &Programs, mesh: &Mesh) -> Result<([u32; MESH_STREAM_WORDS], usize), Error> {
     let code = sgx_mem::PLAIN;
     let index_count = mesh.indices.len();
-    if index_count == 0 || index_count % 3 != 0 || index_count > MAX_INDICES || mesh.indices.iter().any(|&i| i as usize >= mesh.vertices.len()) {
+    if index_count == 0 || !index_count.is_multiple_of(3) || index_count > MAX_INDICES || mesh.indices.iter().any(|&i| i as usize >= mesh.vertices.len()) {
         return Err(Error::Indices);
     }
 
-    // The pixel side: the program (colour mask 0xf) and its PDS program, one FPU iterator
-    // (the vertex colour, packed; flat or Gouraud by `Shading`) and no texture (PDSGeneratePixelShaderProgram
-    // as SetupFragmentShaderForClear asks for it, run under an emulator).
-    // With a colour transform, our own program, the colour iterated as four floats.
-    // With a texture, the sample: the coordinates iterated as floats like the transformed
-    // colour, the TAG state put in by a secondary program of the mesh's own.
-    // With a colour transform, its values as uniforms, loaded by a secondary program of the
-    // mesh's own.
-    let mut secondary = *secondary;
-    let (mut secondary_data, mut secondaries) = (16, 0);
+    // The pixel side: the program of the mesh's kind, and its secondary program: the dummy,
+    // or with a texture one of the mesh's own that puts the TAG state in, or with a colour
+    // transform one that loads its values as uniforms.
+    let (mut secondary, mut secondary_data, mut secondaries) = (programs.secondary, 16, 0);
     if let Some(texture) = &mesh.texture {
-        let (program, size) = texture_secondary_program(dummy, &tag_state(texture));
-        secondary = memory.alloc_words(PDS_PIXEL_HEAP, &program, 16, code)?;
+        let (program, size) = texture_secondary_program(programs.dummy_pixel, &tag_state(texture));
+        secondary = alloc.alloc_words(PDS_PIXEL_HEAP, &program, 16, code)?;
         (secondary_data, secondaries) = (size, 4);
     } else if let Some(c) = &mesh.colour {
-        (secondary, secondary_data) = uniforms(memory, PDS_PIXEL_HEAP, &c.uniforms(), dummy)?;
+        (secondary, secondary_data) = uniforms(alloc, PDS_PIXEL_HEAP, &c.uniforms(), programs.dummy_pixel)?;
         secondaries = COLOUR_SECONDARIES;
     }
-    let (pixel_use, iterator, temps, primaries) = match (&mesh.texture, &mesh.colour) {
-        (Some(_), _) if mesh.modulate => (
-            memory.alloc_words(PIXEL_USSE_HEAP, &modulate_pixel_code(), 16, code)?,
-            MODULATE_ITERATORS[0],
-            MODULATE_TEMPS,
-            6,
-        ),
-        (Some(_), _) => (memory.alloc_words(PIXEL_USSE_HEAP, &texture_pixel_code(), 16, code)?, TEXCOORD0_ITERATOR, TEXTURE_TEMPS, 2),
-        (None, Some(_)) => (
-            memory.alloc_words(PIXEL_USSE_HEAP, &colour_pixel_code(), 16, code)?,
-            mesh.shading.iterator() | FLOAT_ITERATION,
-            COLOUR_TEMPS,
-            4,
-        ),
-        (None, None) => (memory.alloc_words(PIXEL_USSE_HEAP, &CLEAR_PIXEL_CODE, 16, code)?, mesh.shading.iterator(), 0, 1),
-    };
-    let task = pixel_code(&pixel_use) | (temps + 3) >> 2 << 24;
-    // PDSGeneratePixelShaderProgram (under an emulator): the task control, then an FPU
-    // iterator a data word, padded to 16 bytes; in the code a DOUTI issue per iterator
-    // (0x07040c02, then 0x07041102 for the second's word), each into the primaries after the
-    // one before, its size in words less one at bits 4..5 (aui8LayerSize, as GLES sets it:
-    // 3 for the colour's four floats, 1 for the two coordinates; with 0, one word each, the
-    // coordinates land a register late: measured).
-    let pixel = if mesh.texture.is_some() && mesh.modulate {
-        let [first, second] = MODULATE_ITERATORS;
-        let words = [task, 6, 0, first, second, 0, 0, 0, 0x0700_01B5, 0x0704_0C32, 0x0704_1112, 0xAF00_0000];
-        (memory.alloc_words(PDS_PIXEL_HEAP, &words, 16, code)?, 32)
-    } else {
-        let words = [task, 6, 0, iterator, 0x0700_01B5, 0x0704_0C02, 0xAF00_0000];
-        (memory.alloc_words(PDS_PIXEL_HEAP, &words, 16, code)?, 16)
-    };
-    let pds = pds_state(&secondary, secondary_data, &pixel.0, pixel.1, pixel_dms(primaries, temps, secondaries));
+    let pixel = &programs.pixel[pixel_kind(mesh)];
+    let pds = pds_state(&secondary, secondary_data, &pixel.pds, pixel.data, pixel_dms(pixel.primaries, pixel.temps, secondaries));
 
     let (words, count) = mte_state(mesh, &pds);
     let (outputs, _) = selects(mesh);
-    let state = memory.alloc_words(PDS_VERTEX_HEAP, &words[..count as usize], 16, code)?;
+    let state = alloc.alloc_words(PDS_VERTEX_HEAP, &words[..count as usize], 16, code)?;
     // Copied into the MTE by a PDS program that DMAs the words into the primary attributes
     // (EncodeDmaBurst: address, count − 1 | destination << 8) and the state emit program.
-    let emit = memory.alloc_words(VERTEX_USSE_HEAP, &state_emit_code(count), 8, code)?;
-    let copy = memory.alloc_words(
+    let emit = &programs.emit[count as usize - 1];
+    let copy = alloc.alloc_words(
         PDS_VERTEX_HEAP,
-        &[state.va, count - 1, 0, 0, vertex_code(&emit), 0, 0, 0, 0x0701_8113, 0x0704_01A5, 0xAF00_0000],
+        &[state.va, count - 1, 0, 0, vertex_code(emit), 0, 0, 0, 0x0701_8113, 0x0704_01A5, 0xAF00_0000],
         16,
         code,
     )?;
 
     // The vertices: x, y, z, colour, u, v; 24 bytes each. The indices, 16 bits, two a word.
-    let vertices = memory.alloc(GENERAL_HEAP, VERTEX_SIZE * mesh.vertices.len() as u32, 16, sgx_mem::PLAIN)?;
+    let vertices = alloc.alloc(GENERAL_HEAP, VERTEX_SIZE * mesh.vertices.len() as u32, 16, sgx_mem::PLAIN)?;
     for (i, v) in mesh.vertices.iter().enumerate() {
         let words = [v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), v.colour, v.u.to_bits(), v.v.to_bits()];
         vertices.write_words(VERTEX_SIZE * i as u32, &words);
     }
-    let indices = memory.alloc(GENERAL_HEAP, (2 * index_count as u32).next_multiple_of(4), 16, sgx_mem::PLAIN)?;
+    let indices = alloc.alloc(GENERAL_HEAP, (2 * index_count as u32).next_multiple_of(4), 16, sgx_mem::PLAIN)?;
     for (i, pair) in mesh.indices.chunks(2).enumerate() {
         let high = pair.get(1).copied().unwrap_or(0);
         indices.write(4 * i as u32, pair[0] as u32 | (high as u32) << 16);
     }
 
-    // The vertex program, and the PDS program that DMAs each vertex (one stream, stride 24,
-    // one element of 24 bytes to attribute 0: its size in words − 1, the stride) and starts
-    // it (PDSGenerateVertexShaderProgram, run under an emulator).
-    // With a transform, our own program; its temporaries go in the task control word
-    // (`(temps + 3) >> 2 << 24`, WritePDSVertexShaderProgramWithVAO), its uniforms in the
-    // vertex secondary attributes, loaded by a secondary update in the VDM stream before the
-    // primitive block (SetupStateUpdate without an MTE state: 0xe100, the secondaries in
-    // 4-register units).
+    // The PDS program that DMAs each vertex (one stream, stride 24, one element of 24 bytes to
+    // attribute 0: its size in words − 1, the stride) and starts the vertex program
+    // (PDSGenerateVertexShaderProgram, run under an emulator). With a transform, our own
+    // program; its temporaries go in the task control word (`(temps + 3) >> 2 << 24`,
+    // WritePDSVertexShaderProgramWithVAO), its uniforms in the vertex secondary attributes,
+    // loaded by a secondary update in the VDM stream before the primitive block
+    // (SetupStateUpdate without an MTE state: 0xe100, the secondaries in 4-register units).
     let mut sa_update = None;
     let mut temps = 0;
     if let Some(t) = &mesh.transform {
         let words = t.uniforms();
-        let (program, data) = uniforms(memory, PDS_VERTEX_HEAP, &words, dummy_vertex)?;
+        let (program, data) = uniforms(alloc, PDS_VERTEX_HEAP, &words, programs.dummy_vertex)?;
         sa_update = Some([program.va >> 4 | 0x4000_0000, data_size(data) | 0xE100 | (words.len() as u32 + 3) >> 2]);
         temps = TRANSFORM_TEMPS;
     }
-    let (program, program_len) = vertex_program(mesh);
-    let vertex_use = memory.alloc_words(VERTEX_USSE_HEAP, &program[..program_len], 16, code)?;
-    let task = vertex_code(&vertex_use) | (temps + 3) >> 2 << 24;
-    let vertex = memory.alloc_words(
+    let task = vertex_code(&programs.vertex[VertexKind::of(mesh)]) | (temps + 3) >> 2 << 24;
+    let vertex = alloc.alloc_words(
         PDS_VERTEX_HEAP,
         &[vertices.va, VERTEX_PRIMARIES - 1, VERTEX_SIZE, 0, task, 0, 0, 0, 0x6780_0072, 0x2F01_91A3, 0x0304_01F5, 0xAF00_0000],
         16,
@@ -1296,7 +1409,7 @@ fn mesh_stream(
         vertex.va >> 4 | 0x7000_0000,
         32 >> 4 | dms_word5(temps, outputs >> 24),
     ]);
-    Ok((stream, n + 8, vertices))
+    Ok((stream, n + 8))
 }
 
 /// The most VDM words [`mesh_stream`] gives a mesh: a vertex secondary update, the MTE state
@@ -1351,107 +1464,100 @@ fn tag_state(source: &Surface) -> [u32; 4] {
     ]
 }
 
-impl Scene {
-    /// The programs that make the 3D pass copy `source` to `destination` (both `target`'s
-    /// size), then draw `meshes` over it in order (at most [`MAX_MESHES`]; a [`Triangle`] is
-    /// drawn as [`Triangle::mesh`]), with `pixel_event` the template from `libsrv_um.so`.
+impl Output {
+    /// The output for scenes that copy `source` to `destination` (both `target`'s size) under
+    /// their meshes, with `pixel_event` the template from `libsrv_um.so`, the programs from
+    /// `programs`.
     pub fn new(
-        memory: &mut Memory,
+        alloc: &mut impl Allocator,
+        programs: &Programs,
         target: &RenderTarget,
         source: &Surface,
         destination: &Surface,
         pixel_event: &[u8],
-        meshes: &[Mesh],
-    ) -> Result<Scene, Error> {
+    ) -> Result<Output, Error> {
         if pixel_event.len() != PIXEL_EVENT_SIZE {
             return Err(Error::Template);
         }
-        if meshes.len() > MAX_MESHES {
-            return Err(Error::TooManyMeshes);
-        }
         let code = sgx_mem::PLAIN;
 
-        // The dummy secondary pixel program, for the background object and the triangles.
-        let dummy_fragment = memory.alloc_words(PIXEL_USSE_HEAP, &NOP_END, 8, code)?;
-        let secondary = memory.alloc_words(PDS_PIXEL_HEAP, &[pixel_code(&dummy_fragment), 0, 0, 0, 0x0700_01A5, 0xAF00_0000], 16, code)?;
-
-        let dummy_vertex = memory.alloc_words(VERTEX_USSE_HEAP, &NOP_END, 8, code)?;
-
-        // The meshes, each its state update and primitive block, before the terminate.
-        let mut stream = [0; MESH_STREAM_WORDS * MAX_MESHES + 11];
-        let mut len = 0;
-        for mesh in meshes {
-            let (words, n, _) = mesh_stream(memory, mesh, &secondary, pixel_code(&dummy_fragment), vertex_code(&dummy_vertex))?;
-            stream[len..len + n].copy_from_slice(&words[..n]);
-            len += n;
-        }
-
         // The TA side: secondary attribute update, dummy state, terminate (OutputTerminateState).
-        let terminate_use = memory.alloc_words(
-            VERTEX_USSE_HEAP,
-            &[0x0000_0000, 0xFA44_0700, 0xA000_0000, 0x50A1_1009, 0xA020_0000, 0xFB2F_4000],
-            8,
-            code,
-        )?;
-        let sa_update = memory.alloc_words(PDS_VERTEX_HEAP, &[vertex_code(&dummy_vertex), 0, 0, 0, 0x0700_01A5, 0xAF00_0000], 16, code)?;
         let region = target.tiling.screen_y_max | target.tiling.screen_x_max << 16;
         let state_program = |header: u32, region: u32| -> [u32; 16] {
             let mut p = [0; 16];
             p[0] = header;
             p[4] = region;
             p[5] = 0x100;
-            p[8] = vertex_code(&terminate_use);
+            p[8] = vertex_code(&programs.terminate_use);
             p[12..].copy_from_slice(&[0x0701_81A6, 0x0705_81A6, 0x0708_01A5, 0xAF00_0000]);
             p
         };
         let mut both = [0; 32];
         both[..16].copy_from_slice(&state_program(0x2000, region));
         both[16..].copy_from_slice(&state_program(0x800, 0));
-        let states = memory.alloc_words(PDS_VERTEX_HEAP, &both, 16, code)?;
+        let states = alloc.alloc_words(PDS_VERTEX_HEAP, &both, 16, code)?;
         let terminate = states.va;
         let dummy = states.va + 64;
-        let terminate_words = [
-                sa_update.va >> 4 | 0x4000_0000,
-                data_size(16) | 0x0000_E100,
-                dummy >> 4 | 0x4000_0000,
-                data_size(48) | 0x0202_4201,
-                dummy >> 4 | 0x4000_0000,
-                data_size(48) | 0x0202_6201,
-                dummy >> 4 | 0x4000_0000,
-                data_size(48) | 0x0202_8201,
-                terminate >> 4 | 0x6000_0000,
-                data_size(48) | 0x0202_2201,
-                0xC000_0000,
+        let terminate = [
+            programs.sa_update.va >> 4 | 0x4000_0000,
+            data_size(16) | 0x0000_E100,
+            dummy >> 4 | 0x4000_0000,
+            data_size(48) | 0x0202_4201,
+            dummy >> 4 | 0x4000_0000,
+            data_size(48) | 0x0202_6201,
+            dummy >> 4 | 0x4000_0000,
+            data_size(48) | 0x0202_8201,
+            terminate >> 4 | 0x6000_0000,
+            data_size(48) | 0x0202_2201,
+            0xC000_0000,
         ];
-        stream[len..len + terminate_words.len()].copy_from_slice(&terminate_words);
-        len += terminate_words.len();
-        let vdm = memory.alloc_words(GENERAL_HEAP, &stream[..len], 16, sgx_mem::PLAIN)?;
 
         // The pixel event: end of tile (emit the tile), end of render, PT off.
         let (state, sideband) = pbe_state(destination);
-        let end_of_tile = memory.alloc_words(PIXEL_USSE_HEAP, &end_of_tile_code(&state, sideband), 8, code)?;
+        let end_of_tile = alloc.alloc_words(PIXEL_USSE_HEAP, &end_of_tile_code(&state, sideband), 8, code)?;
         let mut eor_state = state;
         eor_state[4] = (state[4] & 0xFF00_0000) | 1;
         eor_state[5] = state[5] & 0xFF00_0000;
-        let end_of_render = memory.alloc_words(PIXEL_USSE_HEAP, &end_of_tile_code(&eor_state, sideband), 8, code)?;
-        let pt_off = memory.alloc_words(PIXEL_USSE_HEAP, &NOP_END, 8, code)?;
-        let event = memory.alloc_blob(PDS_PIXEL_HEAP, pixel_event, 16, code)?;
-        event.write_words(0, &[pixel_code(&end_of_tile), 0, pixel_code(&end_of_render), 0, pixel_code(&pt_off), 0, 0]);
+        let end_of_render = alloc.alloc_words(PIXEL_USSE_HEAP, &end_of_tile_code(&eor_state, sideband), 8, code)?;
+        let event = alloc.alloc_blob(PDS_PIXEL_HEAP, pixel_event, 16, code)?;
+        event.write_words(0, &[pixel_code(&end_of_tile), 0, pixel_code(&end_of_render), 0, pixel_code(&programs.pt_off), 0, 0]);
         event.write(9 * 4, 0x3_0000);
 
         // The background object: a pixel program that writes what the TAG samples from the
         // source, and the dummy secondary program before it.
-        let bg_use = memory.alloc_words(PIXEL_USSE_HEAP, &[PHAS[0], PHAS[1], 0xA000_0000, 0x50A5_0009], 8, code)?;
         let tag = tag_state(source);
-        let background = memory.alloc_words(
+        let background = alloc.alloc_words(
             PDS_PIXEL_HEAP,
-            &[pixel_code(&bg_use), 10, 0, 0xF800, tag[0], tag[1], tag[2], tag[3], 0x0700_01B5, 0x0704_0C02, 0x0704_1004, 0xAF00_0000],
+            &[pixel_code(&programs.bg_use), 10, 0, 0xF800, tag[0], tag[1], tag[2], tag[3], 0x0700_01B5, 0x0704_0C02, 0x0704_1004, 0xAF00_0000],
             16,
             code,
         )?;
-        let spec_object = pds_state(&secondary, 16, &background, 32, pixel_dms(4, 0, 0));
+        let spec_object = pds_state(&programs.secondary, 16, &background, 32, pixel_dms(4, 0, 0));
 
-        Ok(Scene { vdm, pixel_event: event, spec_object, end_of_tile, background, meshes: meshes.len() })
+        Ok(Output { pixel_event: event, spec_object, end_of_tile, background, terminate })
+    }
+}
+
+impl Scene {
+    /// A frame that draws `meshes` in order (at most [`MAX_MESHES`]; a [`Triangle`] is drawn
+    /// as [`Triangle::mesh`]) over `output`'s background, with `programs`' code: only what is
+    /// the frame's own comes from `alloc` (with a [`Packed`], a page or two in each heap it
+    /// uses).
+    pub fn new(alloc: &mut impl Allocator, programs: &Programs, output: &Output, meshes: &[Mesh]) -> Result<Scene, Error> {
+        if meshes.len() > MAX_MESHES {
+            return Err(Error::TooManyMeshes);
+        }
+        let mut stream = [0; MESH_STREAM_WORDS * MAX_MESHES + 11];
+        let mut len = 0;
+        for mesh in meshes {
+            let (words, n) = mesh_stream(alloc, programs, mesh)?;
+            stream[len..len + n].copy_from_slice(&words[..n]);
+            len += n;
+        }
+        stream[len..len + output.terminate.len()].copy_from_slice(&output.terminate);
+        len += output.terminate.len();
+        let vdm = alloc.alloc_words(GENERAL_HEAP, &stream[..len], 16, sgx_mem::PLAIN)?;
+        Ok(Scene { vdm, pixel_event: output.pixel_event, spec_object: output.spec_object, meshes: meshes.len() })
     }
 }
 

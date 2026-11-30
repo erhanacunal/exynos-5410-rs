@@ -42,13 +42,15 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use exynos_5410_rs::drivers::dsim::Dsim;
 use exynos_5410_rs::drivers::fimd::Window;
+use exynos_5410_rs::drivers::s6e8fa0::{self, Brightness, aid};
 use exynos_5410_rs::drivers::mct::{LocalTimer, Mct};
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::sgx::{self, BifFault};
-use exynos_5410_rs::drivers::sgx_mem::{self, Buffer, Memory};
+use exynos_5410_rs::drivers::sgx_mem::{self, Buffer, Memory, Packed};
 use exynos_5410_rs::drivers::sgx_mmu::{self, GENERAL_HEAP, Mmu};
-use exynos_5410_rs::drivers::sgx_render::{self, DepthBuffer, DepthPass, RenderContext, RenderTarget, Scene, Status, Surface};
+use exynos_5410_rs::drivers::sgx_render::{self, DepthBuffer, DepthPass, Output, Programs, RenderContext, RenderTarget, Scene, Status, Surface};
 use exynos_5410_rs::drivers::sgx_uk::{self, Blobs, Microkernel};
 use exynos_5410_rs::drivers::sgx_render::Mesh;
 use exynos_5410_rs::{BootArgs, console, irq, mmu, print, println, soc};
@@ -129,6 +131,9 @@ struct Gpu {
     uk: Microkernel,
     context: RenderContext,
     target: RenderTarget,
+    /// The program cache, and where the scenes render to and from.
+    programs: Programs,
+    output: Output,
     scene: Scene,
     triangles: [Scene; scenes::TESTS.len()],
     /// The depth buffer and the two scenes rendered with it.
@@ -178,6 +183,7 @@ fn main(_args: BootArgs) -> ! {
         fb.height,
         fb.stride
     );
+    dim_screen();
 
     if let Err(error) = sgx::start_vpll() {
         println!("VPLL: {:?}", error);
@@ -237,7 +243,7 @@ fn main(_args: BootArgs) -> ! {
         "  VDM stream {:#010x}, pixel event {:#010x}, background {:#010x}, spec object {:#010x} {:#010x} {:#010x}",
         gpu.scene.vdm.va,
         gpu.scene.pixel_event.va,
-        gpu.scene.background.va,
+        gpu.output.background.va,
         gpu.scene.spec_object[0],
         gpu.scene.spec_object[1],
         gpu.scene.spec_object[2]
@@ -276,6 +282,23 @@ fn main(_args: BootArgs) -> ! {
     done(Some((&gpu, &mut memory)))
 }
 
+/// The panel's brightness for these tests: 10 % (25 of the backlight's 255, about 25 nit), to
+/// spare the battery; what the GPU draws is checked in memory, not by eye.
+const BRIGHTNESS: u8 = 25;
+
+/// Sets the panel the bootloader left on to [`BRIGHTNESS`], with its own calibration.
+fn dim_screen() {
+    let dsim = Dsim::new();
+    let result = s6e8fa0::read_calibration(&dsim).and_then(|calibration| {
+        let level = aid::level_for_brightness(BRIGHTNESS);
+        Brightness::level(&calibration, level).write(&dsim).map(|()| level)
+    });
+    match result {
+        Ok(level) => println!("panel brightness {} nit", aid::nit(level)),
+        Err(error) => println!("panel brightness left as it is: {:?}", error),
+    }
+}
+
 /// Everything in GPU memory: the microkernel, the context, the target, the scene, the
 /// surfaces.
 fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer) -> Result<Gpu, &'static str> {
@@ -289,22 +312,24 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer) -
     let target = sgx_render::create_target(memory, &context, fb.width, fb.height).map_err(|_| "render target")?;
     let surface = Surface { va: destination.va, width: fb.width, height: fb.height, stride: fb.stride as u32 };
     let source_surface = Surface { va: source.va, ..surface };
-    let scene = Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT, &[]).map_err(|_| "scene")?;
+    let depth = sgx_render::create_depth(memory, &target).map_err(|_| "depth buffer")?;
+    let status = memory.alloc(GENERAL_HEAP, 16, 0x10, sgx_mem::CONSISTENT).map_err(|_| "status")?;
+    let programs = Programs::new(memory).map_err(|_| "programs")?;
+    // Every scene of the tests, packed: they stay for the keys to render again.
+    let packed = &mut Packed::new(memory);
+    let output = Output::new(packed, &programs, &target, &source_surface, &surface, PIXEL_EVENT).map_err(|_| "output")?;
+    let mut scene_of = |test: &scenes::Test| {
+        scenes::with_meshes(test, &source_surface, |meshes| Scene::new(packed, &programs, &output, meshes)).map_err(|_| "scene")
+    };
     let mut triangles = [const { None }; scenes::TESTS.len()];
     for (slot, test) in triangles.iter_mut().zip(scenes::TESTS.iter()) {
-        let scene = scenes::with_meshes(test, &source_surface, |meshes| Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT, meshes));
-        *slot = Some(scene.map_err(|_| "triangle scene")?);
+        *slot = Some(scene_of(test)?);
     }
     let triangles = triangles.map(|scene| scene.expect("built"));
-    let depth = sgx_render::create_depth(memory, &target).map_err(|_| "depth buffer")?;
-    let mut depth_scene = |test: &scenes::Test| {
-        scenes::with_meshes(test, &source_surface, |meshes| Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT, meshes))
-            .map_err(|_| "depth scene")
-    };
-    let near = depth_scene(&scenes::DEPTH_NEAR)?;
-    let far = depth_scene(&scenes::DEPTH_FAR)?;
-    let status = memory.alloc(GENERAL_HEAP, 16, 0x10, sgx_mem::CONSISTENT).map_err(|_| "status")?;
-    Ok(Gpu { uk, context, target, scene, triangles, depth, near, far, status, source, destination, surface })
+    let near = scene_of(&scenes::DEPTH_NEAR)?;
+    let far = scene_of(&scenes::DEPTH_FAR)?;
+    let scene = Scene::new(packed, &programs, &output, &[]).map_err(|_| "scene")?;
+    Ok(Gpu { uk, context, target, programs, output, scene, triangles, depth, near, far, status, source, destination, surface })
 }
 
 /// What the framebuffer is cleared to before a render: magenta, which the pattern never has.
@@ -422,16 +447,24 @@ fn animate(gpu: &Gpu, memory: &mut Memory) {
             return;
         }
     };
+    let source = Surface { va: gpu.source.va, ..gpu.surface };
+    let output = match Output::new(memory, &gpu.programs, &target, &source, &gpu.surface, PIXEL_EVENT) {
+        Ok(output) => output,
+        Err(error) => {
+            println!("  output: {:?}", error);
+            memory.release(outer);
+            return;
+        }
+    };
     memory.mmu().sync();
     gpu.uk.owe_cache_control(sgx_uk::CC_INVAL_BIF_PT | sgx_uk::CC_INVAL_BIF_SL);
     println!(
-        "  context {:#010x}, target's RT data set {:#010x}: {} KiB",
+        "  context {:#010x}, target's RT data set {:#010x}, output: {} KiB",
         context.hw.va,
         target.rt_data_set.va,
         (memory.used() - used_before) / 1024
     );
 
-    let source = Surface { va: gpu.source.va, ..gpu.surface };
     let irqs_before = GPU_IRQS.load(Ordering::Relaxed);
     let ticks_before = TICKS.load(Ordering::Relaxed);
     let (mut build_us, mut render_us, mut worst_render, mut frame_pages) = (0u64, 0u64, 0u64, 0u32);
@@ -442,9 +475,9 @@ fn animate(gpu: &Gpu, memory: &mut Memory) {
         let mark = memory.mark();
         let test = scenes::animated(frame, FRAMES);
         let t0 = mct.micros();
-        let built = scenes::with_meshes(&test, &source, |meshes: &[Mesh]| {
-            Scene::new(memory, &target, &source, &gpu.surface, PIXEL_EVENT, meshes)
-        });
+        // Only what is the frame's own, packed; the code is the program cache's.
+        let packed = &mut Packed::new(memory);
+        let built = scenes::with_meshes(&test, &source, |meshes: &[Mesh]| Scene::new(packed, &gpu.programs, &output, meshes));
         let scene = match built {
             Ok(scene) => scene,
             Err(error) => {

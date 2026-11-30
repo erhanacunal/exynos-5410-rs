@@ -675,6 +675,30 @@ pub enum Format {
     F16,
     /// 10-bit fixed point (`c10`).
     C10,
+    /// `ima16`'s b and c: one byte of each 16-bit lane, unsigned (`.u8`; a register's byte
+    /// `.lo` or `.hi`).
+    U8,
+    /// The same, signed (`.s8`).
+    S8,
+    /// The same, libusc's "offset" byte (`.o8`).
+    O8,
+}
+
+impl Format {
+    /// `ima16`'s byte formats, in their code order (1, 2, 3; 0 is 16 bits).
+    pub const BYTES: [Format; 3] = [Format::U8, Format::S8, Format::O8];
+
+    /// The suffix in the text (`f32`, the default, has none).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Format::F32 => "",
+            Format::F16 => "f16",
+            Format::C10 => "c10",
+            Format::U8 => "u8",
+            Format::S8 => "s8",
+            Format::O8 => "o8",
+        }
+    }
 }
 
 /// A register bank, or what else an operand is.
@@ -1002,9 +1026,15 @@ impl Mods {
     pub const I32: Mods = Mods(1 << 24);
     /// `.c10` (`vmov`): four 10-bit lanes in a pair.
     pub const C10: Mods = Mods(1 << 25);
+    /// `.cin` (`imae`): adds the carry register's carry (libusc's `CIENABLE`, w1[9]).
+    pub const CIN: Mods = Mods(1 << 26);
+    /// `.cout` (`imae`): writes the carry out to the carry register (`COUTENABLE`, w1[8]).
+    pub const COUT: Mods = Mods(1 << 27);
+    /// `.i1` (`imae` with a carry): the carry register i1 rather than i0 (w1[15]).
+    pub const I1: Mods = Mods(1 << 28);
 
     /// Each with its name, in printing order.
-    pub const NAMES: [(Mods, &'static str); 26] = [
+    pub const NAMES: [(Mods, &'static str); 29] = [
         (Mods::SKIPINV, "skipinv"),
         (Mods::NOSCHED, "nosched"),
         (Mods::F2, "f2"),
@@ -1030,6 +1060,9 @@ impl Mods {
         (Mods::I16, "i16"),
         (Mods::I32, "i32"),
         (Mods::C10, "c10"),
+        (Mods::CIN, "cin"),
+        (Mods::COUT, "cout"),
+        (Mods::I1, "i1"),
         (Mods::END, "end"),
     ];
 

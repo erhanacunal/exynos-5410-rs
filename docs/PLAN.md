@@ -202,8 +202,9 @@ GPUs took teams years). Phases, each a stopping point:
    (libGLESv2's, not libusc's) repeats the same (probes 54–59). sgx_render's background
    vertex program now reads whole.
    Done: `vmovc`/`vmovcu8`, the move on a test (2300 random ones agreed).
-   Next, as the work needs them, each through `usse diff`: the integer byte formats and
-   carries.
+   Done: the integer byte formats (`ima16`'s b and c, `.u8 .s8 .o8` with the byte `.lo` or
+   `.hi`) and `imae`'s carry (`.cout`, `.cin`, `.i1`), agreed with libusc. Next: measure both
+   on the GPU (probes 60–70: which byte `.lo` is, what O8 is, the carry through i0 and i1).
 3. The compiler: a small shading language (or a Rust embedded one) to these instructions,
    with register allocation over temporaries and pairs; checked on the phone against the
    reference rasteriser as the hand-written programs were.

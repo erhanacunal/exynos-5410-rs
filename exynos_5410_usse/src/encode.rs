@@ -35,10 +35,15 @@ fn at<T>(arg: usize, r: R<T>) -> R<T> {
 /// The instruction's two words.
 pub fn encode(i: &Inst) -> R<[u32; 2]> {
     let a = &i.args;
-    // A data format only on a sample's coordinates.
+    // A data format only on a sample's coordinates (f16, c10) and ima16's b and c (bytes).
     for (k, o) in i.operands().iter().enumerate() {
-        if o.format != Format::F32 && !(k == 1 && i.op.sample().is_some()) {
-            return at(k, err("no data format here"));
+        let ok = match o.format {
+            Format::F32 => true,
+            Format::F16 | Format::C10 => k == 1 && i.op.sample().is_some(),
+            Format::U8 | Format::S8 | Format::O8 => matches!(k, 2 | 3) && i.op == Op::Ima16,
+        };
+        if !ok {
+            return at(k, err("no such data format here"));
         }
     }
     // The complement only on a bitwise instruction's second source; a half only on imae's.
@@ -46,7 +51,8 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
         if o.inv && !(k == 2 && i.op.bitwise()) {
             return at(k, err("no ~ here"));
         }
-        if o.half != Half::Whole && i.op != Op::Imae {
+        let byte = Format::BYTES.contains(&o.format);
+        if o.half != Half::Whole && i.op != Op::Imae && !byte {
             return at(k, err("no half here"));
         }
     }
@@ -216,11 +222,34 @@ fn ima16(i: &Inst) -> R<[u32; 2]> {
     }
     let dn = at(0, number(d, 7, false))?;
     let db = at(0, dest_bank(d))?;
+    // b's and c's formats: 16 bits (0), or a byte of each lane, U8 1, S8 2, O8 3 (a
+    // register's byte .lo or .hi; an immediate signed but in U8).
+    let mut formats = [0u32; 2];
+    let mut highs = [0u32; 2];
+    for (n, (k, o)) in [(kb, &b), (kc, &c)].into_iter().enumerate() {
+        formats[n] = match o.format {
+            Format::F32 => 0,
+            Format::U8 => 1,
+            Format::S8 => 2,
+            Format::O8 => 3,
+            _ => return at(k, err("formats: u8, s8, o8 (16 bits without)")),
+        };
+        if o.bank == Bank::Imm {
+            if o.half != Half::Whole {
+                return at(k, err("no byte select on an immediate"));
+            }
+        } else if formats[n] != 0 && o.half == Half::Whole {
+            return at(k, err("a byte is wanted: .lo or .hi"));
+        } else if formats[n] == 0 && o.half != Half::Whole {
+            return at(k, err("no half here"));
+        }
+        highs[n] = (o.half == Half::Hi) as u32;
+    }
     let an = at(ka, number(&a, 7, false))?;
     let a1 = at(ka, slot0(&a))?;
-    let bn = at(kb, int_number(&b, true))?;
+    let bn = at(kb, int_number(&b, formats[0] != 1))?;
     let (b0, b1) = at(kb, slot1(&b, true))?;
-    let cn = at(kc, int_number(&c, true))?;
+    let cn = at(kc, int_number(&c, formats[1] != 1))?;
     let (c0, c1) = at(kc, slot2(&c, true))?;
     let w0 = dn << 21 | an << 14 | bn << 7 | cn | b0 | c0;
     let w1 = 0xA000_0000
@@ -233,6 +262,10 @@ fn ima16(i: &Inst) -> R<[u32; 2]> {
         | c1
         | int_repeat(i)
         | (signed as u32) << 11
+        | formats[1] << 8
+        | formats[0] << 6
+        | highs[0] << 20
+        | highs[1] << 5
         | a1
         | db;
     Ok([w0, w1])
@@ -241,8 +274,8 @@ fn ima16(i: &Inst) -> R<[u32; 2]> {
 /// `imae` (10101, `EncodeIMAEInstruction`): d = a × b + c, a and b 16-bit halves (`.hi`: a
 /// w1[24], b w1[21]; b may be an immediate), c a half (`.hi` w1[20]) zero-extended, or with
 /// `.s16` sign-extended (w1[7:6] 1), or with `.u32` all 32 bits (2; then an immediate too).
-/// Slots as `ima16`'s; signed w1[11]; short predicate w1[26:25]; repeat up to 8. No carry in
-/// or out (w1[9], w1[8], the carry register w1[15]: not covered).
+/// Slots as `ima16`'s; signed w1[11]; short predicate w1[26:25]; repeat up to 8. Carry in
+/// `.cin` w1[9], out `.cout` w1[8], through the carry register i0 or (`.i1`, w1[15]) i1.
 fn imae(i: &Inst) -> R<[u32; 2]> {
     only(
         i,
@@ -251,10 +284,16 @@ fn imae(i: &Inst) -> R<[u32; 2]> {
             .with(Mods::END)
             .with(Mods::SIGNED)
             .with(Mods::S16)
-            .with(Mods::U32),
+            .with(Mods::U32)
+            .with(Mods::CIN)
+            .with(Mods::COUT)
+            .with(Mods::I1),
         Preds::Int,
         8,
     )?;
+    if i.mods.has(Mods::I1) && !i.mods.has(Mods::CIN) && !i.mods.has(Mods::COUT) {
+        return err(".i1 is the carry register: with .cin or .cout");
+    }
     let (d, a, b, c) = (&i.args[0], &i.args[1], &i.args[2], &i.args[3]);
     let fmt = match (i.mods.has(Mods::S16), i.mods.has(Mods::U32)) {
         (false, false) => 0,
@@ -314,7 +353,10 @@ fn imae(i: &Inst) -> R<[u32; 2]> {
         | b1
         | c1
         | int_repeat(i)
+        | flag(i, Mods::I1, 15)
         | flag(i, Mods::SIGNED, 11)
+        | flag(i, Mods::CIN, 9)
+        | flag(i, Mods::COUT, 8)
         | fmt << 6
         | a1
         | db;
@@ -1299,6 +1341,7 @@ fn smp(i: &Inst) -> R<[u32; 2]> {
         Format::F32 => 0,
         Format::F16 => 1 << 3,
         Format::C10 => 1 << 4,
+        _ => return at(1, err("coordinates: f32, f16 or c10")),
     };
     let sn = at(2, number(s, 7, true))?;
     let (s0, s1) = at(2, slot1(s, true))?;

@@ -12,7 +12,7 @@ under Unicorn and changing one thing at a time, and is checked against it contin
 | Where | What |
 |---|---|
 | `exynos_5410_usse/` | The assembler: instructions (`Inst`, `Op`, `Operand`), `encode` to two words, text `parse` and printing, `assemble` of a whole program; `decode` and `disassemble` back; `useasm::lower` gives the `USE_INST` libusc takes. `no_std`, no allocator: it runs on the phone too (`drivers::usse` re-exports it). |
-| `exynos_5410_usse/tests/` | Host tests: `libusc_vectors.txt` (6570 random instructions both assemblers agreed on, as `text ; words`) and the words the first GPU programs were written with. No blob or Python needed. |
+| `exynos_5410_usse/tests/` | Host tests: `libusc_vectors.txt` (6564 random instructions both assemblers agreed on, as `text ; words`) and the words the first GPU programs were written with. No blob or Python needed. |
 | `tools/blob_emu.py` | Loads a stock ARM blob at 0x10000 (Ghidra's base), applies its relocations, stubs its imports, calls its functions. |
 | `tools/libusc.py` | The oracle: `UseAssembleInstruction` for the SGX544 revision 0x73 core description, as a library or a line server (`--serve`). A rejection names the check's address. |
 | `tools/usse_probe.py` | Finds where fields go: changes each flag bit, register number bit, type, argument flag and index of an instruction in turn and prints the bits of the words that change (`--map` compact). |
@@ -77,8 +77,8 @@ value (which the text cannot write) is refused.
 `disassemble(words, with_words, out)` writes a listing that `assemble` takes back: branch
 targets inside the program as labels `l`*n* (the instruction's index, up to 64 of them), the
 words as a comment with `with_words`, and a pair of words it cannot decode as `.words w0, w1`
-(assembled back as they are). Checked by the corpus (each of its 6570 word pairs decodes,
-encodes back, and prints a text that parses back; 3670 to their own text, the rest other
+(assembled back as they are). Checked by the corpus (each of its 6564 word pairs decodes,
+encodes back, and prints a text that parses back; 3666 to their own text, the rest other
 spellings of the same words) and a program with labels in the tests.
 
 **Words by other hands.** `nearest(words)` is looser: the instruction of the words' family
@@ -121,7 +121,8 @@ done:
 Banks `r` temporaries, `o` outputs, `pa` primary and `sa` secondary attributes, `c` constants,
 `drc` data-return counters, `#` immediates (decimal, `0x`, or float: `#1.5`). Source modifiers
 `-` and `|...|`, and `~` (the complement: a bitwise instruction's second source, `~r2`,
-`~#0xffff`), and `.lo`/`.hi` (a 16-bit half: `imae`'s sources). A sample's coordinates take a format suffix, `.f16` or `.c10` (F32 without).
+`~#0xffff`), and `.lo`/`.hi` (a 16-bit half: `imae`'s sources), and a byte format (`ima16`'s
+b and c: `r2.u8.hi`, `#5.s8`). A sample's coordinates take a format suffix, `.f16` or `.c10` (F32 without).
 A destination's suffix is its write mask, a vector source's its swizzle (four
 of `xyzw012h`, `h` = ½), a complex instruction's source its component. Predicates `p0`..`p3`,
 `pn`, `!p0`, `!p1`, `!p2`. Modifiers `.skipinv .end .nosched .f2 .scale .f32 .f16 .data .info
@@ -321,16 +322,24 @@ pn 3).
   w1[23], no-schedule w1[22], end w1[18]; repeat − 1 w1[14:12], up to 8. libusc's
   shorthands encode as it: `iadd16 d, a, b` (a × #1 + b), `isub16` (a × #1 − b; −b given,
   it adds), `imul16` (a × b + #0), signed; `iaddu16`, `isubu16`, `imulu16` unsigned.
-  Not covered: the byte formats of b and c (U8, S8, O8 at w1[7:6], w1[9:8], with a byte
-  select w1[20], w1[5]), flags-2 0x400 (w1[10]), the destination's flag 2 (w1[24]), the
-  flags-2 field at bits 15..16 (w1[4:3]; libusc names it a destination shift).
+  b and c may be a byte of each lane: `.u8`, `.s8`, `.o8` (`USEASM_INTSRCSEL_U8` 0x1e, `S8`,
+  `O8`; b's format at w1[7:6], c's at w1[9:8], 16 bits 0, then 1, 2, 3), a register's byte
+  `.lo` or `.hi` (b w1[20], c w1[5]): `ima16 r0, r1, r2.u8.hi, r3.s8.lo`; an immediate's
+  format as a suffix, `#100.u8` (0..127 in U8, −64..63 otherwise). Which byte `.lo` and
+  `.hi` are, and what O8 is, not measured yet. Not covered: flags-2 0x400 (w1[10]), the
+  destination's flag 2 (w1[24]), the flags-2 field at bits 15..16 (w1[4:3]; libusc names it
+  a destination shift).
 - **`imae`** (10101, `EncodeIMAEInstruction`): d = a × b + c, 32 bits, a and b 16-bit halves
   (`.hi`: a w1[24], b w1[21]; b may be an immediate, 0..127, −64..63 with `.signed`), c a
   half (`.hi` w1[20]) zero-extended, `.s16` sign-extended, or `.u32` all 32 bits (or an
   immediate, −64..63, sign-extended); the format at w1[7:6] (0, 1, 2). `.signed` w1[11]
   (measured: 0xfffe × 3 gives −6, 0x2fffa without). Slots, predicate, repeat as `ima16`'s.
-  Not covered: carry out (w1[8]) and in (w1[9]) with their internal register (i0/i1,
-  w1[15]); flags-2 0x400 (w1[10]); the shift at w1[5:3].
+  Carry: `.cout` (`USEASM_INTSRCSEL_COUTENABLE`, w1[8]) writes the carry out of the sum to
+  the carry register, `.cin` (`CINENABLE`, w1[9]) adds it in; the register i0, or i1 with
+  `.i1` (w1[15]; libusc takes and ignores it without a carry, ours refuses that):
+  `imae.u32.cout r0, r4.lo, r5.lo, r6` then `imae.u32.cin r1, r7.lo, r8.lo, r9` (a 32-bit
+  sum's carry into the next word). Not measured yet. Not covered: flags-2 0x400 (w1[10]);
+  the shift at w1[5:3].
 - **`phas`** (11111 0x7a): two immediates in slots 1 (w0[13:7]) and 2 (w0[6:0]); w1 =
   0xfa430000, no-schedule w1[11], end w1[19].
 - **`phasimm #next, #temps`** (libusc's `PHASIMM`, `EncodePHASInstruction`): w1 = 0xfa440000

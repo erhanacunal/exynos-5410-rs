@@ -142,6 +142,13 @@ pub mod intsrcsel {
     pub const U32: u32 = 0x29;
     /// `ima16`'s second and third sources: 16 bits.
     pub const U16: u32 = 0x2C;
+    /// `ima16`'s byte formats.
+    pub const U8: u32 = 0x1E;
+    pub const S8: u32 = 0x1F;
+    pub const O8: u32 = 0x20;
+    /// `imae`'s carry in and out (`CIENABLE`, `COUTENABLE`).
+    pub const CIN: u32 = 0x2A;
+    pub const COUT: u32 = 0x2B;
 }
 
 impl Op {
@@ -255,6 +262,8 @@ fn reg(o: &Operand) -> [u32; 4] {
         Format::F32 => 0,
         Format::F16 => argflags::FMTF16,
         Format::C10 => argflags::FMTC10,
+        // ima16's bytes: its own arguments (below); the byte by .lo/.hi.
+        Format::U8 | Format::S8 | Format::O8 => 0,
     };
     let f = (o.neg as u32) * argflags::NEGATE
         | (o.abs as u32) * argflags::ABSOLUTE
@@ -347,12 +356,19 @@ pub fn lower(i: &Inst) -> UseInst {
         push(&mut u, [if m.has(Mods::PERINST) { 0x43 } else { 0x42 }, regtype::INTSRCSEL, 0, 0]);
     }
     if i.op == Op::Ima16 {
-        // The second and third sources' formats: 16 bits.
-        push(&mut u, [intsrcsel::U16, regtype::INTSRCSEL, 0, 0]);
-        push(&mut u, [intsrcsel::U16, regtype::INTSRCSEL, 0, 0]);
+        // The second and third sources' formats: 16 bits, or a byte.
+        let sel = |o: &Operand| match o.format {
+            Format::U8 => intsrcsel::U8,
+            Format::S8 => intsrcsel::S8,
+            Format::O8 => intsrcsel::O8,
+            _ => intsrcsel::U16,
+        };
+        let (b, c) = (&i.args[2], &i.args[3]);
+        push(&mut u, [sel(b), regtype::INTSRCSEL, 0, 0]);
+        push(&mut u, [sel(c), regtype::INTSRCSEL, 0, 0]);
     }
     if i.op == Op::Imae {
-        // c's format (both: a value libusc rejects), no carry out or in, the carry register.
+        // c's format (both: a value libusc rejects), carry out and in, the carry register.
         let f = match (m.has(Mods::S16), m.has(Mods::U32)) {
             (false, false) => intsrcsel::Z16,
             (true, false) => intsrcsel::S16,
@@ -360,9 +376,11 @@ pub fn lower(i: &Inst) -> UseInst {
             (true, true) => intsrcsel::NONE,
         };
         push(&mut u, [f, regtype::INTSRCSEL, 0, 0]);
-        push(&mut u, [intsrcsel::NONE, regtype::INTSRCSEL, 0, 0]);
-        push(&mut u, [intsrcsel::NONE, regtype::INTSRCSEL, 0, 0]);
-        push(&mut u, [0, regtype::FPINTERNAL, 0, 0]);
+        let cout = if m.has(Mods::COUT) { intsrcsel::COUT } else { intsrcsel::NONE };
+        let cin = if m.has(Mods::CIN) { intsrcsel::CIN } else { intsrcsel::NONE };
+        push(&mut u, [cout, regtype::INTSRCSEL, 0, 0]);
+        push(&mut u, [cin, regtype::INTSRCSEL, 0, 0]);
+        push(&mut u, [m.has(Mods::I1) as u32, regtype::FPINTERNAL, 0, 0]);
     }
     let vmov = matches!(i.op, Op::Vmov | Op::Vmovc | Op::Vmovcu8);
     u.flags1 = set(m.has(Mods::SKIPINV), flags1::SKIPINVALID)

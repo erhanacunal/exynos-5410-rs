@@ -461,8 +461,20 @@ fn ima16_any(w0: u32, w1: u32) -> Option<Inst> {
     let d = dest(bits(w0, 27, 21), w1)?;
     let a_bank = if bit(w1, 2) { Bank::Primary } else { Bank::Temp };
     let a = Operand::new(a_bank, bits(w0, 20, 14));
-    let b = int_imm(slot1(w0, w1, bits(w0, 13, 7), false)?, true);
-    let mut c = int_imm(slot2(w0, w1, bits(w0, 6, 0), false)?, true);
+    // b's and c's formats (16 bits, or a byte: U8, S8, O8) and, of a register, its byte.
+    let byte = |mut o: Operand, f: u32, hi: bool| {
+        let mut o2 = int_imm(o, f != 1);
+        if f != 0 {
+            o2.format = Format::BYTES[f as usize - 1];
+            if o.bank != Bank::Imm {
+                o2.half = if hi { Half::Hi } else { Half::Lo };
+            }
+        }
+        o = o2;
+        o
+    };
+    let b = byte(slot1(w0, w1, bits(w0, 13, 7), false)?, bits(w1, 7, 6), bit(w1, 20));
+    let mut c = byte(slot2(w0, w1, bits(w0, 6, 0), false)?, bits(w1, 9, 8), bit(w1, 5));
     c.neg = bit(w1, 21);
     let m = mods(
         [w0, w1],
@@ -515,7 +527,15 @@ fn imae(w0: u32, w1: u32) -> Option<Inst> {
     let c = if fmt == 2 { c } else { half(c, bit(w1, 20)) };
     let mut m = mods(
         [w0, w1],
-        &[SKIPINV, (Mods::NOSCHED, 1, 22), END, (Mods::SIGNED, 1, 11)],
+        &[
+            SKIPINV,
+            (Mods::NOSCHED, 1, 22),
+            END,
+            (Mods::SIGNED, 1, 11),
+            (Mods::CIN, 1, 9),
+            (Mods::COUT, 1, 8),
+            (Mods::I1, 1, 15),
+        ],
     );
     m = m.with(match fmt {
         0 => Mods(0),

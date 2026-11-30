@@ -301,8 +301,16 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
                 if *role == Role::Src && r.chance(if k == 1 && is_smp(op) { 30 } else { 3 }) {
                     o.format = r.pick(&[Format::F16, Format::C10]);
                 }
+                // ima16's b and c: a byte (of a register, .lo or .hi; mostly).
+                if op == Op::Ima16 && matches!(k, 2 | 3) && r.chance(50) {
+                    o.format = r.pick(&[Format::U8, Format::S8, Format::O8]);
+                    o.half = if r.chance(90) { r.pick(&[Half::Lo, Half::Hi]) } else { Half::Whole };
+                } else if op == Op::Ima16 && r.chance(3) {
+                    o.half = r.pick(&[Half::Lo, Half::Hi]);
+                }
                 if o.bank == Bank::Imm {
                     let inv = o.inv;
+                    let format = o.format;
                     o = Operand::imm(if op.bitwise() && k == 2 {
                         // 16 bits, rotated; complemented; or anything.
                         let v = r.below(1 << 16) as u32;
@@ -319,6 +327,9 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
                         r.below(140) as u32
                     });
                     o.inv = inv;
+                    if Format::BYTES.contains(&format) {
+                        o.format = format;
+                    }
                 }
             }
             Role::Imm => {
@@ -369,6 +380,7 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
             Mods::ALLINST | Mods::ANYINST if matches!(op, Op::Br | Op::Ba) => 20,
             Mods::SIGNED if matches!(op, Op::Ima16 | Op::Imae) => 40,
             Mods::S16 | Mods::U32 if op == Op::Imae => 35,
+            Mods::CIN | Mods::COUT | Mods::I1 if op == Op::Imae => 30,
             Mods::SAMPLE | Mods::SELECTIVE | Mods::PERINST if op == Op::Phasimm => 30,
             Mods::U8 | Mods::I16 | Mods::I32 | Mods::C10 | Mods::F16 | Mods::F32
                 if matches!(op, Op::Vmov | Op::Vmovc | Op::Vmovcu8) =>

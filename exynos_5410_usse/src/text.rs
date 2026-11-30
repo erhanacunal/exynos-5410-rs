@@ -261,6 +261,14 @@ fn operand(
         return Ok(operand(op, labels, default_mask, role, rest.trim_start())?.inv());
     }
     if let Some(v) = tok.strip_prefix('#') {
+        // A byte format (`ima16`'s b and c): `#5.u8`.
+        if let Some((v, f)) = v.rsplit_once('.')
+            && let Some(&format) = Format::BYTES.iter().find(|x| x.name() == f)
+        {
+            let mut o = Operand::imm(immediate(v.trim())?);
+            o.format = format;
+            return Ok(o);
+        }
         return Ok(Operand::imm(immediate(v.trim())?));
     }
     if tok == "_" {
@@ -341,10 +349,26 @@ fn operand(
             };
         }
         Role::Src if !suffix.is_empty() => {
-            o.format = match suffix {
+            // A format, then (a byte's) half: `r2.u8.hi`; or a half alone (an error to encode).
+            let (f, h) = match suffix.split_once('.') {
+                Some((f, h)) => (f, Some(h)),
+                None if matches!(suffix, "lo" | "hi") => ("", Some(suffix)),
+                None => (suffix, None),
+            };
+            o.format = match f {
+                "" => Format::F32,
                 "f16" => Format::F16,
                 "c10" => Format::C10,
-                _ => return bad("bad format (f16 or c10)"),
+                "u8" => Format::U8,
+                "s8" => Format::S8,
+                "o8" => Format::O8,
+                _ => return bad("bad format (f16, c10, u8, s8 or o8)"),
+            };
+            o.half = match h {
+                None => Half::Whole,
+                Some("lo") => Half::Lo,
+                Some("hi") => Half::Hi,
+                Some(_) => return bad("bad byte (lo or hi)"),
             };
         }
         _ if !suffix.is_empty() => return bad("no suffix here"),
@@ -541,10 +565,15 @@ fn write_operand(f: &mut fmt::Formatter, default_mask: u8, role: Role, o: &Opera
         // A branch's offset, signed (br), or address (ba).
         Bank::Imm if role == Role::Target => return write!(f, "#{}", o.num as i32),
         Bank::Imm => {
-            return if o.num < 0x100 {
-                write!(f, "#{}", o.num)
+            if o.num < 0x100 {
+                write!(f, "#{}", o.num)?;
             } else {
-                write!(f, "#{:#x}", o.num)
+                write!(f, "#{:#x}", o.num)?;
+            }
+            return if o.format != Format::F32 {
+                write!(f, ".{}", o.format.name())
+            } else {
+                Ok(())
             };
         }
         _ => {}
@@ -570,8 +599,14 @@ fn write_operand(f: &mut fmt::Formatter, default_mask: u8, role: Role, o: &Opera
             Ok(())
         }
         Role::VecSrc if o.swizzle != Swizzle::XYZW => write!(f, ".{}", o.swizzle),
-        Role::Src if o.format == Format::F16 => f.write_str(".f16"),
-        Role::Src if o.format == Format::C10 => f.write_str(".c10"),
+        Role::Src if o.format != Format::F32 => {
+            write!(f, ".{}", o.format.name())?;
+            match o.half {
+                Half::Whole => Ok(()),
+                Half::Lo => f.write_str(".lo"),
+                Half::Hi => f.write_str(".hi"),
+            }
+        }
         Role::CompSrc if o.comp != 0 => write!(f, ".{}", ['x', 'y', 'z', 'w'][o.comp as usize & 3]),
         _ if o.half == Half::Lo => f.write_str(".lo"),
         _ if o.half == Half::Hi => f.write_str(".hi"),

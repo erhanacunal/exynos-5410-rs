@@ -14,7 +14,12 @@
 //!    status word at the end of the TA and of the render; the framebuffer is compared with the
 //!    source afterwards. Measured: every pixel, both renders, about 6 ms from the kick.
 //!
-//! It renders twice, once into each RT data. Keys afterwards: `k` kick again (into a cleared
+//! It renders twice, once into each RT data.
+//! 4. Then a triangle over the copied source (`TRIANGLE`), drawn as `libGLESv2` draws its
+//!    clear primitive: an MTE state block, the vertex program, a VDM primitive block. Pixels
+//!    well inside it must have changed, pixels well outside must still be the source's.
+//!
+//! Keys afterwards: `k` kick the copy again, `t` the triangle again (each into a cleared
 //! framebuffer), `r` restart, `d` download mode.
 
 #![no_std]
@@ -28,7 +33,7 @@ use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::sgx::{self, BifFault};
 use exynos_5410_rs::drivers::sgx_mem::{self, Buffer, Memory};
 use exynos_5410_rs::drivers::sgx_mmu::{self, GENERAL_HEAP, Mmu};
-use exynos_5410_rs::drivers::sgx_render::{self, RenderContext, RenderTarget, Scene, Status, Surface};
+use exynos_5410_rs::drivers::sgx_render::{self, RenderContext, RenderTarget, Scene, Status, Surface, Triangle, Vertex};
 use exynos_5410_rs::drivers::sgx_uk::{self, Blobs, Microkernel};
 use exynos_5410_rs::{BootArgs, console, irq, mmu, print, println, soc};
 
@@ -100,11 +105,20 @@ fn pattern(x: u32, y: u32, width: u32, height: u32) -> u32 {
     r << 16 | g << 8 | b
 }
 
+/// The triangle: one colour per vertex, each a single byte, so that the screen shows which
+/// byte is which channel and whether the colour is interpolated.
+const TRIANGLE: Triangle = [
+    Vertex { x: 540.0, y: 240.0, colour: 0xFF00_00FF },
+    Vertex { x: 1000.0, y: 1600.0, colour: 0xFF00_FF00 },
+    Vertex { x: 80.0, y: 1600.0, colour: 0xFFFF_0000 },
+];
+
 struct Gpu {
     uk: Microkernel,
     context: RenderContext,
     target: RenderTarget,
     scene: Scene,
+    triangle: Scene,
     status: Buffer,
     source: Buffer,
     destination: Buffer,
@@ -230,10 +244,13 @@ fn main(_args: BootArgs) -> ! {
         None => println!("  GETMISCINFO: no answer"),
     }
 
-    render(&gpu);
+    render(&gpu, false);
     println!("
 again, into the other RT data:");
-    render(&gpu);
+    render(&gpu, false);
+    println!("
+the triangle:");
+    render(&gpu, true);
     done(Some(&gpu))
 }
 
@@ -250,17 +267,19 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer) -
     let target = sgx_render::create_target(memory, &context, fb.width, fb.height).map_err(|_| "render target")?;
     let surface = Surface { va: destination.va, width: fb.width, height: fb.height, stride: fb.stride as u32 };
     let source_surface = Surface { va: source.va, ..surface };
-    let scene = Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT).map_err(|_| "scene")?;
+    let scene = Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT, None).map_err(|_| "scene")?;
+    let triangle = Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT, Some(&TRIANGLE)).map_err(|_| "triangle scene")?;
     let status = memory.alloc(GENERAL_HEAP, 16, 0x10, sgx_mem::CONSISTENT).map_err(|_| "status")?;
-    Ok(Gpu { uk, context, target, scene, status, source, destination, surface })
+    Ok(Gpu { uk, context, target, scene, triangle, status, source, destination, surface })
 }
 
 /// What the framebuffer is cleared to before a render: magenta, which the pattern never has.
 const CLEAR: u32 = 0x00FF_00FF;
 
-/// Draws the pattern into the source, clears the framebuffer to [`CLEAR`], kicks, waits for
-/// the status words, compares.
-fn render(gpu: &Gpu) {
+/// Draws the pattern into the source, clears the framebuffer to [`CLEAR`], kicks the copy
+/// (or the triangle scene), waits for the status words, compares.
+fn render(gpu: &Gpu, triangle: bool) {
+    let scene = if triangle { &gpu.triangle } else { &gpu.scene };
     let mct = Mct::new();
     let s = &gpu.surface;
     let begin = mct.micros();
@@ -288,7 +307,7 @@ fn render(gpu: &Gpu) {
 
     let status = Status { ta: (gpu.status.va, TA_DONE), render: (gpu.status.va + 4, RENDER_DONE) };
     let begin = mct.micros();
-    let kicked = match sgx_render::kick(&gpu.uk, &gpu.context, &gpu.target, &gpu.scene, status) {
+    let kicked = match sgx_render::kick(&gpu.uk, &gpu.context, &gpu.target, scene, status) {
         Ok(kicked) => kicked,
         Err(error) => {
             println!("kick: {:?}", error);
@@ -342,8 +361,88 @@ fn render(gpu: &Gpu) {
         print!(" {:08x}", t.special.read(4 * i));
     }
     println!();
-    compare(gpu);
+    if triangle {
+        compare_triangle(gpu);
+    } else {
+        compare(gpu);
+    }
     report(gpu);
+}
+
+/// How far (`x`, `y`) lies inside [`TRIANGLE`], in pixels: the smallest distance to its three
+/// edges, negative outside.
+fn inside(x: f32, y: f32) -> f32 {
+    let t = &TRIANGLE;
+    let mut least = f32::MAX;
+    // Signed area, for the winding.
+    let area = (t[1].x - t[0].x) * (t[2].y - t[0].y) - (t[2].x - t[0].x) * (t[1].y - t[0].y);
+    for i in 0..3 {
+        let (a, b) = (&t[i], &t[(i + 1) % 3]);
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let length = libm_sqrt(dx * dx + dy * dy);
+        let mut d = (dx * (y - a.y) - dy * (x - a.x)) / length;
+        if area < 0.0 {
+            d = -d;
+        }
+        least = least.min(d);
+    }
+    least
+}
+
+/// A square root without `std` (Newton's method; enough for edge lengths).
+fn libm_sqrt(v: f32) -> f32 {
+    let mut r = if v > 1.0 { v } else { 1.0 };
+    for _ in 0..20 {
+        r = 0.5 * (r + v / r);
+    }
+    r
+}
+
+/// The framebuffer after the triangle scene: pixels more than 2 pixels inside the triangle
+/// should differ from the source, those more than 2 outside should not; and the colours at
+/// its corners and centre.
+fn compare_triangle(gpu: &Gpu) {
+    let s = &gpu.surface;
+    let (mut inner, mut inner_changed, mut outer, mut outer_same, mut edge) = (0u32, 0u32, 0u32, 0u32, 0u32);
+    let mut shown = 0;
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let offset = y * s.stride + 4 * x;
+            let got = gpu.destination.read(offset) & 0x00FF_FFFF;
+            let want = gpu.source.read(offset) & 0x00FF_FFFF;
+            let d = inside(x as f32 + 0.5, y as f32 + 0.5);
+            if d > 2.0 {
+                inner += 1;
+                if got != want {
+                    inner_changed += 1;
+                }
+            } else if d < -2.0 {
+                outer += 1;
+                if got == want {
+                    outer_same += 1;
+                } else if shown < 6 {
+                    println!("  outside ({}, {}): {:#08x}, source {:#08x}", x, y, got, want);
+                    shown += 1;
+                }
+            } else {
+                edge += 1;
+            }
+        }
+    }
+    println!(
+        "triangle: {} of {} pixels inside drawn, {} of {} outside the source's, {} on the edges",
+        inner_changed, inner, outer_same, outer, edge
+    );
+    let t = &TRIANGLE;
+    let cx = (t[0].x + t[1].x + t[2].x) / 3.0;
+    let cy = (t[0].y + t[1].y + t[2].y) / 3.0;
+    let at = |x: f32, y: f32| gpu.destination.read(y as u32 * s.stride + 4 * x as u32) & 0x00FF_FFFF;
+    for (i, v) in t.iter().enumerate() {
+        // A little way from the corner towards the centre.
+        let (x, y) = (v.x + (cx - v.x) * 0.05, v.y + (cy - v.y) * 0.05);
+        println!("  near vertex {} (colour {:#010x}) at ({}, {}): {:#08x}", i, v.colour, x as u32, y as u32, at(x, y));
+    }
+    println!("  centre ({}, {}): {:#08x}", cx as u32, cy as u32, at(cx, cy));
 }
 
 /// The framebuffer against the source: every pixel, and the first few that differ.
@@ -437,13 +536,18 @@ fn report(gpu: &Gpu) {
 }
 
 fn done(gpu: Option<&Gpu>) -> ! {
-    println!("gpu_render_test done. Keys: k kick again, r restart, d download mode.");
+    println!("gpu_render_test done. Keys: k kick the copy again, t the triangle, r restart, d download mode.");
     let uart = console::uart();
     loop {
         match uart.read_byte() {
             b'k' => {
                 if let Some(gpu) = gpu {
-                    render(gpu);
+                    render(gpu, false);
+                }
+            }
+            b't' => {
+                if let Some(gpu) = gpu {
+                    render(gpu, true);
                 }
             }
             b'r' => pmu::restart(BootMode::Normal),

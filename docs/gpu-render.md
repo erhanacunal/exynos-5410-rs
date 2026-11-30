@@ -338,6 +338,69 @@ t0–t3; code 0x070001b5 0x07040c02 0x07041004 0xaf000000. TAG words for a strid
 if prim ≥ 0x80000000`, `prim >> 4 | 2 << 27` (word 1 0x0801e000 with both in the PDS
 heaps).
 
+### A primitive: the clear (`SendClearPrims`)
+
+GLES's `glClear` draws a primitive through the whole TA path, the shortest one there is. The
+program generators it calls are pure functions, so their output is taken by running them:
+`libGLESv2` loaded at 0x10000 under Unicorn (ARM), its relocations applied, each generator
+called with the arguments GLES gives it (a script, not in the repository; the words below
+are what it printed). Three parts, all in the VDM control stream before the terminate:
+
+**The MTE state block.** For a colour-only clear (`ui32ClearFlags` 1, no depth, no stencil,
+no region clip), 10 words in the PDS vertex buffer: header 0xd443 (bit 0 ISP A, 1 ISP B, 2
+stencil word, 6 the PDS words, 7 region clip words), ISP A 0x01d00200 (0x01c00200 with a
+depth write; 0x100000 = no depth write), ISP B colour mask << 12 (0xf000), the three PDS
+words of the pixel program (as `aui32SpecObject`: the dummy secondary, the flags word, the
+primary), then 0x08001800, 0x10000, 0, 0 (the vertex output format: position and one
+colour).
+
+**Its copy into the MTE** (`WriteMTEStateCopyPrograms`). A PDS program DMAs the words into the
+primary attributes and starts the state emit USSE program for that count:
+
+    data  state address, (count − 1) | dest << 8, 0, 0, U(emit), 0, 0, 0      (32 bytes)
+    code  0x07018113 0x070401a5 0xaf000000
+
+(`EncodeDmaBurst`, one burst up to 256 words). The emit programs (`InitSpecialUSECodeBlocks`
+writes those for 1 to 24 words): `phas`, `0xa0000000 0x50a10009 | (count − 1) << 12` (one
+`mov` of *count* attributes to the outputs), `0xa0200000 0xfb2f4000` (emit, end). The VDM
+state update that runs it (`SetupStateUpdate`): `copy >> 4 | 0x40000000`, `(32 >> 4) << 27 |
+0x02022200 | (count + 3) >> 2` on USE pipe 0 (the pipe is GLES's `ui32CurrentOutputStateBlockUSEPipe`
++ 0x2000, which the terminate stream's dummies take as 1, 2, 3 after it).
+
+**The vertices and the primitive block** (`SetupVerticesAndShaderForClear`). Vertices of 16
+bytes, x, y in pixels, z, the packed colour; below 1534 pixels either way three vertices
+(0, 0), (2*W*, 0), (0, 2*H*), else four and a strip. Indices 16-bit, 0 1 2 (3). The vertex
+program (`USEGenWriteSpecialObjVtxProgram`, `USEGEN_CLEAR_PACKEDCOL`; position independent):
+
+    0x00000000 0xfa440700   phas
+    0xa0000000 0x50a12009   mov o0..2 ← pa0..2
+    0x420400c0 0x38820501   mov o3 ← 1.0
+    0xa0840180 0x40a00185   unpack pa3 byte 0 → o4 (float)
+    0xa08d4181 0x40a00189   byte 1 → o5
+    0xa0d68182 0x40a00185   byte 2 → o6
+    0xa0dfc183 0x40a00189   byte 3 → o7
+    0xa0200000 0xfb275000   emit the vertex, end
+
+Its PDS program (`PDSGenerateVertexShaderProgram`, one stream of stride 16, one 16-byte
+element to attribute 0, task control *U*(vertex program), 0, 0):
+
+    data  vertices, 3, 16, 0, U(vertex), 0, 0, 0                              (32 bytes)
+    code  0x67800072 0x2f0191a3 0x030401f5 0xaf000000
+
+The primitive block, 6 words: `count | 0x81c00000` (`| 0x0c000000` for the four-vertex
+strip), `indices & ~1`, 0x70000000, 0x003fffff, `vertex PDS >> 4 | 0x70000000`, `(32 >> 4)
+| 0x05800200`.
+
+**The pixel side** (`SetupFragmentShaderForClear`): `PDSGeneratePixelShaderProgram` with task
+control *U*(code), 6, 0, one FPU iterator 0x03c0a00f (the colour, packed) and no texture:
+
+    data  U(code), 6, 0, 0x03c0a00f                                           (16 bytes)
+    code  0x070001b5 0x07040c02 0xaf000000
+
+and the code for colour mask 0xf, `USEGenWriteClearPixelProgram`: `phas`, `0xa0000000
+0x50a50009` (the output ← primary attribute 0, the iterated colour). The other masks' code
+(`InitClearUSECodeBlocks`) is `phas`, `0xa0000000`, `mask << 11 | 0x90b40601`.
+
 ### The kick's other values (`ScheduleTA`)
 
 `ISPBGObjDepth` 1.0, `ISPBGObj` 0x300, `ISPIPFMisc` 0x000f0000, `ISPPerpendicular` and
@@ -370,3 +433,11 @@ the source's, with each RT data in turn. The microkernel writes
 `HWRenderDetails.ui32RenderFlags` (+0x108) from the command itself, counts the render in
 `ui32CompleteCount`, and sets the RT data's `ui32CommonStatus` to 0x11; no BIF fault, no
 assertion.
+
+The triangle (`Scene::new` with a `Triangle`): the stream above with the clear's state
+update and primitive block in front of the SA update, the background object still drawn
+first. Measured: the triangle exact (every pixel more than 2 pixels inside drawn, every one
+more than 2 outside untouched), 6.3 ms, 13 PB pages allocated, region headers written by
+core 0 only. Its colour is flat, vertex 0's, and byte 0 of the packed colour is red
+(`0xff0000ff` → 0xff0000): the clear's ISP/TSP state asks for no interpolation. The
+microkernel writes the command's `aui32SpecObject` into the special object's first words.

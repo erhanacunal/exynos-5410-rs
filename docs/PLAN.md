@@ -124,9 +124,12 @@ GPUs took teams years). Phases, each a stopping point:
   taken and cleared. A first render (`drivers::sgx_render`, `gpu_render_test`,
   [gpu-render.md](gpu-render.md)): a TA and a 3D kick of an empty scene whose background
   object copies a source surface to the framebuffer through the TAG and the PBE, measured
-  pixel exact in 6 ms (README). Next: a triangle, the TA's primitive path: a VDM primitive
-  block, the vertex shader (USSE), the MTE state copy, as `libGLESv2`'s `SendClearPrims`
-  draws its clear rectangle.
+  pixel exact in 6 ms (README). The first triangle through the TA's primitive path (MTE
+  state block and its copy, the clear's vertex program, a VDM primitive block), as
+  `libGLESv2`'s `SendClearPrims` draws its clear: measured, every pixel inside drawn and
+  every pixel outside untouched (README), flat colour. Next: a normal draw's state
+  (`glDrawArrays`' MTE state: viewport transform, Gouraud shading through the TSP), then
+  a shader of our own (USSE encodings from `libusc`).
 - **G3: a usable 3D path.** Only if G2 succeeds.
 
 ## Open items, smaller

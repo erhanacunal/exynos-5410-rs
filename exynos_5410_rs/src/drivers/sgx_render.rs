@@ -466,6 +466,55 @@ pub struct Surface {
 /// (`tools/sgx_blobs.py`), 100 bytes.
 pub const PIXEL_EVENT_SIZE: usize = 0x64;
 
+/// A vertex of a [`Triangle`]: a position in pixels (0, 0 the surface's top left corner),
+/// and a colour packed as GLES packs its clear colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vertex {
+    /// Pixels from the left edge.
+    pub x: f32,
+    /// Pixels from the top edge.
+    pub y: f32,
+    /// The colour, four 8-bit channels; the vertex program unpacks byte *i* into output
+    /// 4 + *i*.
+    pub colour: u32,
+}
+
+/// One triangle, drawn as `libGLESv2`'s `SendClearPrims` draws its clear primitive: an MTE
+/// state block (ISP and TSP control words, the pixel program), the vertex program that
+/// writes position and colour, and a VDM primitive block of three indices.
+pub type Triangle = [Vertex; 3];
+
+/// The state emit USSE program for `count` words (`USEGenWriteStateEmitProgram`, as
+/// `InitSpecialUSECodeBlocks` writes 1 to 16 of them): `phas`, one `mov` of the words from
+/// the primary attributes to the outputs (repeat count − 1 in bits 12..15 of the second
+/// word), the emit. Words from `libGLESv2` run under an emulator (`docs/gpu-render.md`).
+fn state_emit_code(count: u32) -> [u32; 6] {
+    [PHAS[0], PHAS[1], 0xA000_0000, 0x50A1_0009 | (count - 1) << 12, 0xA020_0000, 0xFB2F_4000]
+}
+
+/// The clear primitive's vertex program (`USEGenWriteSpecialObjVtxProgram`,
+/// `USEGEN_CLEAR_PACKEDCOL`): the position (attributes 0..2) to outputs 0..2, 1.0 to output 3,
+/// the packed colour (attribute 3) unpacked to four floats in outputs 4..7, the end of the
+/// vertex.
+const CLEAR_VERTEX_CODE: [u32; 16] = [
+    0x0000_0000, 0xFA44_0700, // phas
+    0xA000_0000, 0x50A1_2009, // mov o0..2, pa0..2
+    0x4204_00C0, 0x3882_0501, // mov o3, 1.0
+    0xA084_0180, 0x40A0_0185, // unpckf32 o4, pa3.b0
+    0xA08D_4181, 0x40A0_0189, // unpckf32 o5, pa3.b1
+    0xA0D6_8182, 0x40A0_0185, // unpckf32 o6, pa3.b2
+    0xA0DF_C183, 0x40A0_0189, // unpckf32 o7, pa3.b3
+    0xA020_0000, 0xFB27_5000, // emit the vertex, end
+];
+
+/// The clear's pixel program for colour mask 0xf (`USEGenWriteClearPixelProgram`): the
+/// iterated colour, already packed by the FPU iterator, to the output.
+const CLEAR_PIXEL_CODE: [u32; 4] = [PHAS[0], PHAS[1], 0xA000_0000, 0x50A5_0009];
+
+/// The MTE state block of the clear primitive with colour written and no depth or stencil
+/// (`SendClearPrims` with `GLES2_CLEARFLAG_COLOR` only, all four channels, no region clip).
+const MTE_STATE_WORDS: u32 = 10;
+
 /// What a frame's kick needs: the programs and the values they are reached by.
 pub struct Scene {
     /// The VDM control stream (`ui32VDMCtrlStreamBase`).
@@ -478,6 +527,94 @@ pub struct Scene {
     pub end_of_tile: Buffer,
     /// The background object's pixel PDS program (with the TAG state).
     pub background: Buffer,
+    /// The triangle's vertices (x, y, z, colour each), when the scene has one.
+    pub vertices: Option<Buffer>,
+}
+
+/// The PDS state words that name a pixel program (primary) and its secondary program
+/// (`aui32SpecObject`, the MTE state's PDS words): each address >> 4 with its data size
+/// >> 4 at bit 27, and which of them lie in the upper half of the address space.
+fn pds_state(secondary: &Buffer, secondary_data: u32, primary: &Buffer, primary_data: u32) -> [u32; 3] {
+    let data_size = |bytes: u32| (bytes >> 4) << 27;
+    let high = |address: u32| address >= 0x8000_0000;
+    [
+        (secondary.va & 0x7FFF_FFFF) >> 4 | data_size(secondary_data),
+        (if high(secondary.va) { 0x1_C000 } else { 0x1_8000 }) | 0x0800_0000 | if high(primary.va) { 0x2000 } else { 0 },
+        (primary.va & 0x7FFF_FFFF) >> 4 | data_size(primary_data),
+    ]
+}
+
+/// The VDM words that draw `triangle`, before the terminate: the MTE state update and the
+/// primitive block (`SendClearPrims`, `WriteMTEStateCopyPrograms`, `SetupStateUpdate`,
+/// `SetupVerticesAndShaderForClear`). Returns them and the vertex buffer.
+fn triangle_stream(memory: &mut Memory, triangle: &Triangle, secondary: &Buffer) -> Result<([u32; 8], Buffer), Error> {
+    let code = sgx_mem::PLAIN;
+
+    // The pixel side: the program (colour mask 0xf) and its PDS program, one FPU iterator
+    // (0x3c0a00f: the vertex colour, packed) and no texture (PDSGeneratePixelShaderProgram
+    // as SetupFragmentShaderForClear asks for it, run under an emulator).
+    let pixel_use = memory.alloc_words(PIXEL_USSE_HEAP, &CLEAR_PIXEL_CODE, 16, code)?;
+    let pixel = memory.alloc_words(
+        PDS_PIXEL_HEAP,
+        &[pixel_code(&pixel_use), 6, 0, 0x03C0_A00F, 0x0700_01B5, 0x0704_0C02, 0xAF00_0000],
+        16,
+        code,
+    )?;
+    let pds = pds_state(secondary, 16, &pixel, 16);
+
+    // The MTE state: header (ISP A, ISP B, PDS words, ...), ISP A (depth test always, no depth
+    // write), ISP B (colour mask << 12), the PDS state, then the vertex format words.
+    let state = memory.alloc_words(
+        PDS_VERTEX_HEAP,
+        &[0xD443, 0x01D0_0200, 0xF << 12, pds[0], pds[1], pds[2], 0x0800_1800, 0x1_0000, 0, 0],
+        16,
+        code,
+    )?;
+    // Copied into the MTE by a PDS program that DMAs the words into the primary attributes
+    // (EncodeDmaBurst: address, count − 1 | destination << 8) and the state emit program.
+    let emit = memory.alloc_words(VERTEX_USSE_HEAP, &state_emit_code(MTE_STATE_WORDS), 8, code)?;
+    let copy = memory.alloc_words(
+        PDS_VERTEX_HEAP,
+        &[state.va, MTE_STATE_WORDS - 1, 0, 0, vertex_code(&emit), 0, 0, 0, 0x0701_8113, 0x0704_01A5, 0xAF00_0000],
+        16,
+        code,
+    )?;
+
+    // The vertices: x, y, z (0.5), colour; 16 bytes each. The indices: 0, 1, 2 (16 bits).
+    let mut words = [0; 12];
+    for (i, v) in triangle.iter().enumerate() {
+        words[4 * i..4 * i + 4].copy_from_slice(&[v.x.to_bits(), v.y.to_bits(), 0.5f32.to_bits(), v.colour]);
+    }
+    let vertices = memory.alloc_words(GENERAL_HEAP, &words, 16, sgx_mem::PLAIN)?;
+    let indices = memory.alloc_words(GENERAL_HEAP, &[1 << 16, 2], 16, sgx_mem::PLAIN)?;
+
+    // The vertex program, and the PDS program that DMAs each vertex (one stream, stride 16,
+    // one element of 16 bytes to attribute 0) and starts it (PDSGenerateVertexShaderProgram,
+    // run under an emulator).
+    let vertex_use = memory.alloc_words(VERTEX_USSE_HEAP, &CLEAR_VERTEX_CODE, 16, code)?;
+    let vertex = memory.alloc_words(
+        PDS_VERTEX_HEAP,
+        &[vertices.va, 3, 16, 0, vertex_code(&vertex_use), 0, 0, 0, 0x6780_0072, 0x2F01_91A3, 0x0304_01F5, 0xAF00_0000],
+        16,
+        code,
+    )?;
+
+    let data_size = |bytes: u32| (bytes >> 4) << 27;
+    Ok((
+        [
+            // State update: the MTE state copy on USE pipe 0, its attributes in 4-word units.
+            copy.va >> 4 | 0x4000_0000,
+            data_size(32) | 0x0202_2200 | (MTE_STATE_WORDS + 3) >> 2,
+            // Primitive block: 3 indices, a triangle list, 16-bit indices, the vertex PDS program.
+            0x81C0_0003,
+            indices.va & !1,
+            0x7000_0000,
+            0x003F_FFFF,
+            vertex.va >> 4 | 0x7000_0000,
+            32 >> 4 | 0x0580_0200,
+        ],
+        vertices,
+    ))
 }
 
 /// `WritePBEEmitState` for `destination`: e0 to e5, and the sideband word.
@@ -525,18 +662,35 @@ fn tag_state(source: &Surface) -> [u32; 4] {
 
 impl Scene {
     /// The programs that make the 3D pass copy `source` to `destination` (both `target`'s
-    /// size), with `pixel_event` the template from `libsrv_um.so`.
+    /// size), and draw `triangle` over it if there is one, with `pixel_event` the template
+    /// from `libsrv_um.so`.
     pub fn new(
         memory: &mut Memory,
         target: &RenderTarget,
         source: &Surface,
         destination: &Surface,
         pixel_event: &[u8],
+        triangle: Option<&Triangle>,
     ) -> Result<Scene, Error> {
         if pixel_event.len() != PIXEL_EVENT_SIZE {
             return Err(Error::Template);
         }
         let code = sgx_mem::PLAIN;
+
+        // The dummy secondary pixel program, for the background object and the triangle.
+        let dummy_fragment = memory.alloc_words(PIXEL_USSE_HEAP, &NOP_END, 8, code)?;
+        let secondary = memory.alloc_words(PDS_PIXEL_HEAP, &[pixel_code(&dummy_fragment), 0, 0, 0, 0x0700_01A5, 0xAF00_0000], 16, code)?;
+
+        // The triangle, before the terminate.
+        let mut stream = [0; 19];
+        let mut len = 0;
+        let mut vertices = None;
+        if let Some(triangle) = triangle {
+            let (words, buffer) = triangle_stream(memory, triangle, &secondary)?;
+            stream[..words.len()].copy_from_slice(&words);
+            len = words.len();
+            vertices = Some(buffer);
+        }
 
         // The TA side: secondary attribute update, dummy state, terminate (OutputTerminateState).
         let terminate_use = memory.alloc_words(
@@ -564,9 +718,7 @@ impl Scene {
         let terminate = states.va;
         let dummy = states.va + 64;
         let data_size = |bytes: u32| (bytes >> 4) << 27;
-        let vdm = memory.alloc_words(
-            GENERAL_HEAP,
-            &[
+        let terminate_words = [
                 sa_update.va >> 4 | 0x4000_0000,
                 data_size(16) | 0x0000_E100,
                 dummy >> 4 | 0x4000_0000,
@@ -578,10 +730,10 @@ impl Scene {
                 terminate >> 4 | 0x6000_0000,
                 data_size(48) | 0x0202_2201,
                 0xC000_0000,
-            ],
-            16,
-            sgx_mem::PLAIN,
-        )?;
+        ];
+        stream[len..len + terminate_words.len()].copy_from_slice(&terminate_words);
+        len += terminate_words.len();
+        let vdm = memory.alloc_words(GENERAL_HEAP, &stream[..len], 16, sgx_mem::PLAIN)?;
 
         // The pixel event: end of tile (emit the tile), end of render, PT off.
         let (state, sideband) = pbe_state(destination);
@@ -605,16 +757,9 @@ impl Scene {
             16,
             code,
         )?;
-        let dummy_fragment = memory.alloc_words(PIXEL_USSE_HEAP, &NOP_END, 8, code)?;
-        let secondary = memory.alloc_words(PDS_PIXEL_HEAP, &[pixel_code(&dummy_fragment), 0, 0, 0, 0x0700_01A5, 0xAF00_0000], 16, code)?;
-        let high = |address: u32| address >= 0x8000_0000;
-        let spec_object = [
-            (secondary.va & 0x7FFF_FFFF) >> 4 | data_size(16),
-            (if high(secondary.va) { 0x1_C000 } else { 0x1_8000 }) | 0x0800_0000 | if high(background.va) { 0x2000 } else { 0 },
-            (background.va & 0x7FFF_FFFF) >> 4 | data_size(32),
-        ];
+        let spec_object = pds_state(&secondary, 16, &background, 32);
 
-        Ok(Scene { vdm, pixel_event: event, spec_object, end_of_tile, background })
+        Ok(Scene { vdm, pixel_event: event, spec_object, end_of_tile, background, vertices })
     }
 }
 

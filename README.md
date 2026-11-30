@@ -71,7 +71,8 @@ cite its files.
   `tools/sgx_blobs.py`) and starts it (phase G2), then reports what it did
 - `gpu_render_test/`: the GPU's first render (phase G2): a TA kick and the 3D pass after it,
   which copies a pattern the CPU draws into the bootloader's framebuffer through the texture
-  unit and the pixel back end; compares every pixel
+  unit and the pixel back end; compares every pixel. Then the first triangle over it, drawn
+  through the TA's primitive path
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART
@@ -554,6 +555,14 @@ core 1 started in 269 us
   only: 768 pixels right). The status words and the framebuffer are mapped cache consistent.
 - The microkernel fills `HWRenderDetails.ui32RenderFlags` itself, the TE initialises the
   region headers (to 0x04000400, empty), and no TA/3D dependency sync object is needed.
+- The first triangle: the VDM stream of the same scene with an MTE state block, its copy
+  program, and a primitive block of three 16-bit indices before the terminate, as
+  `libGLESv2`'s `SendClearPrims` draws its clear (the program words taken by running GLES's
+  generators under an emulator). Vertices (540, 240), (1000, 1600), (80, 1600) over the copied
+  source: all 618024 pixels more than 2 pixels inside it changed, all 1440376 more than 2
+  outside are still the source's; done 6.3 ms after the kick, 13 parameter buffer pages used,
+  no fault. The colour is flat, vertex 0's (as the clear's state asks), and byte 0 of the
+  packed colour is red: `0xff0000ff` shows as 0xff0000.
 
 `pmic_test`:
 

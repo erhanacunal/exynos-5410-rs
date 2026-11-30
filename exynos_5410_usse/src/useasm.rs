@@ -20,6 +20,18 @@ pub struct UseInst {
     /// A branch's target: relative to the branch for `br`, absolute for `ba` (the oracle
     /// gives libusc label 0 there).
     pub label: Option<u32>,
+    /// A dual-issue pair's second operation, the first's `psNext` ([`flags1::DUAL`] set).
+    pub second: Option<UseSecond>,
+}
+
+/// The second `USE_INST` of a dual-issue pair: its opcode, flags 1 (the write mask alone) and
+/// arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UseSecond {
+    pub op: u32,
+    pub flags1: u32,
+    pub args: [[u32; 4]; 11],
+    pub nargs: usize,
 }
 
 /// `USEASM_OPFLAGS1_*`.
@@ -36,6 +48,10 @@ pub mod flags1 {
     pub const PRED_SHIFT: u32 = 13;
     /// The end of the program (`.end`).
     pub const END: u32 = 1 << 17;
+    /// A dual-issue pair: the second operation is `psNext`.
+    pub const DUAL: u32 = 1 << 25;
+    /// The pair's unified store registers hold F16 (w1[21]).
+    pub const F16: u32 = 1 << 26;
     /// A test: the instruction also writes a predicate (`USE_INST`'s `uTest` says how).
     pub const TEST: u32 = 1 << 30;
 }
@@ -66,6 +82,10 @@ pub mod flags3 {
     pub const FREEP: u32 = 0x10_0000;
     pub const ALLINSTANCES: u32 = 0x40_0000;
     pub const ANYINSTANCES: u32 = 0x80_0000;
+    /// A dual-issue pair's source configuration (which slots its sources take), bits 24–25.
+    pub const SRCCFG_SHIFT: u32 = 24;
+    /// A dual-issue pair of three-lane operations.
+    pub const VEC3: u32 = 0x400_0000;
 }
 
 /// `USEASM_ARGFLAGS_*`.
@@ -180,6 +200,26 @@ impl Op {
             Op::Iaddu16 => 231,
             Op::Isubu16 => 232,
             Op::Imulu16 => 233,
+            Op::Vmad3 => 263,
+            Op::Vmad4 => 264,
+            Op::Vdp3 => 261,
+            Op::Vdp4 => 262,
+            Op::Vmul3 => 265,
+            Op::Vmul4 => 266,
+            Op::Vadd3 => 267,
+            Op::Vadd4 => 268,
+            Op::Vssq3 => 271,
+            Op::Vssq4 => 272,
+            Op::Vmov3 => 273,
+            Op::Vmov4 => 274,
+            Op::Fmad => 0,
+            Op::Fadd => 166,
+            Op::Fmul => 165,
+            Op::Fsubflr => 207,
+            Op::Frcp => 4,
+            Op::Frsq => 5,
+            Op::Fexp => 7,
+            Op::Flog => 6,
         }
     }
 }
@@ -196,6 +236,7 @@ fn reg(o: &Operand) -> [u32; 4] {
         Bank::Swizzle => regtype::SWIZZLE,
         Bank::Pred => regtype::PREDICATE,
         Bank::Discard => return [0, regtype::TEMP, argflags::DISABLEWB, 0],
+        Bank::Internal => regtype::FPINTERNAL,
     };
     let fmt = match o.format {
         Format::F32 => 0,
@@ -226,6 +267,7 @@ pub fn lower(i: &Inst) -> UseInst {
         args: [[0; 4]; 11],
         nargs: 0,
         label: None,
+        second: None,
     };
     let m = i.mods;
     let set = |cond: bool, bit: u32| if cond { bit } else { 0 };
@@ -294,6 +336,8 @@ pub fn lower(i: &Inst) -> UseInst {
         | set(m.has(Mods::END), flags1::END)
         | (i.repeat as u32) << flags1::REPEAT_SHIFT
         | mask << flags1::MASK_SHIFT
+        | set(i.second.is_some(), flags1::DUAL)
+        | set(i.second.is_some() && m.has(Mods::F16), flags1::F16)
         | i.pred.useasm() << flags1::PRED_SHIFT
         | set(i.test.is_some(), flags1::TEST);
     if let Some(t) = i.test {
@@ -311,5 +355,27 @@ pub fn lower(i: &Inst) -> UseInst {
         | set(m.has(Mods::FREEP), flags3::FREEP)
         | set(m.has(Mods::ALLINST), flags3::ALLINSTANCES)
         | set(m.has(Mods::ANYINST), flags3::ANYINSTANCES);
+    if let Some(s) = &i.second {
+        // The pair's mode, source configuration and masks as the encoder settles them.
+        let plan = crate::encode::dual_plan(i);
+        u.flags1 = u.flags1 & !(0xF << flags1::MASK_SHIFT)
+            | (plan.masks[0] as u32) << flags1::MASK_SHIFT;
+        u.flags3 |= plan.cfg << flags3::SRCCFG_SHIFT | set(plan.vec3, flags3::VEC3);
+        let mut second = UseSecond {
+            op: s.op.useasm(),
+            flags1: (plan.masks[1] as u32) << flags1::MASK_SHIFT,
+            args: [[0; 4]; 11],
+            nargs: 0,
+        };
+        for (o, role) in s.args.iter().zip(s.op.roles()) {
+            second.args[second.nargs] = reg(o);
+            second.nargs += 1;
+            if *role == Role::VecSrc {
+                second.args[second.nargs] = [o.swizzle.0 as u32, regtype::SWIZZLE, 0, 0];
+                second.nargs += 1;
+            }
+        }
+        u.second = Some(second);
+    }
     u
 }

@@ -12,7 +12,7 @@ under Unicorn and changing one thing at a time, and is checked against it contin
 | Where | What |
 |---|---|
 | `exynos_5410_usse/` | The assembler: instructions (`Inst`, `Op`, `Operand`), `encode` to two words, text `parse` and printing, `assemble` of a whole program; `useasm::lower` gives the `USE_INST` libusc takes. `no_std`, no allocator: it runs on the phone too (`drivers::usse` re-exports it). |
-| `exynos_5410_usse/tests/` | Host tests: `libusc_vectors.txt` (5365 random instructions both assemblers agreed on, as `text ; words`) and the words the first GPU programs were written with. No blob or Python needed. |
+| `exynos_5410_usse/tests/` | Host tests: `libusc_vectors.txt` (6337 random instructions both assemblers agreed on, as `text ; words`) and the words the first GPU programs were written with. No blob or Python needed. |
 | `tools/blob_emu.py` | Loads a stock ARM blob at 0x10000 (Ghidra's base), applies its relocations, stubs its imports, calls its functions. |
 | `tools/libusc.py` | The oracle: `UseAssembleInstruction` for the SGX544 revision 0x73 core description, as a library or a line server (`--serve`). A rejection names the check's address. |
 | `tools/usse_probe.py` | Finds where fields go: changes each flag bit, register number bit, type, argument flag and index of an instruction in turn and prints the bits of the words that change (`--map` compact). |
@@ -45,7 +45,9 @@ where noted below. With the vector tests (counted apart, `vadd.t`): 100 000 more
 seeds and 40 000 of the eight testable instructions alone, none of those. With `br` and `ba`
 (35 instructions): 100 000 more over two seeds, and 6000 of the branches alone, none. With
 the seven bitwise instructions (42): 60 000 more, and 74 000 of them alone, none. With the
-integer ones (50): 60 000 more, and 56 000 of the eight alone, none.
+integer ones (50): 60 000 more, and 56 000 of the eight alone, none. With the dual-issue
+pairs (the 20 operations of a pair, 122 with the packs): 14 000 random pairs, 8857 the same
+as libusc's, the rest rejected by both; and 9000 over everything, none.
 
 A branch's target goes to libusc as a label: the oracle's context answers label 0's address
 (`pfnGetLabelAddress`), and places a `br` at instruction 2^19 of the program (`puInst` −
@@ -62,6 +64,7 @@ label not known yet.
     smp2d.f32 r12, pa2, sa0, drc0
     smp2dbias.f32 r12, pa2.f16, sa0, r4, drc0
     vpcku8f32.skipinv.scale o0, r8, r10, xyzw
+    vdp4.skipinv r4, i0, -i1 + frcp i2, r0.x   ; a dual-issue pair
     wdf drc0
     vadd.tlt _, p0, r2, -r4               ; p0 = r2 < r4
     p0 br done                            ; a label, or #n
@@ -82,6 +85,15 @@ A **test** (`vmul vadd vfrc vdsx vdsy vmin vmax vdp`): a condition `.tgt .tge .t
 .tne` on the result, and a channel select `.c1 .c2 .c3 .andall .orall .perchan` (channel 0
 without one). Its operands are the destination (`_`: not written back), the predicate written
 (`p0`..`p3`), then the two sources: `vadd.tge r0, p1, r2, r4`. The destination's mask is x.
+
+A **dual-issue pair**: two operations on one line, `first + second`, one instruction. The
+operations: `vmad3 vdp3 vmul3 vadd3 vssq3 vmov3` and their four-lane forms, and `frsq frcp
+fmad fadd fmul fsubflr fexp flog` (one float: a component on each source). Their registers
+are the internal ones, `i0`..`i2`, but for one destination and one source from the unified
+store (`r o pa`, and `sa` for the source). The second takes no modifiers or predicate: the
+first's (`.skipinv .nosched .f16`, a short predicate) are the pair's. A destination without
+a mask gets the one the pair must have. The assembler picks the mode (three lanes or four)
+and the source configuration (which slots the sources take) from the operands.
 
 **Labels and branches**: `name:` before an instruction or alone on a line names the address
 of the next instruction (in instructions from the program's start); `br name` branches
@@ -187,6 +199,33 @@ pn 3).
   ties to even, and saturates; C10 is a signed 10-bit lane with 1.0 = 0xff.
   libusc's older `PCK*` and `UNPCK*` (20–78, `EncodePackInstruction`) are for cores without
   the vector unit: it rejects them when the core `SupportsVEC34`, as this one does.
+- **Dual issue** (00100 three lanes, 00101 four: the mode is in the opcode;
+  `EncodeDualIssueVectorInstruction`, libusc's `VMAD3`..`VMOV4` 261–274 and `FMAD` 0, `FRCP` 4,
+  `FRSQ` 5, `FLOG` 6, `FEXP` 7, `FMUL` 165, `FADD` 166, `FSUBFLR` 207, the second linked as the
+  first's `psNext` with flags-1 bit 25, the source configuration in flags-3 bits 24–25, three
+  lanes flags-3 bit 26). Which operations pair is a table (`g_aabValidVectorDualIssue`, 20
+  first × 13 second; `vmad` is never second); a three-lane operation never pairs with a
+  four-lane one, and a scalar operation with the extension bit (`fmad fadd fmul fsubflr fexp
+  flog` first) only in three-lane mode. The first's operation w1[14:12] (extension w1[22]),
+  the second's w0[20:18] (extension w1[11]). One operation writes an internal register: its
+  number w0[29:28], mask x, y, z w0[9:7] and w w1[22] (four lanes only); w1[10] when that is
+  the second. The other writes the unified store: w0[27:21] (a pair for a vector result, up
+  to r246 or pa254), bank w1[1:0] (o 1, pa 2), the mask fixed (x; xy for F16 or a vector
+  result; xyzw both). The sources: each operation's take slots from the source configuration
+  (w0[17:16]) by two tables (`g_aapeDualIssueVectorPrimaryMap`, `...SecondaryMap`): the
+  internal slots GPI0 (number w0[11:10], swizzle w1[9:6]), GPI1 (w0[13:12], swizzle w1[5:2],
+  extended w1[20], negate w1[26]), GPI2 (w0[15:14], its register as it is; when the first
+  operation has one source it must be i2 and is not encoded), and one unified store slot
+  (w0[6:0], a pair w0[5:0] up to r124 in every bank for a vector, the bank w0[31:30];
+  negate w1[15]; absolute w0[14] and extended swizzle w0[15] only when the first operation
+  has one source; swizzle w1[19:16]). A scalar operation's source gives its component as the
+  swizzle code. The swizzles, four lanes: `xxxx yyyy zzzz wwww xyzw yzww xyzz xxyz xyxy xywz
+  zxyw zwzw 0000 hhhh 1111 2222`, extended `yzxw zwxy xzwy yyww wyzw wzwz xyzx zzww xwzx yyyx
+  yyyz - yzxz xxyy xzww xyz1`; three lanes (w any): `xxx yyy zzz www xyz yzw xxy xyx yyx yyz
+  zxy xzy 000 hhh 111 222`, extended `xyy yxy xxz yxx xy0 x10 - yzx zyx zzy xy1`. Short
+  predicate w1[25:24], skip-invalid w1[23], F16 w1[21]; libusc takes no-schedule and encodes
+  nothing for it. Measured on the GPU (docs/gpu-render.md, "Dual issue"): both operations
+  read the internal registers as they were before the pair.
 - **Samples** (11100): `smp1d/2d/3d` and their `bias`, `replace` and `grad` forms (libusc's
   `SMP*D`, `SMP*DBIAS`, `SMP*DREPLACE`, `SMP*DGRAD`, opcodes 111–122): `smp2dbias d, coord,
   state, lod, drc`. Dest w0[27:21] (temp, or primary w1[7]); coord pair w0[20:14] with its bank
@@ -260,12 +299,14 @@ pn 3).
   written instead of a predicate), the flags-2 bit 0 a test takes (w1[21], meaning unknown).
   What each condition does is libusc's reading, measured on the GPU for `vadd` with −b,
   channel 0 (docs/gpu-render.md, "A predicate"); the other channel selects are not.
-- Not covered yet: dual issue, the branches' other flags (above), labels resolved by libusc
+- Dual issue: an all-scalar pair (`frcp` first and the like) is always encoded in four-lane
+  mode, though libusc takes it in three-lane mode too.
+- Not covered yet: the branches' other flags (above), labels resolved by libusc
   (its fixups: the oracle answers every label at once),
   the integer instructions above and `ima8`, `ima32`, `adif`, the 8-bit and 32-bit
   shorthands (`iadd8`, `isub32`), the packs' internal registers (`i0`..), data formats other than F32
-  (but a sample's coordinates), index registers, globals and internal
-  registers. libusc also lets a sample write r124–r127, which `encode` refuses.
+  (but a sample's coordinates), index registers, globals, and the internal
+  registers outside a dual-issue pair. libusc also lets a sample write r124–r127, which `encode` refuses.
 
 ## Adding an instruction
 

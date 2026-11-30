@@ -6,7 +6,8 @@
 //! second word.
 
 use crate::isa::{
-    Bank, Chan, Format, Half, Inst, Mods, Op, Operand, PackFormat, Pred, SampleMode, Swizzle, Test,
+    Bank, Chan, DualOp, Format, Half, Inst, Mods, Op, Operand, PackFormat, Pred, SampleMode, Second,
+    Swizzle, Test,
 };
 
 /// Why an instruction cannot be encoded.
@@ -51,6 +52,12 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
     }
     if let Some(t) = i.test {
         return vtest(i, t);
+    }
+    if i.second.is_some() {
+        return dual(i);
+    }
+    if i.op.dual().is_some() {
+        return err("only in a dual-issue pair (`first + second`)");
     }
     match i.op {
         Op::Mov => mov(i),
@@ -1175,5 +1182,394 @@ fn smp(i: &Inst) -> R<[u32; 2]> {
         | db
         | cb
         | drc.num;
+    Ok([w0, w1])
+}
+
+// ---------------------------------------------------------------------------------------
+// Dual issue
+// ---------------------------------------------------------------------------------------
+
+/// Where a dual-issue pair's source is read from (`DUALISSUEVECTOR_SRCSLOT_*`): one of the
+/// three internal register slots, or the unified store (the usual banks), one source at most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    Gpi0,
+    Gpi1,
+    Gpi2,
+    Us,
+}
+
+use Slot::{Gpi0, Gpi1, Gpi2, Us};
+
+type Slots = Option<&'static [Slot]>;
+
+/// `g_aapeDualIssueVectorPrimaryMap`: the first operation's sources' slots, by its source
+/// count − 1 and the source configuration.
+const PRIMARY: [[Slots; 4]; 3] = [
+    [Some(&[Us]), Some(&[Gpi0]), Some(&[Gpi1]), Some(&[Gpi2])],
+    [Some(&[Us, Gpi1]), Some(&[Gpi0, Us]), Some(&[Gpi0, Gpi1]), None],
+    [
+        Some(&[Us, Gpi1, Gpi2]),
+        Some(&[Gpi0, Us, Gpi2]),
+        Some(&[Gpi0, Gpi1, Us]),
+        Some(&[Gpi0, Gpi1, Gpi2]),
+    ],
+];
+
+/// `g_aaapeDualIssueVectorSecondaryMap`: the second's, by the first's source count − 1, the
+/// second's − 1 and the configuration.
+const SECONDARY: [[[Slots; 4]; 3]; 3] = [
+    [
+        [Some(&[Gpi0]), Some(&[Us]), Some(&[Us]), Some(&[Us])],
+        [Some(&[Gpi0, Gpi1]), Some(&[Us, Gpi1]), Some(&[Gpi0, Us]), Some(&[Gpi1, Us])],
+        [
+            Some(&[Gpi0, Gpi1, Gpi2]),
+            Some(&[Us, Gpi1, Gpi2]),
+            Some(&[Gpi0, Us, Gpi2]),
+            Some(&[Gpi0, Us, Gpi1]),
+        ],
+    ],
+    [
+        [Some(&[Gpi0]), Some(&[Gpi1]), Some(&[Us]), None],
+        [Some(&[Gpi0, Gpi2]), Some(&[Gpi1, Gpi2]), Some(&[Gpi2, Us]), None],
+        [None, None, None, None],
+    ],
+    [
+        [Some(&[Gpi0]), Some(&[Gpi1]), Some(&[Gpi2]), Some(&[Us])],
+        [None, None, None, None],
+        [None, None, None, None],
+    ],
+];
+
+/// `g_aabValidVectorDualIssue`: which pairs there are. Rows: the first operation, in
+/// [`DualOp::first`] order (vmad3 vdp3 vmul3 vadd3 vssq3 vmov3, the same four-lane, frsq frcp
+/// fmad fadd fmul fsubflr fexp flog); columns: the second (vdp vmul vadd vssq vmov frsq frcp
+/// fmad fadd fmul fsubflr fexp flog).
+const VALID: [&[u8; 13]; 20] = [
+    b"....+++....++",
+    b"....+++.+++++",
+    b"..+.+++.+++++",
+    b".+.++++.+++++",
+    b"..+.+++++++++",
+    b"++++.++++++++",
+    b"....+++....++",
+    b"....+++.+.+++",
+    b"..+.+++.+.+++",
+    b".+..+++....++",
+    b"..+.+++.+.+++",
+    b"++++.++++++++",
+    b"+++++..++++..",
+    b"+++++..++++..",
+    b"...++++....++",
+    b"+++++++.+++++",
+    b"+++++++.+++++",
+    b"+++++++.+++++",
+    b"+++++..++++..",
+    b"+++++..++++..",
+];
+
+/// The swizzles a pair's vector source takes, by code: four lanes, and three (the fourth
+/// lane then any). With the extension bit (GPI1's, and the unified store's when the first
+/// operation has one source) those of [`DUAL_EXT4`] and [`DUAL_EXT3`]
+/// (`EncodeDualIssueVectorSwizzle`, enumerated through libusc).
+const DUAL4: [Swizzle; 16] =
+    swizzles(*b"xxxxyyyyzzzzwwwwxyzwyzwwxyzzxxyzxyxyxywzzxywzwzw0000hhhh11112222");
+const DUAL3: [Swizzle; 16] =
+    swizzles(*b"xxxxyyyxzzzxwwwxxyzxyzwxxxyxxyxxyyxxyyzxzxyxxzyx000xhhhx111x222x");
+/// Code 11 has none (`xyzw` stands in: never matched, it is in [`DUAL4`]).
+const DUAL_EXT4: [Swizzle; 16] =
+    swizzles(*b"yzxwzwxyxzwyyywwwyzwwzwzxyzxzzwwxwzxyyyxyyyzxyzwyzxzxxyyxzwwxyz1");
+/// Codes 0..10; code 6 has none (`xyzw` stands in: never matched, it is in [`DUAL3`]).
+const DUAL_EXT3: [Swizzle; 11] =
+    swizzles(*b"xyyxyxyxxxzxyxxxxy0xx10xxyzwyzxxzyxxzzyxxy1x");
+
+/// What the encoding of a pair settles, which [`lower`](crate::useasm::lower) hands libusc
+/// too: the mode (three lanes or four), the source configuration, and each operation's write
+/// mask (a destination's default mask, 0, resolved).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DualPlan {
+    pub vec3: bool,
+    pub cfg: u32,
+    pub masks: [u8; 2],
+}
+
+/// The operations of a pair, or why it is not one.
+fn dual_ops(i: &Inst) -> R<(DualOp, DualOp, &Second)> {
+    let s = i.second.as_ref().ok_or(Error {
+        what: "not a pair",
+        arg: None,
+    })?;
+    let a = i.op.dual().ok_or(Error {
+        what: "not an operation of a dual-issue pair",
+        arg: None,
+    })?;
+    let b = s.op.dual().ok_or(Error {
+        what: "the second: not an operation of a dual-issue pair",
+        arg: None,
+    })?;
+    Ok((a, b, s))
+}
+
+/// The mode, source configuration and masks of a pair (see [`DualPlan`]); for a pair this
+/// assembler would not encode, its best guess (what libusc is then asked).
+pub fn dual_plan(i: &Inst) -> DualPlan {
+    dual_check(i).unwrap_or_else(|_| {
+        let lanes = |o: Option<Op>| o.and_then(|o| o.dual()).map_or(0, |d| d.lanes);
+        let ext = i.op.dual().is_some_and(|d| d.ext);
+        let vec3 = lanes(Some(i.op)) == 3 || lanes(i.second.map(|s| s.op)) == 3 || ext;
+        DualPlan {
+            vec3,
+            cfg: 0,
+            masks: [i.args[0].mask, i.second.map_or(0, |s| s.args[0].mask)],
+        }
+    })
+}
+
+fn dual_check(i: &Inst) -> R<DualPlan> {
+    let (a, b, s) = dual_ops(i)?;
+    let column = b.second.ok_or(Error {
+        what: "vmad cannot be the second of a pair",
+        arg: None,
+    })?;
+    if VALID[a.first][column] != b'+' {
+        return err("these two operations do not pair");
+    }
+    if a.lanes * b.lanes == 12 {
+        return err("a pair's vector operations: three lanes both, or four");
+    }
+    // Three lanes if either has three, or the first is a scalar operation with the extension
+    // bit (w1[22], which in four-lane mode is the internal destination's w).
+    let vec3 = a.lanes == 3 || b.lanes == 3 || a.ext;
+    if a.ext && (a.lanes == 4 || b.lanes == 4) {
+        return err("fmad, fadd, fmul, fsubflr, fexp, flog first: not with four-lane operations");
+    }
+    // One destination is an internal register (the GPI writer); the other the unified store.
+    let (d0, d1) = (&i.args[0], &s.args[0]);
+    let first_internal = d0.bank == Bank::Internal;
+    if !first_internal && d1.bank != Bank::Internal {
+        return err("one of a pair writes an internal register");
+    }
+    let (us, us_op) = if first_internal { (d1, b) } else { (d0, a) };
+    if us.bank == Bank::Internal {
+        return err("one of a pair writes the unified store (r, o, pa)");
+    }
+    let us_mask = match (us_op.result, i.mods.has(Mods::F16)) {
+        (false, false) => 1,
+        (false, true) | (true, false) => 3,
+        (true, true) => 0xF,
+    };
+    let full = if vec3 { 7 } else { 0xF };
+    let resolve = |d: &Operand, internal: bool| -> R<u8> {
+        match (internal, d.mask) {
+            (true, 0) => Ok(full),
+            (true, m) if m & !full != 0 => err("mask: x, y, z in a three-lane pair"),
+            (false, 0) => Ok(us_mask),
+            (false, m) if m != us_mask => {
+                err("mask: the unified store's is x (xy for F16 or a vector result, xyzw both)")
+            }
+            (_, m) => Ok(m),
+        }
+    };
+    let masks = [
+        at(0, resolve(d0, first_internal))?,
+        at(a.sources + 1, resolve(d1, !first_internal))?,
+    ];
+    // The source configuration: the first whose slots the sources fit (the unified store
+    // slot not an internal register, the others internal registers).
+    let fits = |slots: &[Slot], srcs: &[Operand]| {
+        slots
+            .iter()
+            .zip(srcs)
+            .all(|(&slot, o)| (slot == Us) != (o.bank == Bank::Internal))
+    };
+    let p = &PRIMARY[a.sources - 1];
+    let q = &SECONDARY[a.sources - 1][b.sources - 1];
+    let cfg = (0..4)
+        .find(|&c| match (p[c], q[c]) {
+            (Some(p), Some(q)) => {
+                fits(p, &i.args[1..=a.sources]) && fits(q, &s.args[1..=b.sources])
+            }
+            _ => false,
+        })
+        .ok_or(Error {
+            what: "no source configuration takes these sources (one from r, o, pa or sa)",
+            arg: None,
+        })?;
+    Ok(DualPlan {
+        vec3,
+        cfg: cfg as u32,
+        masks,
+    })
+}
+
+/// The encoding of one of a pair's sources in its slot (`EncodeDualIssueVectorSource`,
+/// `EncodeDualIssueSourceModifier`, `EncodeDualIssueVectorSwizzle`).
+fn dual_source(o: &Operand, slot: Slot, vector: bool, vec3: bool, src2_used: bool) -> R<[u32; 2]> {
+    let mut w = [0u32; 2];
+    if o.inv || o.half != Half::Whole || o.format != Format::F32 {
+        return err("no such modifier here");
+    }
+    if !vector && o.swizzle != Swizzle::XYZW || vector && o.comp != 0 {
+        return err("a vector operation's sources take swizzles, a scalar one's a component");
+    }
+    // Modifiers: negate on GPI1 and the unified store; absolute value on the unified store
+    // when the first operation has one source.
+    match slot {
+        Gpi1 if o.abs => return err("no absolute value on this source"),
+        Gpi1 => w[1] |= (o.neg as u32) << 26,
+        Us if o.abs && src2_used => return err("no absolute value on this source here"),
+        Us => {
+            w[1] |= (o.neg as u32) << 15;
+            w[0] |= (o.abs as u32) << 14;
+        }
+        _ if o.neg || o.abs => return err("no modifier on this source"),
+        _ => {}
+    }
+    // The register.
+    match slot {
+        Us => {
+            // A vector: a register pair, r0..r124 in every bank (`0x7c`, libusc's limit).
+            let n = if !vector {
+                number(o, 7, false)?
+            } else if o.num & 1 != 0 {
+                return err("register pair: an even number is wanted");
+            } else if o.num > 124 {
+                return err("register number out of range");
+            } else {
+                o.num >> 1
+            };
+            let bank = match o.bank {
+                Bank::Temp => 0,
+                Bank::Output => 1,
+                Bank::Primary => 2,
+                Bank::Secondary => 3,
+                _ => return err("the unified store source: r, o, pa or sa"),
+            };
+            w[0] |= n | bank << 30;
+        }
+        _ if o.num > 2 => return err("internal registers: i0..i2"),
+        Gpi0 => w[0] |= o.num << 10,
+        Gpi1 => w[0] |= o.num << 12,
+        _ if src2_used => w[0] |= o.num << 14,
+        _ if o.num != 2 => return err("this slot reads i2 (the first operation has one source)"),
+        _ => {}
+    }
+    // The swizzle (or the component).
+    if slot == Gpi2 {
+        let identity = if vec3 {
+            o.swizzle.0 & 0x1FF == Swizzle::XYZW.0 & 0x1FF
+        } else {
+            o.swizzle == Swizzle::XYZW
+        };
+        if vector && !identity || !vector && o.comp != 0 {
+            return err("this slot reads its register as it is (xyzw, or x)");
+        }
+        return Ok(w);
+    }
+    let ext_ok = match slot {
+        Gpi0 => false,
+        Gpi1 => true,
+        _ => !src2_used,
+    };
+    let (code, ext) = if !vector {
+        (o.comp as u32, false)
+    } else {
+        let same = |t: &Swizzle| {
+            if vec3 {
+                t.0 & 0x1FF == o.swizzle.0 & 0x1FF
+            } else {
+                *t == o.swizzle
+            }
+        };
+        let (base, extended): (&[Swizzle], &[Swizzle]) = if vec3 {
+            (&DUAL3, &DUAL_EXT3)
+        } else {
+            (&DUAL4, &DUAL_EXT4)
+        };
+        match base.iter().position(same) {
+            Some(c) => (c as u32, false),
+            None => match extended.iter().position(same) {
+                Some(c) if ext_ok => (c as u32, true),
+                _ => return err("swizzle not encodable on this source"),
+            },
+        }
+    };
+    match slot {
+        Gpi0 => w[1] |= code << 6,
+        Gpi1 => w[1] |= code << 2 | (ext as u32) << 20,
+        _ => {
+            w[1] |= code << 16;
+            w[0] |= (ext as u32) << 15;
+        }
+    }
+    Ok(w)
+}
+
+/// A dual-issue pair (`EncodeDualIssueVectorInstruction`).
+fn dual(i: &Inst) -> R<[u32; 2]> {
+    only(
+        i,
+        Mods::SKIPINV.with(Mods::NOSCHED).with(Mods::F16),
+        Preds::Short,
+        0,
+    )?;
+    let plan = dual_check(i)?;
+    let (a, b, s) = dual_ops(i)?;
+    let first_internal = i.args[0].bank == Bank::Internal;
+    let (gpi, us, us_op, us_arg) = if first_internal {
+        (&i.args[0], &s.args[0], b, a.sources + 1)
+    } else {
+        (&s.args[0], &i.args[0], a, 0)
+    };
+    let gpi_arg = if first_internal { 0 } else { a.sources + 1 };
+    let gpi_mask = plan.masks[!first_internal as usize] as u32;
+    let mut w0 = plan.cfg << 16 | b.code << 18;
+    let mut w1 = if plan.vec3 { 0x2000_0000 } else { 0x2800_0000 }
+        | pred(i.pred, Preds::Short)? << 24
+        | flag(i, Mods::SKIPINV, 23)
+        | flag(i, Mods::F16, 21)
+        | (a.ext as u32) << 22
+        | (b.ext as u32) << 11
+        | a.code << 12
+        | (!first_internal as u32) << 10;
+    // The internal destination: its number, its mask (w at w1[22], four lanes only).
+    if gpi.num > 2 {
+        return at(gpi_arg, err("internal registers: i0..i2"));
+    }
+    w0 |= gpi.num << 28 | (gpi_mask & 7) << 7;
+    w1 |= (gpi_mask >> 3) << 22;
+    // The unified store destination: a register pair for a vector result.
+    let n = at(
+        us_arg,
+        if us_op.result {
+            number(us, 7, true)
+        } else {
+            number(us, 7, false)
+        },
+    )?;
+    w0 |= n << 21;
+    w1 |= match us.bank {
+        Bank::Temp => 0,
+        Bank::Output => 1,
+        Bank::Primary => 2,
+        _ => return at(us_arg, err("the unified store destination: r, o or pa")),
+    };
+    // The sources.
+    let p = PRIMARY[a.sources - 1][plan.cfg as usize].unwrap_or(&[]);
+    let q = SECONDARY[a.sources - 1][b.sources - 1][plan.cfg as usize].unwrap_or(&[]);
+    let src2_used = a.sources > 1;
+    for (k, (o, &slot)) in i.args[1..=a.sources].iter().zip(p).enumerate() {
+        let w = at(k + 1, dual_source(o, slot, a.vector, plan.vec3, src2_used))?;
+        w0 |= w[0];
+        w1 |= w[1];
+    }
+    for (k, (o, &slot)) in s.args[1..=b.sources].iter().zip(q).enumerate() {
+        let w = at(
+            a.sources + 2 + k,
+            dual_source(o, slot, b.vector, plan.vec3, src2_used),
+        )?;
+        w0 |= w[0];
+        w1 |= w[1];
+    }
     Ok([w0, w1])
 }

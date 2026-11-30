@@ -21,7 +21,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 
 use exynos_5410_usse::{
     assemble, encode, parse, useasm, Bank, Chan, Cond, Format, Half, Inst, Mods, Op, Operand, Pred, Role,
-    Swizzle, Test,
+    Second, Swizzle, Test,
 };
 
 fn main() -> ExitCode {
@@ -144,7 +144,83 @@ fn testable(op: Op) -> bool {
     matches!(op, Op::Vmul | Op::Vadd | Op::Vfrc | Op::Vdsx | Op::Vdsy | Op::Vmin | Op::Vmax | Op::Vdp)
 }
 
+/// A random operand of a dual-issue pair: mostly an internal register (i0..i2, now and then
+/// i3), else a register of the usual banks.
+fn pair_operand(r: &mut Rng, role: Role, internal: bool) -> Operand {
+    let mut o = if internal {
+        Operand::new(Bank::Internal, if r.chance(95) { r.below(3) as u32 } else { 3 })
+    } else {
+        Operand::new(bank(r, role != Role::Dest), number(r))
+    };
+    if o.bank == Bank::Imm {
+        return Operand::imm(r.below(8) as u32);
+    }
+    match role {
+        Role::Dest => {
+            o.mask = if r.chance(75) { 0 } else { 1 + r.below(15) as u8 };
+            if o.bank == Bank::Secondary && r.chance(80) {
+                o.bank = Bank::Temp;
+            }
+        }
+        Role::VecSrc => {
+            o.swizzle = swizzle(r);
+            o.neg = r.chance(20);
+            o.abs = r.chance(15);
+        }
+        _ => {
+            o.comp = if r.chance(60) { 0 } else { r.below(4) as u8 };
+            o.neg = r.chance(20);
+            o.abs = r.chance(15);
+        }
+    }
+    o
+}
+
+/// A random dual-issue pair with `op` first: mostly the shapes libusc's tables allow, with
+/// one of the sources from the unified store.
+fn random_pair(r: &mut Rng, op: Op) -> Inst {
+    let seconds: Vec<Op> = Op::ALL.iter().copied().filter(|o| o.dual().is_some_and(|d| d.second.is_some())).collect();
+    let second = r.pick(&seconds);
+    let mut i = Inst::new(op, &[]);
+    let first_internal = r.chance(50);
+    let ra = op.roles();
+    let rb = second.roles();
+    let us_src = r.below((ra.len() + rb.len() - 2) as u64) as usize;
+    let mut k = 0;
+    for (n, role) in ra.iter().enumerate() {
+        let internal = if n == 0 { first_internal ^ r.chance(3) } else { (k == us_src) == r.chance(5) };
+        if n > 0 {
+            k += 1;
+        }
+        i.args[n] = pair_operand(r, *role, internal);
+    }
+    let mut args = [Operand::imm(0); 4];
+    for (n, role) in rb.iter().enumerate() {
+        let internal = if n == 0 { !first_internal ^ r.chance(3) } else { (k == us_src) == r.chance(5) };
+        if n > 0 {
+            k += 1;
+        }
+        args[n] = pair_operand(r, *role, internal);
+    }
+    i.second = Some(Second { op: second, args });
+    if r.chance(40) {
+        i.pred = r.pick(&Pred::ALL);
+    }
+    for (m, p) in [(Mods::SKIPINV, 40), (Mods::NOSCHED, 10), (Mods::F16, 20), (Mods::END, 3), (Mods::F2, 3)] {
+        if r.chance(p) {
+            i.mods = i.mods.with(m);
+        }
+    }
+    if r.chance(3) {
+        i.repeat = 1 + r.below(3) as u8;
+    }
+    i
+}
+
 fn random_inst(r: &mut Rng, op: Op) -> Inst {
+    if op.dual().is_some() {
+        return random_pair(r, op);
+    }
     let mut i = Inst::new(op, &[]);
     if testable(op) && r.chance(40) {
         i.test = Some(Test { cond: r.pick(&Cond::ALL), chan: if r.chance(60) { Chan::C0 } else { r.pick(&Chan::ALL) } });
@@ -298,6 +374,13 @@ impl Oracle {
             write!(req, "{:x} {:x} {:x} {:x} {:x} {:x}", u.op, u.flags1, u.flags2, u.flags3, u.test, u.nargs).unwrap();
             for a in &u.args[..u.nargs] {
                 write!(req, " {:x} {:x} {:x} {:x}", a[0], a[1], a[2], a[3]).unwrap();
+            }
+            // A pair: the second operation after a bar.
+            if let Some(s) = &u.second {
+                write!(req, " | {:x} {:x} 0 0 0 {:x}", s.op, s.flags1, s.nargs).unwrap();
+                for a in &s.args[..s.nargs] {
+                    write!(req, " {:x} {:x} {:x} {:x}", a[0], a[1], a[2], a[3]).unwrap();
+                }
             }
             // A branch: label 0 at its target. A br placed at 2^19 so that no target is
             // below 0 (nor 0xffffffff, which libusc takes for a label not yet known).

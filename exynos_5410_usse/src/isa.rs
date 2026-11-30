@@ -110,6 +110,46 @@ pub enum Op {
     Isubu16,
     /// `imulu16 d, a, b`: `ima16 d, a, b, #0`.
     Imulu16,
+    /// `vmad3`: a × b + c, three lanes; only in a dual-issue pair ([`Inst::second`]).
+    Vmad3,
+    /// `vmad4`: a × b + c, four lanes; only in a dual-issue pair ([`Inst::second`]).
+    Vmad4,
+    /// `vdp3`: the dot product of three lanes; only in a dual-issue pair ([`Inst::second`]).
+    Vdp3,
+    /// `vdp4`: the dot product of four lanes; only in a dual-issue pair ([`Inst::second`]).
+    Vdp4,
+    /// `vmul3`: a × b, three lanes; only in a dual-issue pair ([`Inst::second`]).
+    Vmul3,
+    /// `vmul4`: a × b, four lanes; only in a dual-issue pair ([`Inst::second`]).
+    Vmul4,
+    /// `vadd3`: a + b, three lanes; only in a dual-issue pair ([`Inst::second`]).
+    Vadd3,
+    /// `vadd4`: a + b, four lanes; only in a dual-issue pair ([`Inst::second`]).
+    Vadd4,
+    /// `vssq3`: the sum of the squares of three lanes; only in a dual-issue pair ([`Inst::second`]).
+    Vssq3,
+    /// `vssq4`: the sum of the squares of four lanes; only in a dual-issue pair ([`Inst::second`]).
+    Vssq4,
+    /// `vmov3`: a copy of three lanes; only in a dual-issue pair ([`Inst::second`]).
+    Vmov3,
+    /// `vmov4`: a copy of four lanes; only in a dual-issue pair ([`Inst::second`]).
+    Vmov4,
+    /// `fmad`: a × b + c, one float; only in a dual-issue pair ([`Inst::second`]).
+    Fmad,
+    /// `fadd`: a + b, one float; only in a dual-issue pair ([`Inst::second`]).
+    Fadd,
+    /// `fmul`: a × b, one float; only in a dual-issue pair ([`Inst::second`]).
+    Fmul,
+    /// `fsubflr`: a − floor(b), one float; only in a dual-issue pair ([`Inst::second`]).
+    Fsubflr,
+    /// `frcp`: 1 / a; only in a dual-issue pair ([`Inst::second`]).
+    Frcp,
+    /// `frsq`: 1 / √a; only in a dual-issue pair ([`Inst::second`]).
+    Frsq,
+    /// `fexp`: 2^a; only in a dual-issue pair ([`Inst::second`]).
+    Fexp,
+    /// `flog`: log₂ a; only in a dual-issue pair ([`Inst::second`]).
+    Flog,
 }
 
 /// What each operand of an instruction is.
@@ -155,12 +195,14 @@ impl Op {
         )
     }
 
-    /// How many: 48, and the 54 packs.
-    pub const COUNT: usize = 48 + PackFormat::PAIRS.len();
+    /// How many: 68, and the 54 packs.
+    pub const COUNT: usize = Op::PLAIN + PackFormat::PAIRS.len();
+    /// Those not packs.
+    const PLAIN: usize = 68;
 
     /// All of them, in order (the packs as [`PackFormat::PAIRS`] lists them).
     pub const ALL: [Op; Op::COUNT] = {
-        const PLAIN: [Op; 48] = [
+        const PLAIN: [Op; Op::PLAIN] = [
             Op::Mov,
             Op::Limm,
             Op::Vmad,
@@ -209,15 +251,35 @@ impl Op {
             Op::Iaddu16,
             Op::Isubu16,
             Op::Imulu16,
+            Op::Vmad3,
+            Op::Vmad4,
+            Op::Vdp3,
+            Op::Vdp4,
+            Op::Vmul3,
+            Op::Vmul4,
+            Op::Vadd3,
+            Op::Vadd4,
+            Op::Vssq3,
+            Op::Vssq4,
+            Op::Vmov3,
+            Op::Vmov4,
+            Op::Fmad,
+            Op::Fadd,
+            Op::Fmul,
+            Op::Fsubflr,
+            Op::Frcp,
+            Op::Frsq,
+            Op::Fexp,
+            Op::Flog,
         ];
         let mut all = [Op::Mov; Op::COUNT];
         let mut k = 0;
-        while k < 48 {
+        while k < Op::PLAIN {
             all[k] = PLAIN[k];
             k += 1;
         }
         while k < Op::COUNT {
-            let (d, s) = PackFormat::PAIRS[k - 48];
+            let (d, s) = PackFormat::PAIRS[k - Op::PLAIN];
             all[k] = Op::Vpck(d, s);
             k += 1;
         }
@@ -276,6 +338,26 @@ impl Op {
             Op::Iaddu16 => "iaddu16",
             Op::Isubu16 => "isubu16",
             Op::Imulu16 => "imulu16",
+            Op::Vmad3 => "vmad3",
+            Op::Vmad4 => "vmad4",
+            Op::Vdp3 => "vdp3",
+            Op::Vdp4 => "vdp4",
+            Op::Vmul3 => "vmul3",
+            Op::Vmul4 => "vmul4",
+            Op::Vadd3 => "vadd3",
+            Op::Vadd4 => "vadd4",
+            Op::Vssq3 => "vssq3",
+            Op::Vssq4 => "vssq4",
+            Op::Vmov3 => "vmov3",
+            Op::Vmov4 => "vmov4",
+            Op::Fmad => "fmad",
+            Op::Fadd => "fadd",
+            Op::Fmul => "fmul",
+            Op::Fsubflr => "fsubflr",
+            Op::Frcp => "frcp",
+            Op::Frsq => "frsq",
+            Op::Fexp => "fexp",
+            Op::Flog => "flog",
         }
     }
 
@@ -321,7 +403,42 @@ impl Op {
             Op::Iadd16 | Op::Isub16 | Op::Imul16 | Op::Iaddu16 | Op::Isubu16 | Op::Imulu16 => {
                 &[Dest, Src, Src]
             }
+            Op::Vmad3 | Op::Vmad4 => &[Dest, VecSrc, VecSrc, VecSrc],
+            Op::Vdp3 | Op::Vdp4 | Op::Vmul3 | Op::Vmul4 | Op::Vadd3 | Op::Vadd4 => &[Dest, VecSrc, VecSrc],
+            Op::Vssq3 | Op::Vssq4 | Op::Vmov3 | Op::Vmov4 => &[Dest, VecSrc],
+            Op::Fmad => &[Dest, CompSrc, CompSrc, CompSrc],
+            Op::Fadd | Op::Fmul | Op::Fsubflr => &[Dest, CompSrc, CompSrc],
+            Op::Frcp | Op::Frsq | Op::Fexp | Op::Flog => &[Dest, CompSrc],
         }
+    }
+
+    /// For an operation of a dual-issue pair, what the encoding needs of it.
+    pub const fn dual(self) -> Option<DualOp> {
+        // (first's index, second's, lanes, sources, vector sources, vector result, code, ext)
+        let (first, second, lanes, sources, vector, result, code, ext) = match self {
+            Op::Vmad3 => (0, None, 3, 3, true, true, 0, false),
+            Op::Vdp3 => (1, Some(0), 3, 2, true, false, 1, false),
+            Op::Vmul3 => (2, Some(1), 3, 2, true, true, 3, false),
+            Op::Vadd3 => (3, Some(2), 3, 2, true, true, 4, false),
+            Op::Vssq3 => (4, Some(3), 3, 1, true, false, 2, false),
+            Op::Vmov3 => (5, Some(4), 3, 1, true, true, 5, false),
+            Op::Vmad4 => (6, None, 4, 3, true, true, 0, false),
+            Op::Vdp4 => (7, Some(0), 4, 2, true, false, 1, false),
+            Op::Vmul4 => (8, Some(1), 4, 2, true, true, 3, false),
+            Op::Vadd4 => (9, Some(2), 4, 2, true, true, 4, false),
+            Op::Vssq4 => (10, Some(3), 4, 1, true, false, 2, false),
+            Op::Vmov4 => (11, Some(4), 4, 1, true, true, 5, false),
+            Op::Frsq => (12, Some(5), 0, 1, false, false, 6, false),
+            Op::Frcp => (13, Some(6), 0, 1, false, false, 7, false),
+            Op::Fmad => (14, Some(7), 0, 3, false, false, 0, true),
+            Op::Fadd => (15, Some(8), 0, 2, false, false, 1, true),
+            Op::Fmul => (16, Some(9), 0, 2, false, false, 2, true),
+            Op::Fsubflr => (17, Some(10), 0, 2, false, false, 3, true),
+            Op::Fexp => (18, Some(11), 0, 1, false, false, 4, true),
+            Op::Flog => (19, Some(12), 0, 1, false, false, 5, true),
+            _ => return None,
+        };
+        Some(DualOp { first, second, lanes, sources, vector, result, code, ext })
     }
 
     /// For a texture sample, its dimensions (1 to 3) and how it picks the level of detail.
@@ -470,6 +587,43 @@ const VPCK_NAMES: [[&str; 8]; 8] = [
     ["", "", "", "", "", "vpckc10f16", "vpckc10f32", "vpckc10c10"],
 ];
 
+/// An operation of a dual-issue pair as `libusc`'s tables describe it (`g_asDiVecOp1Desc`,
+/// `g_asDiVecOp2Desc`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DualOp {
+    /// Its row as the pair's first operation (`DIVEC_OP1_*`).
+    pub first: usize,
+    /// Its column as the second (`DIVEC_OP2_*`), if it can be one (`vmad` cannot).
+    pub second: Option<usize>,
+    /// 3 or 4 for the vector operations, 0 for the scalar ones.
+    pub lanes: u8,
+    /// Its sources, 1 to 3.
+    pub sources: usize,
+    /// Whether its sources are vectors (with swizzles), else single floats (a component).
+    pub vector: bool,
+    /// Whether its result is a vector.
+    pub result: bool,
+    /// The operation's code (the first's at w1[14:12], the second's at w0[20:18]).
+    pub code: u32,
+    /// And its extension bit (the first's w1[22], the second's w1[11]).
+    pub ext: bool,
+}
+
+/// The second operation of a dual-issue pair: its operation and operands (the destination
+/// first). It has no modifiers or predicate of its own: the pair's are the first's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Second {
+    pub op: Op,
+    pub args: [Operand; 4],
+}
+
+impl Second {
+    /// The operands in use.
+    pub fn operands(&self) -> &[Operand] {
+        &self.args[..self.op.roles().len()]
+    }
+}
+
 /// How a texture sample picks its level of detail (its mip-map level).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SampleMode {
@@ -518,6 +672,8 @@ pub enum Bank {
     Pred,
     /// `_`: a test's result not written back, only its predicate.
     Discard,
+    /// i*n*: the internal registers (i0..i2), a dual-issue pair's.
+    Internal,
 }
 
 impl Bank {
@@ -534,6 +690,7 @@ impl Bank {
             Bank::Swizzle => "",
             Bank::Pred => "p",
             Bank::Discard => "_",
+            Bank::Internal => "i",
         }
     }
 }
@@ -961,6 +1118,9 @@ pub struct Inst {
     /// A test: the operands are then the destination, the predicate written, the sources.
     pub test: Option<Test>,
     pub args: [Operand; MAX_ARGS],
+    /// A dual-issue pair's second operation (this one, the first, an operation of
+    /// [`Op::dual`] too): both in one instruction.
+    pub second: Option<Second>,
 }
 
 impl Inst {
@@ -979,6 +1139,7 @@ impl Inst {
             repeat: 0,
             test: None,
             args: a,
+            second: None,
         }
     }
 

@@ -19,6 +19,10 @@
 //!   (`r0.xxyy`, with `0`, `1`, `2`, `h` for the constants 0, 1, 2, ½), a component
 //!   (`r0.y`); a bare swizzle operand (`xyzw`) for `vpck`.
 //!
+//! - A dual-issue pair: two operations on one line, `first + second` (`vmad4 i0, r2, i1, i2 +
+//!   fmul r4, i0.x, i1.x`); the second has no modifiers or predicate of its own. Internal
+//!   registers `i0`..`i2`.
+//!
 //! - Labels: `name:` before an instruction or alone on a line; `br name` and `ba name` in a
 //!   program ([`assemble`]); a single line's branch takes `#n` (relative for `br`).
 //!
@@ -28,7 +32,7 @@ use core::fmt;
 
 use crate::encode::{Error, encode};
 use crate::isa::{
-    Bank, Chan, Cond, Format, Half, Inst, Mods, Op, Operand, Pred, Role, Swizzle, Test,
+    Bank, Chan, Cond, Format, Half, Inst, Mods, Op, Operand, Pred, Role, Second, Swizzle, Test,
 };
 
 fn bad<T>(what: &'static str) -> Result<T, Error> {
@@ -95,6 +99,26 @@ fn parse_in(line: &str, labels: Option<&Labels>) -> Result<Option<Inst>, Error> 
     if s.is_empty() {
         return Ok(None);
     }
+    // A dual-issue pair: the second operation after " + ", operands only.
+    let Some((first, second)) = s.split_once(" + ") else {
+        return parse_one(s, labels).map(Some);
+    };
+    let mut inst = parse_one(first.trim(), labels)?;
+    let other = parse_one(second.trim(), labels)?;
+    if other.pred != Pred::None || other.mods != Mods(0) || other.repeat != 0 || other.test.is_some() {
+        return bad("the second of a pair takes no modifiers or predicate: the first's are the pair's");
+    }
+    let mut args = [Operand::imm(0); 4];
+    let n = other.op.roles().len();
+    if n > args.len() {
+        return bad("not an operation of a dual-issue pair");
+    }
+    args[..n].copy_from_slice(&other.args[..n]);
+    inst.second = Some(Second { op: other.op, args });
+    Ok(Some(inst))
+}
+
+fn parse_one(s: &str, labels: Option<&Labels>) -> Result<Inst, Error> {
     let (mut head, mut rest) = split_word(s);
     let mut pred = Pred::None;
     if let Some(p) = Pred::ALL
@@ -163,7 +187,7 @@ fn parse_in(line: &str, labels: Option<&Labels>) -> Result<Option<Inst>, Error> 
     if n != roles.len() {
         return bad("too few operands");
     }
-    Ok(Some(inst))
+    Ok(inst)
 }
 
 fn split_word(s: &str) -> (&str, &str) {
@@ -246,6 +270,7 @@ fn operand(
         "c" => Bank::Const,
         "drc" => Bank::Drc,
         "p" => Bank::Pred,
+        "i" => Bank::Internal,
         _ => return bad("bad register"),
     };
     o.num = num.parse().map_err(|_| Error {
@@ -449,6 +474,13 @@ impl fmt::Display for Inst {
         for (k, (o, role)) in self.args.iter().zip(self.roles()).enumerate() {
             f.write_str(if k == 0 { " " } else { ", " })?;
             write_operand(f, self.default_mask(), *role, o)?;
+        }
+        if let Some(s) = &self.second {
+            write!(f, " + {}", s.op.name())?;
+            for (k, (o, role)) in s.args.iter().zip(s.op.roles()).enumerate() {
+                f.write_str(if k == 0 { " " } else { ", " })?;
+                write_operand(f, s.op.default_mask(), *role, o)?;
+            }
         }
         Ok(())
     }

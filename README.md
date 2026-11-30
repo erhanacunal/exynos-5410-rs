@@ -726,6 +726,14 @@ core 1 started in 269 us
   program of constants each, 16 to a scene, pa0 read back at one pixel) in one run: float to
   integer rounds to the nearest, ties to even, and saturates; F16 lane x is the low half; C10 is a signed 10-bit lane, 1.0 = 0xff (0x200
   reads back as −2.0 exactly). All 45 scene checks of the run still pixel exact.
+- Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
+  (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
+  pair tables, the mode and source configuration picked from the operands): of 14000 random
+  pairs, 8857 the same as `libusc`'s, the rest rejected by both. On the GPU, 23 probes: both
+  operations read the internal registers as they were before the pair; they keep their
+  values between instructions; a vector from the unified store is four F32 registers (two
+  of halves with `.f16`); `frsq` and `flog` are 2 ulp off, the others exact. All 45 scene
+  checks still pixel exact.
 
 `pmic_test`:
 

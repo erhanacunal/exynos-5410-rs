@@ -186,7 +186,12 @@ GPUs took teams years). Phases, each a stopping point:
    rejected by both; on the GPU, 31 probes of constants (`gpu_render_test`'s `probes.rs`, a
    pixel program each, read back at one pixel): rounding, saturation, the scaled ranges, F16
    halves, C10 measured (README).
-   Next, as the work needs them, each through `usse diff`: dual issue; a disassembler (decode by the same tables, checked by round trips).
+   Done: dual issue, `first + second` on one line through the internal registers `i0`..`i2`
+   (the oracle links the second as the first's `psNext`): of 14 000 random pairs, 8857 the
+   same as libusc's, the rest rejected by both; on the GPU, 23 probes: a pair reads the
+   internal registers as they were before it, `frsq` and `flog` a few ulp off (README).
+   Next, as the work needs them, each through `usse diff`: a disassembler (decode by the same
+   tables, checked by round trips).
 3. The compiler: a small shading language (or a Rust embedded one) to these instructions,
    with register allocation over temporaries and pairs; checked on the phone against the
    reference rasteriser as the hand-written programs were.

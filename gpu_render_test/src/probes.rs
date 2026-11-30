@@ -9,6 +9,11 @@
 //!
 //! Measured (docs/gpu-render.md, "Packs"): float to integer rounds to the nearest, ties to
 //! even (1.5 to 2, 2.5 to 2), and saturates; C10 is a signed 10-bit lane, 1.0 = 0xff.
+//!
+//! And dual issue (docs/gpu-render.md, "Dual issue"): a pair's two operations read the
+//! internal registers as they were before it; they keep their values between instructions;
+//! a vector source from the unified store is four registers (F32) or two (F16); frsq and flog
+//! are a few ulp off.
 
 use exynos_5410_rs::drivers::sgx_render::{Depth, Mesh, OwnPixel, Shading, Vertex};
 
@@ -23,7 +28,7 @@ pub struct Probe {
 /// Probes a scene.
 pub const PER_SCENE: usize = 16;
 
-pub const PROBES: [Probe; 31] = [
+pub const PROBES: [Probe; 54] = [
     Probe {
         name: "vpckf16f32 1.0, -2.0 into lanes x, y",
         code: "limm.skipinv r0, #0x3f800000\nlimm.skipinv r1, #0xc0000000\nlimm.skipinv pa0, #0\nvpckf16f32.skipinv pa0.xy, r0, r2, xyzw",
@@ -178,6 +183,262 @@ pub const PROBES: [Probe; 31] = [
         name: "vpckc10f32 scaled -1.0 (-255 in 10 bits)",
         code: "limm.skipinv r0, #0xbf800000\nlimm.skipinv pa0, #0\nvpckc10f32.skipinv.scale pa0.x, r0, r2, xyzw",
         expected: 0x0000_0301,
+    },
+    Probe {
+        name: "pair: i0 = r0..r3 (1, 2, 3, 0.5) by vmov4, read back by vmov4 r4, i0: r4 (x)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+vmov4.skipinv r4, i0 + frcp i1, r0.x
+mov.skipinv pa0, r4",
+        expected: 0x3f80_0000,
+    },
+    Probe {
+        name: "pair: the same, r5 (y)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+vmov4.skipinv r4, i0 + frcp i1, r0.x
+mov.skipinv pa0, r5",
+        expected: 0x4000_0000,
+    },
+    Probe {
+        name: "pair: i0.zwzw read back: r4 (z: r2, a vector source four registers)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+vmov4.skipinv r4, i0.zwzw + frcp i1, r0.x
+mov.skipinv pa0, r4",
+        expected: 0x4040_0000,
+    },
+    Probe {
+        name: "pair: i0.zwzw read back: r5 (w: r3)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+vmov4.skipinv r4, i0.zwzw + frcp i1, r0.x
+mov.skipinv pa0, r5",
+        expected: 0x3f00_0000,
+    },
+    Probe {
+        name: "pair: frcp i0.y (2.0)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+frcp.skipinv r4, i0.y + vmov4 i1, r0
+mov.skipinv pa0, r4",
+        expected: 0x3f00_0000,
+    },
+    Probe {
+        name: "pair: frsq i0.w (0.5): √2 less 2 ulp",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+frsq.skipinv r4, i0.w + vmov4 i1, r0
+mov.skipinv pa0, r4",
+        expected: 0x3fb5_04f1,
+    },
+    Probe {
+        name: "pair: fexp i0.z (3.0), three lanes",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+fexp.skipinv r4, i0.z + vmov3 i1, r0
+mov.skipinv pa0, r4",
+        expected: 0x4100_0000,
+    },
+    Probe {
+        name: "pair: flog i0.y (2.0): 1 and 2 ulp",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+flog.skipinv r4, i0.y + vmov3 i1, r0
+mov.skipinv pa0, r4",
+        expected: 0x3f80_0002,
+    },
+    Probe {
+        name: "pair: fmad i0.y * i0.z + i0.x (7)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+fmad.skipinv r4, i0.y, i0.z, i0.x + vmov3 i1, r0
+mov.skipinv pa0, r4",
+        expected: 0x40e0_0000,
+    },
+    Probe {
+        name: "pair: fmul i0.y * i0.z (6)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+fmul.skipinv r4, i0.y, i0.z + vmov3 i1, r0
+mov.skipinv pa0, r4",
+        expected: 0x40c0_0000,
+    },
+    Probe {
+        name: "pair: fadd i0.y + i0.z (5)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+fadd.skipinv r4, i0.y, i0.z + vmov3 i1, r0
+mov.skipinv pa0, r4",
+        expected: 0x40a0_0000,
+    },
+    Probe {
+        name: "pair: fsubflr i0.z, i0.w (3 - floor(0.5))",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+fsubflr.skipinv r4, i0.z, i0.w + vmov3 i1, r0
+mov.skipinv pa0, r4",
+        expected: 0x4040_0000,
+    },
+    Probe {
+        name: "pair: vdp4 i0, i0 (14.25)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+vdp4.skipinv r4, i0, i0 + frcp i1, r0.x
+mov.skipinv pa0, r4",
+        expected: 0x4164_0000,
+    },
+    Probe {
+        name: "pair: vdp4 i0, -i0 (GPI1's negate)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+vdp4.skipinv r4, i0, -i0 + frcp i1, r0.x
+mov.skipinv pa0, r4",
+        expected: 0xc164_0000,
+    },
+    Probe {
+        name: "pair: vdp3 i0, i0 (14)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+vdp3.skipinv r4, i0, i0 + frcp i1, r0.x
+mov.skipinv pa0, r4",
+        expected: 0x4160_0000,
+    },
+    Probe {
+        name: "pair: vmul3 i0, i0: r5 (y: 4)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+vmul3.skipinv r4, i0, i0 + frcp i1, r0.x
+mov.skipinv pa0, r5",
+        expected: 0x4080_0000,
+    },
+    Probe {
+        name: "pair: vmov4 i0 <- 5 + fmul i0.x * i0.x: the second reads i0 before (1) or after (25)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+limm.skipinv r4, #0x40a00000
+limm.skipinv r5, #0x40c00000
+vmov4.skipinv i0, r4 + fmul r6, i0.x, i0.x
+mov.skipinv pa0, r6",
+        expected: 0x3f80_0000,
+    },
+    Probe {
+        name: "pair: frcp i0.y + vmov4 i0 <- 5, 6: the first reads i0 before (0.5) or after (1/6)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+limm.skipinv r4, #0x40a00000
+limm.skipinv r5, #0x40c00000
+frcp.skipinv r6, i0.y + vmov4 i0, r4
+mov.skipinv pa0, r6",
+        expected: 0x3f00_0000,
+    },
+    Probe {
+        name: "pair: i0 written by one pair, read by the next (5)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+limm.skipinv r4, #0x40a00000
+limm.skipinv r5, #0x40c00000
+vmov4.skipinv i0, r4 + fmul r6, i0.x, i0.x
+vmov4.skipinv r4, i0 + frcp i1, r0.x
+mov.skipinv pa0, r4",
+        expected: 0x40a0_0000,
+    },
+    Probe {
+        name: "pair .f16: i0 = halves 1, 2 | 3, 0.5; read back as F32: x",
+        code: "limm.skipinv r0, #0x40003c00
+limm.skipinv r1, #0x38004200
+vmov4.skipinv.f16 i0, r0 + frcp r6, i1.x
+vmov4.skipinv r4, i0 + frcp i1, r0.x
+mov.skipinv pa0, r4",
+        expected: 0x3f80_0000,
+    },
+    Probe {
+        name: "pair .f16: the same, z",
+        code: "limm.skipinv r0, #0x40003c00
+limm.skipinv r1, #0x38004200
+vmov4.skipinv.f16 i0, r0 + frcp r6, i1.x
+vmov4.skipinv r4, i0.zwzw + frcp i1, r0.x
+mov.skipinv pa0, r4",
+        expected: 0x4040_0000,
+    },
+    Probe {
+        name: "pair .f16: i0 (1, 2, 3, 0.5) to the unified store as halves: r4",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+vmov4.skipinv.f16 r4, i0 + frcp i1, r0.x
+mov.skipinv pa0, r4",
+        expected: 0x4000_3c00,
+    },
+    Probe {
+        name: "pair .f16: the same, r5",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+vmov4.skipinv i0, r0 + frcp r6, i1.x
+vmov4.skipinv.f16 r4, i0 + frcp i1, r0.x
+mov.skipinv pa0, r5",
+        expected: 0x3800_4200,
     },
 ];
 

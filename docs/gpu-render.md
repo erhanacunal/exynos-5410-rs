@@ -1060,3 +1060,26 @@ Measured (F32 constants as floats, results as words):
   (0xbb808081), but 0x200, the least, to −2.0 exactly, not −512/255: the conversion is not
   a plain division there (a clamp to −2.0, or another scale at the ends; not measured
   further).
+
+## Dual issue
+
+23 more probes (54, four scenes, one run), each a pixel program with dual-issue pairs
+through the internal registers: i0 loaded from r0..r3 (1.0, 2.0, 3.0, 0.5) by `vmov4.skipinv
+i0, r0 + frcp r6, i1.x`, then one pair under test, its result moved to pa0. Every line
+checked against libusc first; 52 came out as first expected, the other two are `frsq` and
+`flog` a few ulp off. All 45 scene checks of the run still pixel exact.
+
+- A pair's two operations read the internal registers as they were before it: `vmov4 i0,
+  r4 + fmul r6, i0.x, i0.x` with r4 = 5.0 gives 1.0 (the old i0.x squared), not 25.0; `frcp
+  r6, i0.y + vmov4 i0, r4` gives 0.5, the old y's reciprocal.
+- The internal registers keep their values between instructions (two `limm`s between the
+  pair that writes i0 and the one that reads it).
+- A vector source from the unified store is four registers in F32 (`vmov4 i0, r0`: i0.z is
+  r2, i0.w r3), two of halves with `.f16` (x the low half); the internal registers hold
+  floats either way (written from halves, read back as F32 1.0 and 3.0). A vector written to
+  the unified store is two registers, x and y (F32), or with `.f16` four halves in two
+  registers: i0 (1, 2, 3, 0.5) to 0x40003c00, 0x38004200.
+- The arithmetic: `frcp` 2.0 to 0.5, `fexp` 3.0 to 8.0, `fmad` 2 × 3 + 1, `fmul`, `fadd`
+  exact; `fsubflr` 3.0, 0.5 to 3.0 (a − floor(b)); `frsq` 0.5 to 0x3fb504f1 (√2 is
+  0x3fb504f3), `flog` 2.0 to 0x3f800002. `vdp4` of i0 with itself 14.25, with the second
+  negated (GPI1's negate) −14.25; `vdp3` 14 (w left out); `vmul3`'s y 4.0.

@@ -946,3 +946,16 @@ not zero, le negative or zero, ne not zero): the flat triangle's exact zero is t
 eq and le and by none of the others, and the sign split across the Gouraud one is right for
 all six. A `vadd` with −b subtracts, and the predicated `limm` (long predicate, w1[11:9])
 obeys p0.
+
+A branch instead (`Predicate::branch`, `PREDICATE_BRANCH_CORE`): white, then `p0 br done`
+over a `limm` of black, `done:` at the clear's `mov`. Each of the six conditions: 484454 of
+484454 triangle pixels right, worst error 0. Within a task p0 differs from pixel to pixel
+along the Gouraud triangle's zero line, so a predicated branch is taken per pixel (instance),
+not for the task as a whole; `.allinst` and `.anyinst` (branches without a predicate) are not
+measured.
+
+With the 24 predicate programs in the program cache the animation, which runs none of them,
+renders more slowly: 198.4 frames a second one at a time (5050 µs between renders' ends)
+with them allocated before the vertex programs and the state emits, 203.6 (4923 µs) with
+them after, against 207.0 (4843 µs) for the build without them, run again the same day; the
+animation's own context, target and buffers are at the same addresses. Why is not known.

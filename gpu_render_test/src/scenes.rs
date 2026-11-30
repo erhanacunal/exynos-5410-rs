@@ -7,7 +7,7 @@
 //! pixels. Pixels within 2 of any triangle's edge are not checked, nor those where two depths
 //! are too close to call.
 
-use exynos_5410_rs::drivers::sgx_render::{Affine, ColourAffine, Compare, Depth, Mesh, Shading, Surface, Vertex, Viewport};
+use exynos_5410_rs::drivers::sgx_render::{Affine, ColourAffine, Compare, Depth, Mesh, Predicate, Shading, Surface, Vertex, Viewport};
 use exynos_5410_rs::drivers::usse::Cond;
 
 /// The source pattern (`width` × `height`): red across, green down, blue squares of 64 pixels.
@@ -54,7 +54,7 @@ pub struct Test {
     pub modulate: bool,
     /// Our own pixel program with a test: red − blue with this condition into p0, white where
     /// it holds, black elsewhere (`sgx_render::predicate_pixel_code`).
-    pub predicate: Option<Cond>,
+    pub predicate: Option<Predicate>,
 }
 
 /// The predicate scenes' triangles: Gouraud, red − blue going from −255 to 255 across it
@@ -62,8 +62,8 @@ pub struct Test {
 const SIGNED: [(f32, f32, f32, u32); 3] = [(150.0, 300.0, 0.0, 255), (930.0, 300.0, 0.0, 255 << 16), (540.0, 1100.0, 0.0, 128 | 128 << 16)];
 const LEVEL: [(f32, f32, f32, u32); 3] = [(200.0, 1250.0, 0.0, 0x60 | 0x30 << 8 | 0x60 << 16), (880.0, 1250.0, 0.0, 0), (540.0, 1800.0, 0.0, 0)];
 
-/// A predicate scene for `cond`.
-const fn predicate_test(name: &'static str, cond: Cond) -> Test {
+/// A predicate scene for `cond`, the black skipped by a branch if `branch`.
+const fn predicate_test(name: &'static str, cond: Cond, branch: bool) -> Test {
     Test {
         name,
         viewport: false,
@@ -76,7 +76,7 @@ const fn predicate_test(name: &'static str, cond: Cond) -> Test {
         colour: None,
         texture: false,
         modulate: false,
-        predicate: Some(cond),
+        predicate: Some(Predicate { cond, branch }),
     }
 }
 
@@ -183,7 +183,7 @@ const TILTED: [(f32, f32, f32, u32); 3] = [(880.0, 420.0, -0.8, BLUE), (900.0, 1
 /// left to right: u = 1 − x / 1080, v = y / 1920, in 1/255.
 const MIRRORED: [(f32, f32, f32, u32); 3] = [(540.0, 400.0, 0.0, 128 | 53 << 8), (950.0, 1450.0, 0.0, 31 | 193 << 8), (130.0, 1450.0, 0.0, 224 | 193 << 8)];
 
-pub const TESTS: [Test; 24] = [
+pub const TESTS: [Test; 30] = [
     Test {
         name: "flat, pixels",
         viewport: false,
@@ -397,12 +397,18 @@ pub const TESTS: [Test; 24] = [
         modulate: false,
         predicate: None,
     },
-    predicate_test("predicate, red − blue > 0 (vadd.tgt)", Cond::Gt),
-    predicate_test("predicate, red − blue ≥ 0 (vadd.tge)", Cond::Ge),
-    predicate_test("predicate, red − blue = 0 (vadd.teq)", Cond::Eq),
-    predicate_test("predicate, red − blue < 0 (vadd.tlt)", Cond::Lt),
-    predicate_test("predicate, red − blue ≤ 0 (vadd.tle)", Cond::Le),
-    predicate_test("predicate, red − blue ≠ 0 (vadd.tne)", Cond::Ne),
+    predicate_test("predicate, red − blue > 0 (vadd.tgt)", Cond::Gt, false),
+    predicate_test("predicate, red − blue ≥ 0 (vadd.tge)", Cond::Ge, false),
+    predicate_test("predicate, red − blue = 0 (vadd.teq)", Cond::Eq, false),
+    predicate_test("predicate, red − blue < 0 (vadd.tlt)", Cond::Lt, false),
+    predicate_test("predicate, red − blue ≤ 0 (vadd.tle)", Cond::Le, false),
+    predicate_test("predicate, red − blue ≠ 0 (vadd.tne)", Cond::Ne, false),
+    predicate_test("branch, red − blue > 0 (vadd.tgt, p0 br)", Cond::Gt, true),
+    predicate_test("branch, red − blue ≥ 0 (vadd.tge, p0 br)", Cond::Ge, true),
+    predicate_test("branch, red − blue = 0 (vadd.teq, p0 br)", Cond::Eq, true),
+    predicate_test("branch, red − blue < 0 (vadd.tlt, p0 br)", Cond::Lt, true),
+    predicate_test("branch, red − blue ≤ 0 (vadd.tle, p0 br)", Cond::Le, true),
+    predicate_test("branch, red − blue ≠ 0 (vadd.tne, p0 br)", Cond::Ne, true),
 ];
 
 /// The animation's frames (`gpu_render_test`'s `animate`): the source over the grid times its

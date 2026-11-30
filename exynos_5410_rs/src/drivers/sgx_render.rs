@@ -675,7 +675,17 @@ pub struct Triangle {
     /// floats) with the condition into a predicate and writes white where it holds, black
     /// elsewhere ([`predicate_pixel_code`]). It takes the place of the colour (and of
     /// `colour`; no texture with it).
-    pub predicate: Option<usse::Cond>,
+    pub predicate: Option<Predicate>,
+}
+
+/// [`Triangle::predicate`]: the condition, and how the program obeys the predicate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Predicate {
+    /// The test of red − blue.
+    pub cond: usse::Cond,
+    /// A branch over the black where the predicate holds ([`PREDICATE_BRANCH_CORE`]), instead
+    /// of a predicated `limm` ([`PREDICATE_PIXEL_CORE`]).
+    pub branch: bool,
 }
 
 /// A transform of each pixel's colour, in 0.0..1.0 per channel (red, green, blue, alpha):
@@ -799,33 +809,49 @@ fn modulate_pixel_code() -> [u32; 18] {
     code
 }
 
-/// The pixel program of a [`Triangle`] with a predicate: `cond` on red − blue (the colour
-/// iterated as four floats in pa0..pa3; channel 0 of `vadd` with −b, which subtracts: pa0 −
-/// pa2) into p0, the difference not written; then black, and white where p0 holds:
+/// The pixel program of a [`Triangle`] with a predicate: the condition on red − blue (the
+/// colour iterated as four floats in pa0..pa3; channel 0 of `vadd` with −b, which subtracts:
+/// pa0 − pa2) into p0, the difference not written; then white where p0 holds, black elsewhere,
+/// by a predicated `limm` or by a branch. Returns the code and its length in words.
 ///
 ///     phas
 ///     vadd.skipinv.t<cond> _, p0, pa0, -pa2
-///     PREDICATE_PIXEL_CORE
+///     PREDICATE_PIXEL_CORE  or  PREDICATE_BRANCH_CORE
 ///     mov o0, pa0                                the clear's, which ends the program
-pub fn predicate_pixel_code(cond: usse::Cond) -> [u32; 10] {
-    let mut code = [0; 10];
+pub fn predicate_pixel_code(p: Predicate) -> ([u32; 12], usize) {
+    let mut code = [0; 12];
     code[..2].copy_from_slice(&PHAS);
     let test = usse::Inst::new_test(
         usse::Op::Vadd,
-        usse::Test { cond, chan: usse::Chan::C0 },
+        usse::Test { cond: p.cond, chan: usse::Chan::C0 },
         &[usse::Operand::discard(), usse::Operand::p(0), usse::Operand::pa(0), usse::Operand::pa(2).neg()],
     )
     .with(usse::Mods::SKIPINV);
     code[2..4].copy_from_slice(&usse::encode(&test).expect("the test encodes"));
-    assemble_into(PREDICATE_PIXEL_CORE, &mut code[4..8]);
-    code[8..].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
-    code
+    let n = if p.branch {
+        assemble_into(PREDICATE_BRANCH_CORE, &mut code[4..10]);
+        10
+    } else {
+        assemble_into(PREDICATE_PIXEL_CORE, &mut code[4..8]);
+        8
+    };
+    code[n..n + 2].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
+    (code, n + 2)
 }
 
 /// After [`predicate_pixel_code`]'s test: the packed colour black, then white where p0 holds.
 pub const PREDICATE_PIXEL_CORE: &str = "
     limm.skipinv pa0, #0
     p0 limm.skipinv pa0, #0xffffffff
+";
+
+/// The same by a branch: white, and where p0 holds a branch over the black (to the clear's
+/// `mov`, which follows).
+pub const PREDICATE_BRANCH_CORE: &str = "
+    limm.skipinv pa0, #0xffffffff
+    p0 br done
+    limm.skipinv pa0, #0
+done:
 ";
 
 /// The pixel program of a [`Triangle`] with a texture after `phas`, assembled by [`usse`]:
@@ -1146,7 +1172,7 @@ pub struct Mesh<'a> {
     /// As [`Triangle::modulate`].
     pub modulate: bool,
     /// As [`Triangle::predicate`].
-    pub predicate: Option<usse::Cond>,
+    pub predicate: Option<Predicate>,
 }
 
 /// What a frame's kick needs: its VDM control stream, and the [`Output`]'s values the kick
@@ -1203,17 +1229,17 @@ struct PixelProgram {
 }
 
 /// The pixel programs [`Programs`] keeps: six, then a flat and a Gouraud one for each
-/// predicate condition.
-const PIXEL_KINDS: usize = 6 + 2 * usse::Cond::ALL.len();
+/// predicate condition, with a predicated `limm` and with a branch.
+const PIXEL_KINDS: usize = 6 + 4 * usse::Cond::ALL.len();
 
 /// Which of [`Programs`]' pixel programs draws `mesh`: the clear's flat or Gouraud, the colour
 /// transform's flat or Gouraud, the texture's, the modulated texture's, then a predicate's flat
 /// or Gouraud for each condition.
 fn pixel_kind(mesh: &Mesh) -> usize {
     let gouraud = (mesh.shading == Shading::Gouraud) as usize;
-    if let Some(cond) = mesh.predicate {
-        let k = usse::Cond::ALL.iter().position(|&c| c == cond).unwrap_or(0);
-        return 6 + 2 * k + gouraud;
+    if let Some(p) = mesh.predicate {
+        let k = usse::Cond::ALL.iter().position(|&c| c == p.cond).unwrap_or(0);
+        return 6 + 4 * k + 2 * p.branch as usize + gouraud;
     }
     match (&mesh.texture, &mesh.colour) {
         (Some(_), _) if mesh.modulate => 5,
@@ -1272,7 +1298,8 @@ impl Programs {
         // one before, its size in words less one at bits 4..5 (aui8LayerSize, as GLES sets it:
         // 3 for the colour's four floats, 1 for the two coordinates; with 0, one word each, the
         // coordinates land a register late: measured).
-        let mut pixel_program = |use_code: &[u32], iterators: &[u32], temps: u32, primaries: u32| -> Result<PixelProgram, Error> {
+        fn pixel_program(a: &mut impl Allocator, use_code: &[u32], iterators: &[u32], temps: u32, primaries: u32) -> Result<PixelProgram, Error> {
+            let code = sgx_mem::PLAIN;
             let pixel_use = a.alloc_words(PIXEL_USSE_HEAP, use_code, 16, code)?;
             let task = pixel_code(&pixel_use) | (temps + 3) >> 2 << 24;
             let (pds, data) = if let [first, second] = iterators {
@@ -1283,25 +1310,18 @@ impl Programs {
                 (a.alloc_words(PDS_PIXEL_HEAP, &words, 16, code)?, 16)
             };
             Ok(PixelProgram { pds, data, primaries, temps })
-        };
+        }
         // The clear's (colour mask 0xf, the colour iterated packed), the colour transform's
         // (iterated as four floats), the texture's (the coordinates as floats), the modulated
         // texture's (the colour and the coordinates).
         let (flat, gouraud) = (Shading::Flat.iterator(), Shading::Gouraud.iterator());
-        let first = pixel_program(&CLEAR_PIXEL_CODE, &[flat], 0, 1)?;
+        let first = pixel_program(a, &CLEAR_PIXEL_CODE, &[flat], 0, 1)?;
         let mut pixel = [first; PIXEL_KINDS];
-        pixel[1] = pixel_program(&CLEAR_PIXEL_CODE, &[gouraud], 0, 1)?;
-        pixel[2] = pixel_program(&colour_pixel_code(), &[flat | FLOAT_ITERATION], COLOUR_TEMPS, 4)?;
-        pixel[3] = pixel_program(&colour_pixel_code(), &[gouraud | FLOAT_ITERATION], COLOUR_TEMPS, 4)?;
-        pixel[4] = pixel_program(&texture_pixel_code(), &[TEXCOORD0_ITERATOR], TEXTURE_TEMPS, 2)?;
-        pixel[5] = pixel_program(&modulate_pixel_code(), &MODULATE_ITERATORS, MODULATE_TEMPS, 6)?;
-        // A predicate's: the colour iterated as four floats, as the colour transform's.
-        for (k, cond) in usse::Cond::ALL.into_iter().enumerate() {
-            let code = predicate_pixel_code(cond);
-            pixel[6 + 2 * k] = pixel_program(&code, &[flat | FLOAT_ITERATION], 0, 4)?;
-            pixel[7 + 2 * k] = pixel_program(&code, &[gouraud | FLOAT_ITERATION], 0, 4)?;
-        }
-
+        pixel[1] = pixel_program(a, &CLEAR_PIXEL_CODE, &[gouraud], 0, 1)?;
+        pixel[2] = pixel_program(a, &colour_pixel_code(), &[flat | FLOAT_ITERATION], COLOUR_TEMPS, 4)?;
+        pixel[3] = pixel_program(a, &colour_pixel_code(), &[gouraud | FLOAT_ITERATION], COLOUR_TEMPS, 4)?;
+        pixel[4] = pixel_program(a, &texture_pixel_code(), &[TEXCOORD0_ITERATOR], TEXTURE_TEMPS, 2)?;
+        pixel[5] = pixel_program(a, &modulate_pixel_code(), &MODULATE_ITERATORS, MODULATE_TEMPS, 6)?;
         let mut vertex = [secondary; 6];
         for (slot, kind) in vertex.iter_mut().zip(VertexKind::ALL) {
             let (program, len) = vertex_program(kind);
@@ -1310,6 +1330,17 @@ impl Programs {
         let mut emit = [secondary; 16];
         for (count, slot) in (1..).zip(emit.iter_mut()) {
             *slot = a.alloc_words(VERTEX_USSE_HEAP, &state_emit_code(count), 8, code)?;
+        }
+        // A predicate's, last. Allocated before the vertex programs and the state emits, the
+        // animation (which uses none of them) rendered 4 % slower; last, 1.6 % (measured
+        // against the build without them; why, not known).
+        for (k, cond) in usse::Cond::ALL.into_iter().enumerate() {
+            for branch in [false, true] {
+                let (words, n) = predicate_pixel_code(Predicate { cond, branch });
+                let at = 6 + 4 * k + 2 * branch as usize;
+                pixel[at] = pixel_program(a, &words[..n], &[flat | FLOAT_ITERATION], 0, 4)?;
+                pixel[at + 1] = pixel_program(a, &words[..n], &[gouraud | FLOAT_ITERATION], 0, 4)?;
+            }
         }
         Ok(Programs { dummy_pixel, dummy_vertex, secondary, terminate_use, sa_update, pt_off, bg_use, pixel, vertex, emit })
     }

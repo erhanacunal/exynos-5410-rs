@@ -194,6 +194,15 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
                     _ => r.below(200) as u32,
                 });
             }
+            Role::Target => {
+                // Near targets mostly, either way; sometimes the field's edges and past them.
+                let edge = 1u32 << 19;
+                o = Operand::imm(match r.below(10) {
+                    0..=5 => (r.below(64) as i32 - 32) as u32,
+                    6..=7 => r.below(1 << 20) as u32,
+                    _ => r.pick(&[edge - 1, edge, edge.wrapping_neg(), edge.wrapping_neg() - 1, 2 * edge - 1, 2 * edge, u32::MAX]),
+                });
+            }
             Role::Drc => o = Operand::new(Bank::Drc, if r.chance(90) { r.below(2) as u32 } else { 2 }),
             Role::Swizzle => {
                 let lanes = if r.chance(85) { 4 } else { 8 };
@@ -215,6 +224,7 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
             Mods::SCALE if matches!(op, Op::Vpcku8f32 | Op::Vpckf32u8) => 50,
             Mods::F32 | Mods::F16 | Mods::DATA | Mods::INFO | Mods::MINPACK if is_smp(op) => 20,
             Mods::FREEP if matches!(op, Op::Emitstate | Op::Emitvertex) => 30,
+            Mods::ALLINST | Mods::ANYINST if matches!(op, Op::Br | Op::Ba) => 20,
             // The others have no meaning on this instruction, for either assembler.
             _ => 0,
         };
@@ -262,6 +272,12 @@ impl Oracle {
             write!(req, "{:x} {:x} {:x} {:x} {:x} {:x}", u.op, u.flags1, u.flags2, u.flags3, u.test, u.nargs).unwrap();
             for a in &u.args[..u.nargs] {
                 write!(req, " {:x} {:x} {:x} {:x}", a[0], a[1], a[2], a[3]).unwrap();
+            }
+            // A branch: label 0 at its target. A br placed at 2^19 so that no target is
+            // below 0 (nor 0xffffffff, which libusc takes for a label not yet known).
+            if let Some(l) = u.label {
+                let at = if u.op == Op::Br.useasm() { 1u32 << 19 } else { 0 };
+                write!(req, " 0 {at:x} {:x}", l.wrapping_add(at)).unwrap();
             }
             req.push('\n');
         }

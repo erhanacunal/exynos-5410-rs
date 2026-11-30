@@ -254,3 +254,32 @@ fn tests() {
     assert!(encode(&parse("vmul.teq.perchan r0, p1, r2, r4").unwrap().unwrap()).is_err());
     assert!(parse("vmul.perchan r0, r2, r4").is_err());
 }
+
+#[test]
+fn labels() {
+    let src = "
+    start:
+        vadd.tlt _, p0, pa0, -pa2       ; 0
+        p0 br skip                      ; 1: two on, to 3
+        limm pa0, #0                    ; 2
+    skip: ba start                      ; 3: to 0
+        br.anyinst start                ; 4: four back
+    ";
+    let mut out = [0u32; 10];
+    assert_eq!(assemble(src, &mut out), Ok(10));
+    assert_eq!(out[2..4], [0x0000_0002, 0xF900_0040]);
+    assert_eq!(out[6..8], [0x0000_0000, 0xF800_0000]);
+    assert_eq!(out[8..10], [0x002F_FFFC, 0xF800_0040]);
+    // A single line's branch prints and parses with its offset.
+    assert_eq!(words("br #-4"), [0x000F_FFFC, 0xF800_0040]);
+    assert_eq!(
+        parse("br.anyinst #-4").unwrap().unwrap().to_string(),
+        "br.anyinst #-4"
+    );
+    assert!(parse("br start").is_err());
+    let line = |src| assemble(src, &mut [0u32; 10]).unwrap_err().line;
+    assert_eq!(line("a: mov r0, r1\na: br a"), 2);
+    assert_eq!(line("br nowhere"), 1);
+    // .anyinst only without a predicate.
+    assert!(encode(&parse("p0 br.anyinst #1").unwrap().unwrap()).is_err());
+}

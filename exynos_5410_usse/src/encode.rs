@@ -97,7 +97,53 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
                 | x;
             Ok([0xA000_0000 | y | flag(i, Mods::FREEP, 21), w1])
         }
+        Op::Br | Op::Ba => branch(i),
     }
+}
+
+/// The furthest a branch reaches: `br` −2^19..2^19 − 1 instructions from itself, `ba` up to
+/// instruction 2^20 − 1 (the target field is 20 bits).
+pub const BRANCH_BITS: u32 = 20;
+
+/// `br`, `ba` (11111, w1[6] relative): the target at w0[19:0] (relative: two's complement),
+/// all instances w0[20], any instance w0[21] (only without a predicate), no-schedule w1[11].
+fn branch(i: &Inst) -> R<[u32; 2]> {
+    only(
+        i,
+        Mods::NOSCHED.with(Mods::ALLINST).with(Mods::ANYINST),
+        Preds::Long,
+        0,
+    )?;
+    if i.pred == Pred::Pn {
+        return err("predicate not encodable on this instruction");
+    }
+    if i.pred != Pred::None && (i.mods.has(Mods::ALLINST) || i.mods.has(Mods::ANYINST)) {
+        return err(".allinst and .anyinst only without a predicate");
+    }
+    let t = &i.args[0];
+    if t.bank != Bank::Imm {
+        return at(0, err("a label or an immediate is wanted"));
+    }
+    let mask = (1 << BRANCH_BITS) - 1;
+    let relative = i.op == Op::Br;
+    let target = if relative {
+        let n = t.num as i32;
+        if !(-(1 << (BRANCH_BITS - 1))..1 << (BRANCH_BITS - 1)).contains(&n) {
+            return at(0, err("branch too far"));
+        }
+        t.num & mask
+    } else {
+        if t.num > mask {
+            return at(0, err("branch target out of range"));
+        }
+        t.num
+    };
+    let w0 = target | flag(i, Mods::ALLINST, 20) | flag(i, Mods::ANYINST, 21);
+    let w1 = 0xF800_0000
+        | pred(i.pred, Preds::Long)? << 24
+        | flag(i, Mods::NOSCHED, 11)
+        | (relative as u32) << 6;
+    Ok([w0, w1])
 }
 
 /// Which predicate encoding a family has.

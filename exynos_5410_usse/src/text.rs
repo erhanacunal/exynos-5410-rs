@@ -18,6 +18,9 @@
 //!   (`r0.xxyy`, with `0`, `1`, `2`, `h` for the constants 0, 1, 2, ½), a component
 //!   (`r0.y`); a bare swizzle operand (`xyzw`) for `vpck`.
 //!
+//! - Labels: `name:` before an instruction or alone on a line; `br name` and `ba name` in a
+//!   program ([`assemble`]); a single line's branch takes `#n` (relative for `br`).
+//!
 //! [`Inst`] prints in the same form, and what it prints parses back to the same instruction.
 
 use core::fmt;
@@ -29,8 +32,30 @@ fn bad<T>(what: &'static str) -> Result<T, Error> {
     Err(Error { what, arg: None })
 }
 
-/// Parses one line: `Ok(None)` for one with no instruction (blank, or only a comment).
-pub fn parse(line: &str) -> Result<Option<Inst>, Error> {
+/// The most labels a program assembled by [`assemble`] defines.
+pub const MAX_LABELS: usize = 64;
+
+/// A program's labels and where the line being parsed is: what a branch's label operand
+/// resolves against.
+struct Labels<'a> {
+    names: [(&'a str, u32); MAX_LABELS],
+    count: usize,
+    /// The address of the instruction being parsed, in instructions.
+    here: u32,
+}
+
+impl Labels<'_> {
+    fn find(&self, name: &str) -> Option<u32> {
+        self.names[..self.count]
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|&(_, a)| a)
+    }
+}
+
+/// A line without its comment, and the label it defines (`loop:` before the instruction, or
+/// alone).
+fn split_line(line: &str) -> Result<(Option<&str>, &str), Error> {
     let mut s = line;
     if let Some(k) = s.find(';') {
         s = &s[..k];
@@ -39,6 +64,31 @@ pub fn parse(line: &str) -> Result<Option<Inst>, Error> {
         s = &s[..k];
     }
     let s = s.trim();
+    let (head, rest) = split_word(s);
+    match head.strip_suffix(':') {
+        Some(name) => {
+            let mut chars = name.chars();
+            let first = chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+            if !first || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
+                return bad("bad label");
+            }
+            Ok((Some(name), rest))
+        }
+        None => Ok((None, s)),
+    }
+}
+
+/// Parses one line: `Ok(None)` for one with no instruction (blank, only a comment, or only a
+/// label). A branch to a label needs the program: see [`assemble`]; here its target must be
+/// an immediate (`br #-3`).
+pub fn parse(line: &str) -> Result<Option<Inst>, Error> {
+    parse_in(line, None)
+}
+
+fn parse_in(line: &str, labels: Option<&Labels>) -> Result<Option<Inst>, Error> {
+    let (_, s) = split_line(line)?;
     if s.is_empty() {
         return Ok(None);
     }
@@ -99,10 +149,11 @@ pub fn parse(line: &str) -> Result<Option<Inst>, Error> {
             if n == roles.len() {
                 return bad("too many operands");
             }
-            inst.args[n] = operand(default_mask, roles[n], tok.trim()).map_err(|e| Error {
-                arg: Some(n as u8),
-                ..e
-            })?;
+            inst.args[n] =
+                operand(op, labels, default_mask, roles[n], tok.trim()).map_err(|e| Error {
+                    arg: Some(n as u8),
+                    ..e
+                })?;
             n += 1;
         }
     }
@@ -119,7 +170,30 @@ fn split_word(s: &str) -> (&str, &str) {
     }
 }
 
-fn operand(default_mask: u8, role: Role, tok: &str) -> Result<Operand, Error> {
+fn operand(
+    op: Op,
+    labels: Option<&Labels>,
+    default_mask: u8,
+    role: Role,
+    tok: &str,
+) -> Result<Operand, Error> {
+    if role == Role::Target && !tok.starts_with('#') {
+        let labels = labels.ok_or(Error {
+            what: "a label outside a program (assemble it, or give #n)",
+            arg: None,
+        })?;
+        let target = labels.find(tok).ok_or(Error {
+            what: "unknown label",
+            arg: None,
+        })?;
+        // br counts from itself; ba from the program's start.
+        let n = if op == Op::Br {
+            target.wrapping_sub(labels.here)
+        } else {
+            target
+        };
+        return Ok(Operand::imm(n));
+    }
     if role == Role::Swizzle {
         let sw = Swizzle::parse(tok).ok_or(Error {
             what: "bad swizzle",
@@ -261,11 +335,41 @@ pub struct AsmError {
 }
 
 /// Assembles a program, one instruction a line, into `out`; returns the words written.
+/// Labels (`name:`, at most [`MAX_LABELS`]) name the address of the next instruction, in
+/// instructions from the program's start; a branch may name one before or after it.
 pub fn assemble(src: &str, out: &mut [u32]) -> Result<usize, AsmError> {
+    // First the labels' addresses.
+    let mut labels = Labels {
+        names: [("", 0); MAX_LABELS],
+        count: 0,
+        here: 0,
+    };
+    let mut here = 0;
+    for (k, line) in src.lines().enumerate() {
+        let fail = |what| AsmError {
+            line: k + 1,
+            error: Error { what, arg: None },
+        };
+        let (label, rest) = split_line(line).map_err(|error| AsmError { line: k + 1, error })?;
+        if let Some(name) = label {
+            if labels.find(name).is_some() {
+                return Err(fail("label defined twice"));
+            }
+            if labels.count == MAX_LABELS {
+                return Err(fail("too many labels"));
+            }
+            labels.names[labels.count] = (name, here);
+            labels.count += 1;
+        }
+        if !rest.is_empty() {
+            here += 1;
+        }
+    }
     let mut n = 0;
     for (k, line) in src.lines().enumerate() {
         let fail = |error| AsmError { line: k + 1, error };
-        if let Some(inst) = parse(line).map_err(fail)? {
+        labels.here = (n / 2) as u32;
+        if let Some(inst) = parse_in(line, Some(&labels)).map_err(fail)? {
             let w = encode(&inst).map_err(fail)?;
             if n + 2 > out.len() {
                 return Err(fail(Error {
@@ -340,6 +444,8 @@ fn write_operand(f: &mut fmt::Formatter, default_mask: u8, role: Role, o: &Opera
     match o.bank {
         Bank::Swizzle => return write!(f, "{}", Swizzle(o.num as u16)),
         Bank::Discard => return f.write_str("_"),
+        // A branch's offset, signed (br), or address (ba).
+        Bank::Imm if role == Role::Target => return write!(f, "#{}", o.num as i32),
         Bank::Imm => {
             return if o.num < 0x100 {
                 write!(f, "#{}", o.num)

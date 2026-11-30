@@ -12,10 +12,16 @@ the oracle `usse_diff` checks our assembler against, and the probe used to find 
 
 Protocol, one instruction a line, hexadecimal fields separated by spaces:
 
-    request   OP FLAGS1 FLAGS2 FLAGS3 TEST NARGS (NUMBER TYPE FLAGS INDEX)*
+    request   OP FLAGS1 FLAGS2 FLAGS3 TEST NARGS (NUMBER TYPE FLAGS INDEX)* [OFFSET AT LABEL*]
     reply     ok COUNT WORD*          COUNT instructions of two words each
               err MESSAGE             the assembler rejected it (this build has no
                                       messages: MESSAGE names the check's address)
+
+OFFSET is `uCodeOffset` (in instructions, what `ba` adds to a label's address), AT the
+instruction's place in the program (`puInst` − `puBaseInst`, in instructions: what `br`
+counts from), and each LABEL the address of label 0, 1, ... in instructions: what the
+context's `pfnGetLabelAddress` answers (an unknown label: 0xffffffff, a fixup libusc keeps
+and never resolves here).
 
 Needs `unicorn` and `pyelftools`, and the blob at $LIBUSC or
 E:/repo/galaxy_s4/vendor/lib/libusc.so.
@@ -54,6 +60,8 @@ class Usc:
         for i in range(2, 8):
             lib.write_words(ctx + 4 * i, [lib.callback(lambda *_: 0)])
         lib.write_words(ctx + 0x18, [lib.callback(self._error)])
+        self.labels = []
+        lib.write_words(ctx + 0xC, [lib.callback(self._label)])
         self.ctx = ctx
         self.inst = lib.alloc(USE_INST_SIZE)
         self.out = lib.alloc(4 * MAX_WORDS)
@@ -66,7 +74,11 @@ class Usc:
         self.errors.append(msg.strip())
         return 0
 
-    def assemble(self, op, args, flags1=0, flags2=0, flags3=0, test=0):
+    def _label(self, lib, ctx, label, *_):
+        # pfnGetLabelAddress(pvContext, uLabel): the label's address, or 0xffffffff.
+        return self.labels[label] if label < len(self.labels) else 0xFFFFFFFF
+
+    def assemble(self, op, args, flags1=0, flags2=0, flags3=0, test=0, offset=0, labels=(), at=0):
         """Returns (words, errors): the words written (two an instruction) and the messages."""
         lib = self.lib
         if len(args) > MAX_ARGS:
@@ -79,10 +91,15 @@ class Usc:
         lib.write_words(self.inst, words)
         lib.write_words(self.out, [0xDEADBEEF] * MAX_WORDS)
         self.errors = []
+        self.labels = list(labels)
+        lib.write_words(self.ctx + 4, [0])  # pvLabelState: no fixups kept from the last one
         try:
-            n = lib.call("UseAssembleInstruction", self.core, self.inst, self.out, self.out, 0, self.ctx)
+            base = (self.out - 8 * at) & 0xFFFFFFFF
+            n = lib.call("UseAssembleInstruction", self.core, self.inst, base, self.out, offset, self.ctx)
         except UcError as e:  # e.g. a dual-issue flag, which follows psNext (left NULL)
             return [], ["emulator fault: %s" % e]
+        if n == 0xFFFFFFFF:  # failed outright (an unknown label: no room for its fixup)
+            return [], self.errors or ["failed"]
         if n > MAX_WORDS:
             raise RuntimeError("assembler wrote %d words" % n)
         return lib.words(self.out, n), self.errors
@@ -103,7 +120,9 @@ def serve(usc):
             v = [int(x, 16) for x in f]
             op, f1, f2, f3, test, nargs = v[:6]
             args = [v[6 + 4 * k : 10 + 4 * k] for k in range(nargs)]
-            words, errors = usc.assemble(op, args, f1, f2, f3, test)
+            extra = v[6 + 4 * nargs :]
+            offset, at, labels = (extra[0], extra[1], extra[2:]) if extra else (0, 0, [])
+            words, errors = usc.assemble(op, args, f1, f2, f3, test, offset, labels, at)
             if errors:
                 reply = "err " + errors[0].replace("\n", " ")
             else:

@@ -17,6 +17,9 @@ pub struct UseInst {
     pub test: u32,
     pub args: [[u32; 4]; 11],
     pub nargs: usize,
+    /// A branch's target: relative to the branch for `br`, absolute for `ba` (the oracle
+    /// gives libusc label 0 there).
+    pub label: Option<u32>,
 }
 
 /// `USEASM_OPFLAGS1_*`.
@@ -59,6 +62,8 @@ pub mod flags3 {
     pub const SAMPLEDATAANDINFO: u32 = 0x8000;
     pub const MINPACK: u32 = 0x1_0000;
     pub const FREEP: u32 = 0x10_0000;
+    pub const ALLINSTANCES: u32 = 0x40_0000;
+    pub const ANYINSTANCES: u32 = 0x80_0000;
 }
 
 /// `USEASM_ARGFLAGS_*`.
@@ -83,6 +88,7 @@ pub mod regtype {
     pub const FPCONSTANT: u32 = 6;
     pub const IMMEDIATE: u32 = 8;
     pub const DRC: u32 = 0xA;
+    pub const LABEL: u32 = 0xB;
     pub const PREDICATE: u32 = 0xC;
     pub const SWIZZLE: u32 = 0xF;
     pub const INTSRCSEL: u32 = 0x10;
@@ -132,6 +138,8 @@ impl Op {
             Op::Phas => 216,
             Op::Emitstate => 159,
             Op::Emitvertex => 160,
+            Op::Br => 150,
+            Op::Ba => 149,
         }
     }
 }
@@ -171,6 +179,7 @@ pub fn lower(i: &Inst) -> UseInst {
         test: 0,
         args: [[0; 4]; 11],
         nargs: 0,
+        label: None,
     };
     let m = i.mods;
     let set = |cond: bool, bit: u32| if cond { bit } else { 0 };
@@ -184,6 +193,10 @@ pub fn lower(i: &Inst) -> UseInst {
             Role::Dest => {
                 mask = o.mask as u32;
                 push(&mut u, reg(o));
+            }
+            Role::Target => {
+                u.label = Some(o.num);
+                push(&mut u, [0, regtype::LABEL, 0, 0]);
             }
             Role::VecSrc => {
                 push(&mut u, reg(o));
@@ -231,6 +244,8 @@ pub fn lower(i: &Inst) -> UseInst {
         (true, true) => flags3::SAMPLEDATAANDINFO,
         (d, i) => set(d, flags3::SAMPLEDATA) | set(i, flags3::SAMPLEINFO),
     } | set(m.has(Mods::MINPACK), flags3::MINPACK)
-        | set(m.has(Mods::FREEP), flags3::FREEP);
+        | set(m.has(Mods::FREEP), flags3::FREEP)
+        | set(m.has(Mods::ALLINST), flags3::ALLINSTANCES)
+        | set(m.has(Mods::ANYINST), flags3::ANYINSTANCES);
     u
 }

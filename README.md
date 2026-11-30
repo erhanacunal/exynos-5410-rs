@@ -691,6 +691,14 @@ core 1 started in 269 us
   every checked pixel right (484454 a scene, worst error 0; within 2/255 of zero not checked).
   The conditions are those libusc's `setp` gives, as read from its assembler: measured to do
   what they say, zero included. The other 18 scenes and the animation as before.
+- Branches and labels: `br` (relative) and `ba` (absolute), labels resolved by the assembler,
+  100000 more random instructions the same as `libusc`'s. On the GPU, the same six conditions
+  with the black skipped by `p0 br done` instead of a predicated `limm`: every checked pixel
+  right in each (484454, worst error 0), though p0 differs between the pixels of one task and
+  across the Gouraud triangle (a predicated branch is taken pixel by pixel). The animation,
+  which runs none of the new programs, became 1.6 % slower (203.6 frames a second one at a
+  time against 207.0 for the build before, run again the same day; 4 % with the new programs
+  allocated before the vertex programs): not understood.
 
 `pmic_test`:
 

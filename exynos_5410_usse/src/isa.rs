@@ -75,6 +75,11 @@ pub enum Op {
     Emitstate,
     /// `emitvertex #a, #b`: emits the vertex.
     Emitvertex,
+    /// `br label` (or `br #n`): a branch relative to itself, n instructions on (back if
+    /// negative).
+    Br,
+    /// `ba label` (or `ba #n`): a branch to instruction n of the program.
+    Ba,
 }
 
 /// What each operand of an instruction is.
@@ -96,11 +101,13 @@ pub enum Role {
     Swizzle,
     /// The predicate a test writes (`p0`..`p3`).
     PredDest,
+    /// A branch's target: a label, or an immediate (relative for `br`, absolute for `ba`).
+    Target,
 }
 
 impl Op {
     /// All of them, in order.
-    pub const ALL: [Op; 33] = [
+    pub const ALL: [Op; 35] = [
         Op::Mov,
         Op::Limm,
         Op::Vmad,
@@ -134,6 +141,8 @@ impl Op {
         Op::Phas,
         Op::Emitstate,
         Op::Emitvertex,
+        Op::Br,
+        Op::Ba,
     ];
 
     /// The mnemonic.
@@ -172,6 +181,8 @@ impl Op {
             Op::Phas => "phas",
             Op::Emitstate => "emitstate",
             Op::Emitvertex => "emitvertex",
+            Op::Br => "br",
+            Op::Ba => "ba",
         }
     }
 
@@ -210,6 +221,7 @@ impl Op {
             | Op::Smp3dgrad => &[Dest, Src, Src, Src, Drc],
             Op::Wdf => &[Drc],
             Op::Phas | Op::Emitstate | Op::Emitvertex => &[Imm, Imm],
+            Op::Br | Op::Ba => &[Target],
         }
     }
 
@@ -572,9 +584,13 @@ impl Mods {
     pub const MINPACK: Mods = Mods(1 << 9);
     /// `.freep` (`emit`): frees the partition.
     pub const FREEP: Mods = Mods(1 << 10);
+    /// `.allinst` (a branch): `USEASM_OPFLAGS3_ALLINSTANCES`.
+    pub const ALLINST: Mods = Mods(1 << 11);
+    /// `.anyinst` (a branch): `USEASM_OPFLAGS3_ANYINSTANCES`.
+    pub const ANYINST: Mods = Mods(1 << 12);
 
     /// Each with its name, in printing order.
-    pub const NAMES: [(Mods, &'static str); 11] = [
+    pub const NAMES: [(Mods, &'static str); 13] = [
         (Mods::SKIPINV, "skipinv"),
         (Mods::NOSCHED, "nosched"),
         (Mods::F2, "f2"),
@@ -585,6 +601,8 @@ impl Mods {
         (Mods::INFO, "info"),
         (Mods::MINPACK, "minpack"),
         (Mods::FREEP, "freep"),
+        (Mods::ALLINST, "allinst"),
+        (Mods::ANYINST, "anyinst"),
         (Mods::END, "end"),
     ];
 

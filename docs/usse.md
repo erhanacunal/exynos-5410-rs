@@ -42,7 +42,13 @@ parse back to itself. Outcomes per opcode:
 It fails on any DIFFER, TOO-LAX or text mismatch. State when written: 33 instructions, 100 000
 random ones over two seeds (and 30 000 more of the samples alone), none of those; gaps only
 where noted below. With the vector tests (counted apart, `vadd.t`): 100 000 more over two
-seeds and 40 000 of the eight testable instructions alone, none of those.
+seeds and 40 000 of the eight testable instructions alone, none of those. With `br` and `ba`
+(35 instructions): 100 000 more over two seeds, and 6000 of the branches alone, none.
+
+A branch's target goes to libusc as a label: the oracle's context answers label 0's address
+(`pfnGetLabelAddress`), and places a `br` at instruction 2^19 of the program (`puInst` −
+`puBaseInst`) so that no target falls below 0, nor on 0xffffffff, which libusc takes for a
+label not known yet.
 
 ## Syntax
 
@@ -56,7 +62,10 @@ seeds and 40 000 of the eight testable instructions alone, none of those.
     vpcku8f32.skipinv.scale o0, r8, r10, xyzw
     wdf drc0
     vadd.tlt _, p0, r2, -r4               ; p0 = r2 < r4
-    p0 mov.skipinv.end o0, pa0
+    p0 br done                            ; a label, or #n
+    mov.skipinv o0, pa1
+done:
+    mov.skipinv.end o0, pa0
 
 Banks `r` temporaries, `o` outputs, `pa` primary and `sa` secondary attributes, `c` constants,
 `drc` data-return counters, `#` immediates (decimal, `0x`, or float: `#1.5`). Source modifiers
@@ -70,6 +79,13 @@ A **test** (`vmul vadd vfrc vdsx vdsy vmin vmax vdp`): a condition `.tgt .tge .t
 .tne` on the result, and a channel select `.c1 .c2 .c3 .andall .orall .perchan` (channel 0
 without one). Its operands are the destination (`_`: not written back), the predicate written
 (`p0`..`p3`), then the two sources: `vadd.tge r0, p1, r2, r4`. The destination's mask is x.
+
+**Labels and branches**: `name:` before an instruction or alone on a line names the address
+of the next instruction (in instructions from the program's start); `br name` branches
+relative to itself, `ba name` to the address. A label needs the whole program (`assemble`,
+two passes, at most 64 labels); a single line takes `br #n` (n instructions on from the
+branch, negative back) or `ba #n`, and that is how an instruction prints. Modifiers
+`.nosched .allinst .anyinst` (the last two only without a predicate).
 
 ## What libusc's `USE_INST` takes
 
@@ -175,6 +191,14 @@ pn 3).
   zero w1[9:8], and w1[7], channel select w1[6:4] (per channel 6; and02 and or02 rejected), the
   predicate written w1[3:2]. Long predicate at w1[26:24]; no `.end`; repeat − 1 at w1[13:12]
   up to 4; repeated or per channel, the predicate written must be p0; mask x only.
+- **Branches** (11111, `EncodeBranchInstruction`): `br` (`USEASM_OP_BR`, 150) and `ba`
+  (`BA`, 149). The target at w0[19:0]: `br` the offset from the branch itself, two's
+  complement, −2^19..2^19 − 1; `ba` the address (libusc adds `uCodeOffset`), up to 2^20 − 1.
+  w1 = 0xf8000000 | relative << 6; long predicate at w1[26:24] (not `pn`); no-schedule
+  w1[11]; `USEASM_OPFLAGS3_ALLINSTANCES` w0[20], `ANYINSTANCES` w0[21], only without a
+  predicate. libusc also takes flags-1 bits 18 (w1[23]), 19 (w1[9]) and 22 (w1[10]),
+  `SYNCENDNOTTAKEN` (w1[23] and w1[12]) and `PWAIT` (w1[13]): not covered (their flags-1
+  names are not in the DWARF; bit 19 may be a call's save-link).
 - **`phas`** (11111 0x7a): two immediates in slots 1 (w0[13:7]) and 2 (w0[6:0]); w1 =
   0xfa430000, no-schedule w1[11], end w1[19].
 - **`wdf drc`** (11111 0x79): waits for a sample's data; w0 = 0, w1 = 0xf9200000 | drc,
@@ -193,7 +217,8 @@ pn 3).
   written instead of a predicate), the flags-2 bit 0 a test takes (w1[21], meaning unknown).
   What each condition does is libusc's reading, measured on the GPU for `vadd` with −b,
   channel 0 (docs/gpu-render.md, "A predicate"); the other channel selects are not.
-- Not covered yet: dual issue, branches and labels,
+- Not covered yet: dual issue, the branches' other flags (above), labels resolved by libusc
+  (its fixups: the oracle answers every label at once),
   integer and bitwise instructions, the other packs and unpacks, data formats other than F32
   (but a sample's coordinates), index registers, globals and internal
   registers. libusc also lets a sample write r124–r127, which `encode` refuses.

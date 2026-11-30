@@ -632,8 +632,13 @@ pub struct Triangle {
     pub colour: Option<ColourAffine>,
     /// A surface sampled by the pixel program ([`TEXTURE_PIXEL_CORE`]) at the vertices'
     /// texture coordinates ([`Vertex::u`], [`Vertex::v`]), interpolated between them as texture
-    /// coordinate 0. It takes the place of the colour (and of `colour` and `shading`).
+    /// coordinate 0. It takes the place of the colour (and of `colour` and `shading`), unless
+    /// `modulate`.
     pub texture: Option<Surface>,
+    /// With a texture, the texel multiplied by the vertex colour (GL's `GL_MODULATE`; as GLES2
+    /// links two varyings: the colour, interpolated, as texture coordinate 0 in four floats,
+    /// the texture coordinates as texture coordinate 1; [`MODULATE_PIXEL_CORE`]).
+    pub modulate: bool,
 }
 
 /// A transform of each pixel's colour, in 0.0..1.0 per channel (red, green, blue, alpha):
@@ -722,6 +727,40 @@ const TEXTURE_TEMPS: u32 = 0;
 /// for F16 0x20000000 or C10 0x10000000), GLES's 0x0c000000 always, and the last iterator's
 /// 0x02000000.
 const TEXCOORD0_ITERATOR: u32 = 0x0F40_000F;
+
+/// The FPU iterators of a texture modulated by the colour, as `SetupIteratorsAndTextureLookups`
+/// makes them for two varyings: texture coordinate 0 the colour, four dimensions ((4 − 1) <<
+/// 22), into pa0..pa3; texture coordinate 1 (position 1 at bit 12) the texture coordinates,
+/// two dimensions, the last, into pa4, pa5.
+const MODULATE_ITERATORS: [u32; 2] = [0x0DC0_000F, 0x0F40_100F];
+
+/// The temporaries [`MODULATE_PIXEL_CORE`] uses: r0 the texel, r2..r5 its channels as floats.
+const MODULATE_TEMPS: u32 = 6;
+
+/// The pixel program of a texture modulated by the colour, after `phas`: the texel sampled at
+/// texture coordinate 1 (pa4, pa5) as the surface packs it, its four bytes unpacked to floats
+/// in 0.0..1.0 (`vpckf32u8`, two an instruction), multiplied by the colour's four floats
+/// (pa0..pa3) two channels an instruction, and packed back to bytes over pa0. The TAG state in
+/// sa0..sa3 as for [`TEXTURE_PIXEL_CORE`]. (A sample's `.f32` result is not this: from a
+/// byte texture it gives no floats a channel; measured.)
+pub const MODULATE_PIXEL_CORE: &str = "
+    smp2d.skipinv r0, pa4, sa0, drc0
+    wdf drc0
+    vpckf32u8.skipinv.scale r2, r0, xyzw
+    vpckf32u8.skipinv.scale r4, r0, zwzw
+    vmul.skipinv r2.xy, r2, pa0
+    vmul.skipinv r4.xy, r4, pa2
+    vpcku8f32.skipinv.scale pa0, r2, r4, xyzw
+";
+
+/// `phas`, [`MODULATE_PIXEL_CORE`], then the clear's `mov o0, pa0`, which ends the program.
+fn modulate_pixel_code() -> [u32; 18] {
+    let mut code = [0; 18];
+    code[..2].copy_from_slice(&PHAS);
+    assemble_into(MODULATE_PIXEL_CORE, &mut code[2..16]);
+    code[16..].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
+    code
+}
 
 /// The pixel program of a [`Triangle`] with a texture after `phas`, assembled by [`usse`]:
 /// the FPU iterator ([`TEXCOORD0_ITERATOR`]) leaves texture coordinate 0 as two floats in
@@ -846,6 +885,13 @@ pub const TEXCOORD_VERTEX_CORE: &str = "
     mov.skipinv o5, pa5
 ";
 
+/// The same with the texture modulated by the colour: u and v to texture coordinate 1,
+/// outputs o8 and o9, after the colour's four (texture coordinate 0).
+pub const TEXCOORD1_VERTEX_CORE: &str = "
+    mov.skipinv o8, pa4
+    mov.skipinv o9, pa5
+";
+
 /// The vertex program of `mesh`, and how many words of it there are: the clear's
 /// ([`CLEAR_VERTEX_CODE`]) with the copy of the position replaced by the transform
 /// ([`transform_vertex_code`]) if the mesh has one, and with a texture the texture coordinates
@@ -854,10 +900,10 @@ pub const TEXCOORD_VERTEX_CORE: &str = "
 ///     phas
 ///     mov o0..2, pa0..2  or  TRANSFORM_VERTEX_CORE
 ///     mov o3, 1.0
-///     the colour unpacked to o4..o7  or  TEXCOORD_VERTEX_CORE
+///     the colour unpacked to o4..o7  or  TEXCOORD_VERTEX_CORE  or  both, TEXCOORD1_VERTEX_CORE
 ///     emitvertex, end
-fn vertex_program(mesh: &Mesh) -> ([u32; 20], usize) {
-    let mut code = [0; 20];
+fn vertex_program(mesh: &Mesh) -> ([u32; 24], usize) {
+    let mut code = [0; 24];
     let mut n = 0;
     let mut put = |words: &[u32]| {
         code[n..n + words.len()].copy_from_slice(words);
@@ -870,12 +916,18 @@ fn vertex_program(mesh: &Mesh) -> ([u32; 20], usize) {
         put(&CLEAR_VERTEX_CODE[2..4]);
     }
     put(&CLEAR_VERTEX_CODE[4..6]);
-    if mesh.texture.is_some() {
-        let mut texcoords = [0; 4];
-        assemble_into(TEXCOORD_VERTEX_CORE, &mut texcoords);
-        put(&texcoords);
-    } else {
-        put(&CLEAR_VERTEX_CODE[6..14]);
+    let mut texcoords = [0; 4];
+    match (mesh.texture.is_some(), mesh.modulate) {
+        (true, false) => {
+            assemble_into(TEXCOORD_VERTEX_CORE, &mut texcoords);
+            put(&texcoords);
+        }
+        (true, true) => {
+            put(&CLEAR_VERTEX_CODE[6..14]);
+            assemble_into(TEXCOORD1_VERTEX_CORE, &mut texcoords);
+            put(&texcoords);
+        }
+        (false, _) => put(&CLEAR_VERTEX_CODE[6..14]),
     }
     put(&CLEAR_VERTEX_CODE[14..]);
     (code, n)
@@ -884,18 +936,18 @@ fn vertex_program(mesh: &Mesh) -> ([u32; 20], usize) {
 /// The primary attributes a vertex program has: a [`Vertex`], pa0..pa5.
 const VERTEX_PRIMARIES: u32 = VERTEX_SIZE / 4;
 
-/// The last word of a primitive block for a vertex program with `temps` temporaries
-/// (`CalculateVertexDMSInfo`, checked under an emulator: [`VERTEX_PRIMARIES`] primary
-/// attributes, at most 8 outputs; the secondaries change only word 2's vertex count, and not
-/// for so few), without the PDS data size: the output size in 128-bit words, the USSE
-/// registers a vertex takes (primaries and temporaries) in 128-bit units, the output
-/// partition.
-fn dms_word5(temps: u32) -> u32 {
+/// The last word of a primitive block for a vertex program with `temps` temporaries and
+/// `outputs` output words (`CalculateVertexDMSInfo`, checked under an emulator:
+/// [`VERTEX_PRIMARIES`] primary attributes; the secondaries change only word 2's vertex
+/// count, and not for so few), without the PDS data size: the output size, 2 × its 128-bit
+/// words + 1 at bit 24 (0x05 up to 8 words, 0x07 up to 12, 0x09 for 16), 0x800000, the USSE
+/// registers a vertex takes (primaries and temporaries) in 128-bit units at bit 9.
+fn dms_word5(temps: u32, outputs: u32) -> u32 {
     let mut registers = VERTEX_PRIMARIES + temps;
     if (registers + 3) & 0xC == 0 {
         registers += 4;
     }
-    0x0580_0000 | ((registers * 4 + 15) >> 4) << 9
+    (outputs.div_ceil(4) * 2 + 1) << 24 | 0x80_0000 | ((registers * 4 + 15) >> 4) << 9
 }
 
 /// The most meshes (each a state update and a primitive block) a [`Scene`] draws.
@@ -928,6 +980,22 @@ const CLEAR_VERTEX_CODE: [u32; 16] = [
 /// iterated colour, already packed by the FPU iterator, to the output.
 const CLEAR_PIXEL_CODE: [u32; 4] = [PHAS[0], PHAS[1], 0xA000_0000, 0x50A5_0009];
 
+/// The output selects and texture coordinate selects of `mesh`'s vertex program.
+///
+/// The output selects (`LinkVertexFragmentPrograms`): the words a vertex, 0x1000 the position;
+/// the clear's 8 words, the position and the colour (V0, 0x800), or as GLES2 links a
+/// texture coordinate varying, 6 words, the position and texture coordinate 0, its
+/// dimensions in the texture coordinate selects (1 << 3n for two), its precision bit (1 << n)
+/// clear for high (F32). Modulated: 10 words, the colour as texture coordinate 0 in four
+/// dimensions (7) and the coordinates as texture coordinate 1 (1 << 3).
+fn selects(mesh: &Mesh) -> (u32, u32) {
+    match (mesh.texture.is_some(), mesh.modulate) {
+        (true, false) => (0x0600_1000, 1),
+        (true, true) => (0x0A00_1000, 0xF),
+        (false, _) => (0x0800_1800, 0),
+    }
+}
+
 /// The MTE state block (`GLES2EmitState`; the clear's in `SendClearPrims`): a header of
 /// which words follow, then ISP A (bit 0 of the header), ISP B (1), the PDS words (6), the
 /// viewport (8), the output selects (10), the MTE control (12), the texture coordinate
@@ -949,12 +1017,7 @@ fn mte_state(mesh: &Mesh, pds: &[u32; 3]) -> ([u32; 16], u32) {
         body[n..n + 6].copy_from_slice(&viewport.words());
         n += 6;
     }
-    // Output selects (LinkVertexFragmentPrograms): the words a vertex, 0x1000 the position;
-    // the clear's 8 words, the position and the colour (V0, 0x800), or as GLES2 links a
-    // texture coordinate varying, 6 words, the position and texture coordinate 0, its
-    // dimensions in the texture coordinate selects (1 << 3n for two), its precision bit (1 << n)
-    // clear for high (F32).
-    let (outputs, texcoords) = if mesh.texture.is_some() { (0x0600_1000, 1) } else { (0x0800_1800, 0) };
+    let (outputs, texcoords) = selects(mesh);
     body[n] = outputs;
     // MTE control: the clear's 0x10000 (positions in pixels), or a draw's 0x88000 without
     // culling (ValidateState; 0x88001 and 0x88002 cull one winding or the other).
@@ -982,6 +1045,7 @@ impl Triangle {
             transform: self.transform,
             colour: self.colour,
             texture: self.texture,
+            modulate: self.modulate,
         }
     }
 }
@@ -1012,6 +1076,8 @@ pub struct Mesh<'a> {
     pub colour: Option<ColourAffine>,
     /// As [`Triangle::texture`].
     pub texture: Option<Surface>,
+    /// As [`Triangle::modulate`].
+    pub modulate: bool,
 }
 
 /// What a frame's kick needs: the programs and the values they are reached by.
@@ -1124,6 +1190,12 @@ fn mesh_stream(
         secondaries = COLOUR_SECONDARIES;
     }
     let (pixel_use, iterator, temps, primaries) = match (&mesh.texture, &mesh.colour) {
+        (Some(_), _) if mesh.modulate => (
+            memory.alloc_words(PIXEL_USSE_HEAP, &modulate_pixel_code(), 16, code)?,
+            MODULATE_ITERATORS[0],
+            MODULATE_TEMPS,
+            6,
+        ),
         (Some(_), _) => (memory.alloc_words(PIXEL_USSE_HEAP, &texture_pixel_code(), 16, code)?, TEXCOORD0_ITERATOR, TEXTURE_TEMPS, 2),
         (None, Some(_)) => (
             memory.alloc_words(PIXEL_USSE_HEAP, &colour_pixel_code(), 16, code)?,
@@ -1134,10 +1206,24 @@ fn mesh_stream(
         (None, None) => (memory.alloc_words(PIXEL_USSE_HEAP, &CLEAR_PIXEL_CODE, 16, code)?, mesh.shading.iterator(), 0, 1),
     };
     let task = pixel_code(&pixel_use) | (temps + 3) >> 2 << 24;
-    let pixel = memory.alloc_words(PDS_PIXEL_HEAP, &[task, 6, 0, iterator, 0x0700_01B5, 0x0704_0C02, 0xAF00_0000], 16, code)?;
-    let pds = pds_state(&secondary, secondary_data, &pixel, 16, pixel_dms(primaries, temps, secondaries));
+    // PDSGeneratePixelShaderProgram (under an emulator): the task control, then an FPU
+    // iterator a data word, padded to 16 bytes; in the code a DOUTI issue per iterator
+    // (0x07040c02, then 0x07041102 for the second's word), each into the primaries after the
+    // one before, its size in words less one at bits 4..5 (aui8LayerSize, as GLES sets it:
+    // 3 for the colour's four floats, 1 for the two coordinates; with 0, one word each, the
+    // coordinates land a register late: measured).
+    let pixel = if mesh.texture.is_some() && mesh.modulate {
+        let [first, second] = MODULATE_ITERATORS;
+        let words = [task, 6, 0, first, second, 0, 0, 0, 0x0700_01B5, 0x0704_0C32, 0x0704_1112, 0xAF00_0000];
+        (memory.alloc_words(PDS_PIXEL_HEAP, &words, 16, code)?, 32)
+    } else {
+        let words = [task, 6, 0, iterator, 0x0700_01B5, 0x0704_0C02, 0xAF00_0000];
+        (memory.alloc_words(PDS_PIXEL_HEAP, &words, 16, code)?, 16)
+    };
+    let pds = pds_state(&secondary, secondary_data, &pixel.0, pixel.1, pixel_dms(primaries, temps, secondaries));
 
     let (words, count) = mte_state(mesh, &pds);
+    let (outputs, _) = selects(mesh);
     let state = memory.alloc_words(PDS_VERTEX_HEAP, &words[..count as usize], 16, code)?;
     // Copied into the MTE by a PDS program that DMAs the words into the primary attributes
     // (EncodeDmaBurst: address, count − 1 | destination << 8) and the state emit program.
@@ -1204,7 +1290,7 @@ fn mesh_stream(
         0x7000_0000,
         0x003F_FFFF,
         vertex.va >> 4 | 0x7000_0000,
-        32 >> 4 | dms_word5(temps),
+        32 >> 4 | dms_word5(temps, outputs >> 24),
     ]);
     Ok((stream, n + 8, vertices))
 }

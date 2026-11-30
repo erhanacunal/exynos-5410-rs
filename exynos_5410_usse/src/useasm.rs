@@ -101,6 +101,7 @@ impl Op {
             Op::Vlog => 300,
             Op::Vexp => 301,
             Op::Vpcku8f32 => 308,
+            Op::Vpckf32u8 => 345,
             Op::Smp1d => 111,
             Op::Smp2d => 112,
             Op::Smp3d => 113,

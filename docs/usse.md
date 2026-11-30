@@ -39,7 +39,7 @@ parse back to itself. Outcomes per opcode:
 - **gap**: libusc accepts what ours rejects (not covered: where to extend next);
 - **both-x**: both reject.
 
-It fails on any DIFFER, TOO-LAX or text mismatch. State when written: 32 instructions, 100 000
+It fails on any DIFFER, TOO-LAX or text mismatch. State when written: 33 instructions, 100 000
 random ones over two seeds (and 30 000 more of the samples alone), none of those; gaps only
 where noted below.
 
@@ -133,6 +133,12 @@ pn 3).
   w0[7]), 1 w0[17:16], 2 w0[15:14], 3 w0[20:19]. Scaled, each written byte's select is in its
   own slot. Not scaled, the written bytes' selects are in consecutive slots, three bytes are
   rejected, and with four the third and fourth must repeat the first two (`abab`).
+- **`vpckf32u8`** d, s, swizzle (libusc's VPCKF32U8, 345, three arguments): the pack's encoding
+  with the formats the other way (destination F32 6 << 6, source U8 0 at w1[11:9]). Two floats
+  an instruction: mask x, y or both (w1[5:2] as 1..3), into d and d + 1. One source, any
+  register: its number halved in slot 1's pair field w0[13:8], the low bit at w0[7]; slot 2 is
+  the immediate 0 (bank bits as for an immediate, w1[16] set), its number field w0[6:1] lane 0's
+  select's high bit. Unscaled, only the mask x is accepted.
 - **Samples** (11100): `smp1d/2d/3d` and their `bias`, `replace` and `grad` forms (libusc's
   `SMP*D`, `SMP*DBIAS`, `SMP*DREPLACE`, `SMP*DGRAD`, opcodes 111–122): `smp2dbias d, coord,
   state, lod, drc`. Dest w0[27:21] (temp, or primary w1[7]); coord pair w0[20:14] with its bank

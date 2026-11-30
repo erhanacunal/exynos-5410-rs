@@ -631,8 +631,14 @@ core 1 started in 269 us
   depths. A render with a depth buffer leaves the tiles no triangle reaches alone, as GLES
   does: processing them faults one of the three cores at tile (127, 127). About 6.5 ms a
   render. See [docs/gpu-render.md](docs/gpu-render.md).
-- The assembler (`exynos_5410_usse`, on the host, no phone): 32 instructions (`mov`, `limm`,
-  `vmad`, the two-source vector ones, `vrcp`/`vrsq`/`vlog`/`vexp`, `vpcku8f32`, the texture
+- The colour and a texture together (GL_MODULATE): the colour and the texture coordinates as two
+  varyings, so two FPU iterators in the pixel PDS program, each with its size in words. The
+  texel is sampled packed, unpacked to floats by the vector `vpckf32u8`, multiplied by the
+  colour and packed back. The whole source over the 96-triangle grid turned 30°, each corner
+  its own colour: every checked pixel right (328120, worst error 1), 6.5 ms a render; the
+  other 17 scenes and the depth renders as before. See [docs/gpu-render.md](docs/gpu-render.md).
+- The assembler (`exynos_5410_usse`, on the host, no phone): 33 instructions (`mov`, `limm`,
+  `vmad`, the two-source vector ones, `vrcp`/`vrsq`/`vlog`/`vexp`, `vpcku8f32`, `vpckf32u8`, the texture
   samples `smp1d/2d/3d` with their bias, replace and gradient forms and F16/C10 coordinates,
   `wdf`, `phas`, `emitstate`, `emitvertex`) with predicates, modifiers, swizzles and repeats.
   Over 100000 random instructions per check through it and through `libusc`'s assembler:

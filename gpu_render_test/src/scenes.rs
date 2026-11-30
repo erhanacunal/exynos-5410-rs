@@ -48,6 +48,15 @@ pub struct Test {
     /// v, in 1/255), while the colours handed to the GPU are inverted, so that sampling where
     /// the colour points would show.
     pub texture: bool,
+    /// With `texture`, the texel multiplied by the colour (both varyings, GLES2's way): the
+    /// colour each corner is handed is then its [`tint`], not the scrambled one.
+    pub modulate: bool,
+}
+
+/// The colour a corner of a modulated texture is handed: its red and green swapped (they are
+/// its texture coordinates), blue 0x80, so that it is neither those nor constant.
+pub fn tint(colour: u32) -> u32 {
+    (colour >> 8 & 0xFF) | (colour & 0xFF) << 8 | 0x80 << 16
 }
 
 /// A grid of `columns` × `rows` quads, two triangles each, over a rectangle in pixels: the
@@ -147,7 +156,7 @@ const TILTED: [(f32, f32, f32, u32); 3] = [(880.0, 420.0, -0.8, BLUE), (900.0, 1
 /// left to right: u = 1 − x / 1080, v = y / 1920, in 1/255.
 const MIRRORED: [(f32, f32, f32, u32); 3] = [(540.0, 400.0, 0.0, 128 | 53 << 8), (950.0, 1450.0, 0.0, 31 | 193 << 8), (130.0, 1450.0, 0.0, 224 | 193 << 8)];
 
-pub const TESTS: [Test; 17] = [
+pub const TESTS: [Test; 18] = [
     Test {
         name: "flat, pixels",
         viewport: false,
@@ -156,6 +165,7 @@ pub const TESTS: [Test; 17] = [
         transform: None,
         colour: None,
         texture: false,
+        modulate: false,
     },
     Test {
         name: "Gouraud, pixels",
@@ -165,6 +175,7 @@ pub const TESTS: [Test; 17] = [
         transform: None,
         colour: None,
         texture: false,
+        modulate: false,
     },
     Test {
         name: "Gouraud, viewport",
@@ -174,6 +185,7 @@ pub const TESTS: [Test; 17] = [
         transform: None,
         colour: None,
         texture: false,
+        modulate: false,
     },
     Test {
         name: "near then far, no depth test (the far one on top)",
@@ -186,6 +198,7 @@ pub const TESTS: [Test; 17] = [
         transform: None,
         colour: None,
         texture: false,
+        modulate: false,
     },
     Test {
         name: "near then far, depth less (the near one on top)",
@@ -198,6 +211,7 @@ pub const TESTS: [Test; 17] = [
         transform: None,
         colour: None,
         texture: false,
+        modulate: false,
     },
     Test {
         name: "intersecting, depth less",
@@ -210,6 +224,7 @@ pub const TESTS: [Test; 17] = [
         transform: None,
         colour: None,
         texture: false,
+        modulate: false,
     },
     Test {
         name: "our vertex program: Gouraud, turned 30 degrees and scaled 0.7",
@@ -219,6 +234,7 @@ pub const TESTS: [Test; 17] = [
         transform: Some(TURN),
         colour: None,
         texture: false,
+        modulate: false,
     },
     Test {
         name: "our vertex program: intersecting, depth less, turned -20 degrees and scaled 0.9",
@@ -231,6 +247,7 @@ pub const TESTS: [Test; 17] = [
         transform: Some(TILT),
         colour: None,
         texture: false,
+        modulate: false,
     },
     Test {
         name: "our pixel program: Gouraud through floats, unchanged",
@@ -240,6 +257,7 @@ pub const TESTS: [Test; 17] = [
         transform: None,
         colour: Some(IDENTITY),
         texture: false,
+        modulate: false,
     },
     Test {
         name: "our pixel and vertex programs: Gouraud graded, turned 30 degrees",
@@ -249,6 +267,7 @@ pub const TESTS: [Test; 17] = [
         transform: Some(TURN),
         colour: Some(GRADE),
         texture: false,
+        modulate: false,
     },
     Test {
         name: "our pixel program: intersecting, depth less, inverted",
@@ -261,6 +280,7 @@ pub const TESTS: [Test; 17] = [
         transform: None,
         colour: Some(INVERT),
         texture: false,
+        modulate: false,
     },
     Test {
         name: "our texture sample: the source mirrored",
@@ -270,6 +290,7 @@ pub const TESTS: [Test; 17] = [
         transform: None,
         colour: None,
         texture: true,
+        modulate: false,
     },
     Test {
         name: "our texture sample and vertex program: the source mirrored, turned 30 degrees",
@@ -279,6 +300,7 @@ pub const TESTS: [Test; 17] = [
         transform: Some(TURN),
         colour: None,
         texture: true,
+        modulate: false,
     },
     Test {
         name: "one primitive block: a grid of 96 triangles from 63 shared vertices",
@@ -288,6 +310,7 @@ pub const TESTS: [Test; 17] = [
         transform: None,
         colour: None,
         texture: false,
+        modulate: false,
     },
     Test {
         name: "one primitive block and our vertex program: the grid turned 30 degrees",
@@ -297,6 +320,7 @@ pub const TESTS: [Test; 17] = [
         transform: Some(TURN),
         colour: None,
         texture: false,
+        modulate: false,
     },
     Test {
         name: "texture coordinates as a varying: the source over the grid, turned 30 degrees",
@@ -306,6 +330,17 @@ pub const TESTS: [Test; 17] = [
         transform: Some(TURN),
         colour: None,
         texture: true,
+        modulate: false,
+    },
+    Test {
+        name: "the colour and a texture together: the source over the grid times its colours, turned 30 degrees",
+        viewport: true,
+        grid: Some(GRID),
+        triangles: &[],
+        transform: Some(TURN),
+        colour: None,
+        texture: true,
+        modulate: true,
     },
     Test {
         name: "one primitive block: the grid sloping in depth, then the near triangle, depth less",
@@ -315,6 +350,7 @@ pub const TESTS: [Test; 17] = [
         transform: None,
         colour: None,
         texture: false,
+        modulate: false,
     },
 ];
 
@@ -329,6 +365,7 @@ pub const DEPTH_NEAR: Test = Test {
     transform: None,
     colour: None,
     texture: false,
+    modulate: false,
 };
 /// See [`DEPTH_NEAR`].
 pub const DEPTH_FAR: Test = Test {
@@ -339,6 +376,7 @@ pub const DEPTH_FAR: Test = Test {
     transform: None,
     colour: None,
     texture: false,
+    modulate: false,
 };
 
 /// The window depth the near triangle stores (z −0.5 through [`VIEWPORT`]'s range).
@@ -354,7 +392,8 @@ pub fn with_meshes<R>(test: &Test, source: &Surface, f: impl FnOnce(&[Mesh]) -> 
     let vertex = |(x, y, z, colour): (f32, f32, f32, u32)| {
         // Textured: the coordinates from red and green, the colour itself scrambled.
         let (u, v, colour) = if test.texture {
-            ((colour & 0xFF) as f32 / 255.0, ((colour >> 8) & 0xFF) as f32 / 255.0, !colour)
+            let handed = if test.modulate { tint(colour) } else { !colour };
+            ((colour & 0xFF) as f32 / 255.0, ((colour >> 8) & 0xFF) as f32 / 255.0, handed)
         } else {
             (0.0, 0.0, colour)
         };
@@ -393,6 +432,7 @@ pub fn with_meshes<R>(test: &Test, source: &Surface, f: impl FnOnce(&[Mesh]) -> 
         transform: test.transform,
         colour: test.colour,
         texture: test.texture.then_some(*source),
+        modulate: test.modulate,
     };
     let mut meshes = [mesh(&[], &[], Shading::Flat, Depth::OFF); 3];
     let mut n = 0;
@@ -493,7 +533,7 @@ fn weights(c: &[(f32, f32, f32, u32); 3], x: f32, y: f32) -> [f32; 3] {
 /// 0.0..1.0 and clamped. With `texture` (the source's size), the source's pattern where the
 /// texture coordinates (the corners' red and green, always interpolated) point, or `None`
 /// within 1.5 texels of a blue square's edge (where the filter decides).
-fn colour(spec: &Spec, grade: Option<&ColourAffine>, texture: Option<(u32, u32)>, x: f32, y: f32) -> Option<u32> {
+fn colour(spec: &Spec, grade: Option<&ColourAffine>, texture: Option<(u32, u32, bool)>, x: f32, y: f32) -> Option<u32> {
     let w = match spec.shading {
         Shading::Flat if texture.is_none() => [1.0, 0.0, 0.0],
         _ => weights(&spec.corners, x, y),
@@ -504,7 +544,7 @@ fn colour(spec: &Spec, grade: Option<&ColourAffine>, texture: Option<(u32, u32)>
             *o += w * ((corner.3 >> (8 * i)) & 0xFF) as f32;
         }
     }
-    if let Some((width, height)) = texture {
+    if let Some((width, height, modulate)) = texture {
         let (u, v) = (out[0] / 255.0 * width as f32, out[1] / 255.0 * height as f32);
         let edge = |t: f32| {
             let m = t % 64.0;
@@ -514,7 +554,20 @@ fn colour(spec: &Spec, grade: Option<&ColourAffine>, texture: Option<(u32, u32)>
             return None;
         }
         let (u, v) = ((u as u32).min(width - 1), (v as u32).min(height - 1));
-        return Some(pattern(u, v, width, height));
+        let texel = pattern(u, v, width, height);
+        if !modulate {
+            return Some(texel);
+        }
+        // Times the corners' tints, interpolated: tint byte i (as out[i]: 0 red) on the
+        // framebuffer's red, green, blue.
+        let mut product = 0;
+        for i in 0..3 {
+            let tint: f32 = spec.corners.iter().zip(w).map(|(c, w)| w * (tint(c.3) >> (8 * i) & 0xFF) as f32).sum();
+            let channel = (texel >> (16 - 8 * i)) & 0xFF;
+            let v = (channel as f32 * tint / 255.0 + 0.5).clamp(0.0, 255.0) as u32;
+            product |= v << (16 - 8 * i);
+        }
+        return Some(product);
     }
     if let Some(g) = grade {
         for (i, o) in out.iter_mut().enumerate() {
@@ -547,7 +600,7 @@ pub fn expected_over(
     carried: &[Spec],
     specs: &[Spec],
     grade: Option<&ColourAffine>,
-    texture: Option<(u32, u32)>,
+    texture: Option<(u32, u32, bool)>,
     x: f32,
     y: f32,
 ) -> Option<Option<u32>> {

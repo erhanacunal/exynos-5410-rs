@@ -40,6 +40,9 @@ pub enum Op {
     /// `vpcku8f32 d, a, b, swizzle`: four floats (x, y of the pair `a`, z, w of `b`) to the
     /// bytes of `d`; with `.scale`, 0.0..1.0 to 0..255.
     Vpcku8f32,
+    /// `vpckf32u8 d, s, swizzle`: bytes of `s` to floats in `d`, one a lane written, the
+    /// swizzle picking each lane's byte; with `.scale`, 0..255 to 0.0..1.0.
+    Vpckf32u8,
     /// `smp1d d, coord, state, drc`: a texture sample.
     Smp1d,
     /// `smp2d d, coord, state, drc`.
@@ -95,7 +98,7 @@ pub enum Role {
 
 impl Op {
     /// All of them, in order.
-    pub const ALL: [Op; 32] = [
+    pub const ALL: [Op; 33] = [
         Op::Mov,
         Op::Limm,
         Op::Vmad,
@@ -112,6 +115,7 @@ impl Op {
         Op::Vlog,
         Op::Vexp,
         Op::Vpcku8f32,
+        Op::Vpckf32u8,
         Op::Smp1d,
         Op::Smp2d,
         Op::Smp3d,
@@ -149,6 +153,7 @@ impl Op {
             Op::Vlog => "vlog",
             Op::Vexp => "vexp",
             Op::Vpcku8f32 => "vpcku8f32",
+            Op::Vpckf32u8 => "vpckf32u8",
             Op::Smp1d => "smp1d",
             Op::Smp2d => "smp2d",
             Op::Smp3d => "smp3d",
@@ -190,6 +195,7 @@ impl Op {
             | Op::Vdp => &[Dest, VecSrc, VecSrc],
             Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => &[Dest, CompSrc],
             Op::Vpcku8f32 => &[Dest, Src, Src, Swizzle],
+            Op::Vpckf32u8 => &[Dest, Src, Swizzle],
             Op::Smp1d | Op::Smp2d | Op::Smp3d => &[Dest, Src, Src, Drc],
             Op::Smp1dbias
             | Op::Smp2dbias
@@ -226,7 +232,8 @@ impl Op {
     }
 
     /// The write mask when the text gives none: the two single-precision lanes of the vector
-    /// instructions, one component for the complex ones, four bytes for a pack.
+    /// instructions, one component for the complex ones, four bytes for a pack, two floats for
+    /// an unpack.
     pub const fn default_mask(self) -> u8 {
         match self {
             Op::Vmad
@@ -240,6 +247,7 @@ impl Op {
             | Op::Vdp => 0b11,
             Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => 0b01,
             Op::Vpcku8f32 => 0b1111,
+            Op::Vpckf32u8 => 0b11,
             _ => 0,
         }
     }

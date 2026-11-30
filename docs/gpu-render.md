@@ -686,6 +686,48 @@ triangles turned 30° (one primitive block, coordinates i/6, j/8 at the grid's v
 checked pixel the right texel (328120 on the grid, worst error 1); the other 14 scenes as
 before, 6.1 to 6.5 ms a render.
 
+## The colour and a texture together
+
+GL's `GL_MODULATE`: the texel times the interpolated vertex colour. GLES2 links it as two
+varyings, so the pixel program gets two FPU iterators:
+
+- the colour as texture coordinate 0 in four dimensions, floats, into pa0..pa3: `0x0dc0000f`;
+- the texture coordinates as texture coordinate 1 (1 << 12) in two, the last, into pa4, pa5:
+  `0x0f40100f`.
+
+The vertex program writes the colour unpacked to o4..o7 and the coordinates to o8, o9; the MTE
+output selects are 10 words (`0x0a001000`) and the texture coordinate selects 0xf. The vertex
+DMS word 5 must hold the output size: `(outputs.div_ceil(4) * 2 + 1) << 24`, 5 up to 8 outputs,
+7 up to 12 (`CalculateVertexDMSInfo`); with 5 for 10 outputs the pixels outside the triangles
+went wrong.
+
+The pixel PDS program (`PDSGeneratePixelShaderProgram` under an emulator): the task control
+and the two iterators as data (32 bytes), and a DOUTI per iterator in the code,
+`0x07040c32 0x07041112`. Bits 4..5 are the layer's size in words less one (`aui8LayerSize`,
+which `WritePDSPixelShaderProgram` sets from the input load's data size): 3 for the colour, 1
+for the coordinates. With 0 there (one word each), the coordinates arrived a register late:
+pa4 held 0 and u was in pa5 (measured).
+
+The sample itself does not give floats from a byte texture: `smp2d.f32` gave values such as 0 and
+0x4300007e (measured). Libusc rejects the scalar unpacks on this core as it does the scalar
+pack, so the texel is sampled packed, as for a plain texture, and unpacked by the vector
+`vpckf32u8.scale` (0..255 to 0.0..1.0, two lanes an instruction; see docs/usse.md):
+
+```
+smp2d r0, pa4, sa0, drc0
+wdf drc0
+vpckf32u8.scale r2, r0, xyzw
+vpckf32u8.scale r4, r0, zwzw
+vmul r2.xy, r2, pa0
+vmul r4.xy, r4, pa2
+vpcku8f32.scale pa0, r2, r4, xyzw
+```
+
+then the clear's `mov o0, pa0`. Measured: the whole source mapped over the 96-triangle grid
+turned 30°, each corner coloured (its red and green swapped, blue 0x80): every checked pixel
+the texel times the colour (328120, worst error 1), 6.5 ms a render; the other 17 scenes and
+the depth renders as before.
+
 ## Depth across renders
 
 The ISP keeps depth on chip, per tile; the ZLS (Z load/store) moves it to and from memory at

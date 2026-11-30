@@ -142,8 +142,8 @@ GPUs took teams years). Phases, each a stopping point:
   iterator for TC0): measured (README). Depth kept across renders (a depth buffer through
   `ZLSCtl`, the Z load/store, render flag 0x80): measured, a far triangle hidden by the depth
   a render before stored; tiles no triangle reaches are left alone, as GLES leaves them
-  (README). Next: the colour and a texture together (two iterators: the pixel PDS program for
-  more than one).
+  (README). The colour and a texture together (two iterators, each DOUTI with its layer size;
+  the texel unpacked by `vpckf32u8`): measured, pixel exact (README).
 - **G3: a usable 3D path.** Only if G2 succeeds.
 
 **Our own shader compiler**, in steps, each usable on its own:

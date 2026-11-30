@@ -46,7 +46,7 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
             vec2(i)
         }
         Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => vcomplex(i),
-        Op::Vpcku8f32 => vpck(i),
+        Op::Vpcku8f32 | Op::Vpckf32u8 => vpck(i),
         Op::Smp1d
         | Op::Smp2d
         | Op::Smp3d
@@ -518,7 +518,21 @@ fn vpck(i: &Inst) -> R<[u32; 2]> {
         Preds::Long,
         16,
     )?;
-    let [d, a, b, s, ..] = &i.args;
+    // vpckf32u8 has one source, in slot 1; slot 2 holds the immediate 0, its number field
+    // the high bit of lane 0's select (probed against libusc).
+    let unpack = i.op == Op::Vpckf32u8;
+    let zero = Operand::imm(0);
+    let (d, a, b, s) = if unpack {
+        (&i.args[0], &i.args[1], &zero, &i.args[2])
+    } else {
+        (&i.args[0], &i.args[1], &i.args[2], &i.args[3])
+    };
+    if unpack && !i.mods.has(Mods::SCALE) && d.mask != 1 {
+        return at(0, err("vpckf32u8 without .scale: lane x alone"));
+    }
+    if unpack && !(1..=3).contains(&d.mask) {
+        return at(0, err("mask: x, y or both (two floats an instruction)"));
+    }
     if d.mask == 0 || d.mask > 0xF {
         return at(0, err("mask: the bytes written"));
     }
@@ -526,12 +540,20 @@ fn vpck(i: &Inst) -> R<[u32; 2]> {
     at(2, plain(b))?;
     let dn = at(0, number(d, 7, false))?;
     let db = at(0, dest_bank(d))?;
-    let an = at(1, number(a, 6, true))?;
+    // The unpack's source is any register (or immediate): its number halved in the pair
+    // field, the low bit at w0[7] (which the pack gives lane 0's select).
+    let (an, odd) = if unpack {
+        let n = at(1, number(a, 7, false))?;
+        (n >> 1, n & 1)
+    } else {
+        (at(1, number(a, 6, true))?, 0)
+    };
     let (a0, a1) = at(1, slot1(a, true))?;
     let bn = at(2, number(b, 6, true))?;
     let (b0, b1) = at(2, slot2(b, true))?;
+    let sw_at = if unpack { 2 } else { 3 };
     if s.bank != Bank::Swizzle {
-        return at(3, err("a swizzle is wanted"));
+        return at(sw_at, err("a swizzle is wanted"));
     }
     let sw = Swizzle(s.num as u16);
     // Scaled, each written byte's select in its own slot; not scaled, the written bytes'
@@ -544,7 +566,7 @@ fn vpck(i: &Inst) -> R<[u32; 2]> {
         if d.mask >> ch & 1 != 0 {
             let sel = sw.lane(ch) as u32;
             if sel > 3 {
-                return at(3, err("swizzle: x, y, z or w in each lane written"));
+                return at(sw_at, err("swizzle: x, y, z or w in each lane written"));
             }
             l[if scale { ch } else { k }] = sel;
             k += 1;
@@ -559,6 +581,9 @@ fn vpck(i: &Inst) -> R<[u32; 2]> {
             err("without .scale, the third and fourth bytes written repeat the first two selects"),
         );
     }
+    // Lane 0's select: its low bit w0[0], its high bit w0[7] (the pack), or in slot 2's
+    // number field, w0[1] (the unpack).
+    let (bn, l0_high) = if unpack { (l[0] >> 1, odd) } else { (bn, l[0] >> 1) };
     let w0 = a0
         | b0
         | dn << 21
@@ -567,13 +592,18 @@ fn vpck(i: &Inst) -> R<[u32; 2]> {
         | l[1] << 16
         | l[2] << 14
         | an << 8
-        | (l[0] >> 1) << 7
+        | l0_high << 7
         | bn << 1
         | (l[0] & 1);
     let rpt = if i.repeat > 1 {
         (i.repeat as u32 - 1) << 12
     } else {
         0
+    };
+    // The source format at w1[11:9], the destination's at w1[8:6]: U8 0, F32 6.
+    let formats = match i.op {
+        Op::Vpckf32u8 => 6 << 6,
+        _ => 6 << 9,
     };
     let w1 = 0x4000_0000
         | pred(i.pred, Preds::Long)? << 24
@@ -584,7 +614,7 @@ fn vpck(i: &Inst) -> R<[u32; 2]> {
         | a1
         | b1
         | rpt
-        | 6 << 9
+        | formats
         | (d.mask as u32) << 2
         | db;
     Ok([w0, w1])

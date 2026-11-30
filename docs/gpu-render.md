@@ -506,7 +506,9 @@ and are checked against its output at compile time; every one has the skip-inval
   & 0xf) << 12 | (v >> 30) << 16 | D` (D: 0 temporary, 1 output).
 - **`mov`** d, s (no repeat): `0x20000000 | S << 30 | d << 21 | s << 7`, `0x50810008 | D` (S:
   0 temporary, 2 primary attribute). With a repeat `libusc` and `libGLESv2` differ in bit
-  21 of the second word; this code avoids repeats.
+  21 of the second word; measured, both repeat the same (`gpu_render_test` probes 54–59:
+  `mov.rpt3 r0, r4` copies r4..r6 to r0..r2 with the bit and without; docs/usse.md, "Words
+  by other hands").
 - **`vmad`** d.mask, a.sa, b.sb, c.sc (d = a × b + c, every register number even, halved in
   its field): word 0 `B << 31 | C << 29 | d/2 << 22 | (sb & 3) << 20 | (sa & 3) << 18 | a/2
   << 12 | b/2 << 6 | c/2`; word 1 `0x00800000 | (sa >> 2) << 21 | sc << 13 | (sb >> 2) << 12

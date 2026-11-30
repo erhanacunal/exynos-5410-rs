@@ -193,10 +193,16 @@ GPUs took teams years). Phases, each a stopping point:
    Done: the disassembler (`decode`, `disassemble`, `usse dis`): each family's fields read
    back by the same tables, kept only if they encode to the same words; listings with labels
    that assemble back; in `usse diff` every accepted instruction decoded back too, 200 000
-   random ones, none astray ([usse.md](usse.md), "The disassembler"). The stock driver's
-   programs mostly do not decode: their `phas`, `mov` with w1[21], `unpckf32` not covered.
-   Next, as the work needs them, each through `usse diff`: those fields of the stock
-   programs (so that libGLESv2's own shaders can be read).
+   random ones, none astray ([usse.md](usse.md), "The disassembler").
+   Done: the stock programs' fields. `phasimm` (the phase with the next one's address, rate
+   and wait: libGLESv2's `phas`) and `vmov` (six formats), 5600 random ones agreed; `.words`
+   for words without a text (the listing keeps them, so reassembles whole); `nearest`, the
+   instruction a few bits off, for libGLESv2's hand-written words, whose extra bits are in
+   fields the instruction does not use. Measured on the GPU: w1[21] of a repeated `mov`
+   (libGLESv2's, not libusc's) repeats the same (probes 54–59). sgx_render's background
+   vertex program now reads whole.
+   Next, as the work needs them, each through `usse diff`: `vmovc`/`vmovcu8` (a move on a
+   test), the integer byte formats and carries.
 3. The compiler: a small shading language (or a Rust embedded one) to these instructions,
    with register allocation over temporaries and pairs; checked on the phone against the
    reference rasteriser as the hand-written programs were.

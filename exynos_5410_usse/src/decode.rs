@@ -7,12 +7,17 @@
 //! form it does not write, or what no instruction encodes to) are an error, not a wrong text.
 //! Where several texts give the same words (`vmad`'s `-a` and `-b`, `mov` and `or d, a, #0`,
 //! a pair's default masks) it picks one: what [`encode`] takes and prints the shortest.
+//!
+//! [`nearest`] is looser, for words written by other hands (`libGLESv2`'s hand-written
+//! programs set bits libusc never does, in fields the instruction does not use): the
+//! instruction whose words differ from them in the fewest bits, and those bits. It is a reading
+//! aid, not a decoding: the bits it names may matter.
 
 use core::fmt;
 
 use crate::encode::{
     DUAL_EXT3, DUAL_EXT4, DUAL3, DUAL4, Error, Gpi0, Gpi1, Gpi2, PRIMARY, SECONDARY, Slot, Us,
-    VEC2_B, VMAD_A, VMAD_B, VMAD_C, encode,
+    VEC2_B, VMAD_A, VMAD_B, VMAD_C, VMOV_FORMATS, encode,
 };
 use crate::isa::{
     Bank, Chan, Cond, Format, Half, Inst, MAX_ARGS, Mods, Op, Operand, PackFormat, Pred, Second,
@@ -22,6 +27,20 @@ use crate::text::fmt_inst;
 
 /// The instruction that encodes to `w`, or why there is none this assembler knows.
 pub fn decode(w: [u32; 2]) -> Result<Inst, Error> {
+    match nearest(w) {
+        Some((i, [0, 0])) => Ok(i),
+        _ => Err(Error {
+            what: "not an instruction this assembler encodes",
+            arg: None,
+        }),
+    }
+}
+
+/// The instruction whose words differ from `w` in the fewest bits, read by the fields of
+/// `w`'s family (its opcode), and the bits that differ (`[0, 0]`: it encodes to `w`, as
+/// [`decode`] gives it). None if `w`'s opcode is no family's, or its fields make no
+/// instruction (a bank, a format, an operation that does not exist).
+pub fn nearest(w: [u32; 2]) -> Option<(Inst, [u32; 2])> {
     let [w0, w1] = w;
     type Family = fn(u32, u32) -> Option<Inst>;
     // The candidates by opcode (w1[31:27]), the preferred form first.
@@ -30,6 +49,7 @@ pub fn decode(w: [u32; 2]) -> Result<Inst, Error> {
         0b00001 => &[vec2],
         0b00100 | 0b00101 => &[dual],
         0b00110 => &[vcomplex],
+        0b00111 => &[vmov],
         0b01000 => &[vpck],
         0b01001 => &[vtest],
         0b01010 => &[mov, bitwise],
@@ -37,17 +57,20 @@ pub fn decode(w: [u32; 2]) -> Result<Inst, Error> {
         0b10100 => &[int16, ima16],
         0b10101 => &[imae],
         0b11100 => &[smp],
-        0b11111 => &[limm, branch, wdf, phas, emit],
+        0b11111 => &[limm, branch, wdf, phas, phasimm, emit],
         _ => &[],
     };
-    families
-        .iter()
-        .filter_map(|f| f(w0, w1))
-        .find(|i| printable(i) && encode(i) == Ok(w))
-        .ok_or(Error {
-            what: "not an instruction this assembler encodes",
-            arg: None,
-        })
+    let mut best: Option<(Inst, [u32; 2])> = None;
+    for i in families.iter().filter_map(|f| f(w0, w1)).filter(printable) {
+        let Ok(e) = encode(&i) else { continue };
+        let d = [e[0] ^ w0, e[1] ^ w1];
+        let ones = |d: &[u32; 2]| d[0].count_ones() + d[1].count_ones();
+        // The first of the fewest: the preferred form.
+        if best.as_ref().is_none_or(|(_, b)| ones(&d) < ones(b)) {
+            best = Some((i, d));
+        }
+    }
+    best
 }
 
 /// Whether the text shows all of it: an immediate has no `-` or `|..|`.
@@ -281,6 +304,26 @@ fn vcomplex(w0: u32, w1: u32) -> Option<Inst> {
     Some(inst(op, &[d, s], long(bits(w1, 26, 24)), m, repeat(bits(w1, 15, 12))))
 }
 
+fn vmov(w0: u32, w1: u32) -> Option<Inst> {
+    let fmt = bits(w1, 10, 8);
+    let format = *VMOV_FORMATS.get(fmt as usize)?;
+    let mask = match (fmt, bits(w0, 27, 24)) {
+        (0..=3, _) => 0xF,
+        (4, 1) => 0x3,
+        (4, 4) => 0xC,
+        (4, _) => 0xF,
+        (_, m) => m as u8,
+    };
+    let pair = (fmt >= 3) as u32;
+    let d = dest(bits(w0, 23, 18) << pair, w1)?.mask(mask);
+    let s = slot1(w0, w1, bits(w0, 11, 6), pair != 0)?.swz(VEC2_B[bits(w1, 6, 3) as usize]);
+    let m = mods(
+        [w0, w1],
+        &[SKIPINV, F2, END, (Mods::NOSCHED, 1, 11)],
+    );
+    Some(inst(Op::Vmov, &[d, s], long(bits(w1, 26, 24)), m.with(format), repeat(bits(w1, 13, 12))))
+}
+
 fn vpck(w0: u32, w1: u32) -> Option<Inst> {
     use PackFormat::*;
     let format = |c: u32| [U8, S8, O8, U16, S16, F16, F32, C10][c as usize];
@@ -488,6 +531,25 @@ fn phas(w0: u32, w1: u32) -> Option<Inst> {
     Some(inst(Op::Phas, &args, Pred::None, m, 0))
 }
 
+fn phasimm(w0: u32, w1: u32) -> Option<Inst> {
+    let args = [Operand::imm(w0), Operand::imm((w1 & 0xFF) << 2)];
+    let rate = match bits(w1, 12, 11) {
+        0 => Mods(0),
+        1 => Mods::SELECTIVE,
+        2 => Mods::SAMPLE,
+        _ => return None,
+    };
+    let wait = match bits(w1, 10, 8) {
+        0 => Mods(0),
+        1 => Mods::WAITPT,
+        2 => Mods::WAITVCULL,
+        7 => Mods::WAITEND,
+        _ => return None,
+    };
+    let m = mods([w0, w1], &[(Mods::END, 1, 19), (Mods::PERINST, 1, 13)]);
+    Some(inst(Op::Phasimm, &args, Pred::None, m.with(rate).with(wait), 0))
+}
+
 fn emit(w0: u32, w1: u32) -> Option<Inst> {
     let (op, y) = if bit(w1, 12) {
         (Op::Emitvertex, bits(w0, 6, 0))
@@ -604,14 +666,19 @@ fn dual(w0: u32, w1: u32) -> Option<Inst> {
     Some(i)
 }
 
+/// The most bits [`disassemble`]'s nearest instruction may be off by.
+pub const NEAR_BITS: u32 = 16;
+
 /// The most branch targets [`disassemble`] names with labels (the rest stay `#n`).
 pub const MAX_TARGETS: usize = 64;
 
 /// Writes a program's listing, one instruction a line, in the text [`crate::assemble`]
 /// takes: the branches' targets inside the program as labels (`l5:`, the instruction's
-/// index). Words that are no instruction this assembler encodes are written as a comment
-/// (`; ? 01234567 89abcdef`); with `words`, every line ends with its words so. Returns how
-/// many were not decoded; an odd last word is left out.
+/// index). Words that are no instruction this assembler encodes are written as
+/// `.words 0x01234567, 0x89abcdef`, which assembles back to them, and where an instruction
+/// is near them (at most [`NEAR_BITS`] bits off: [`nearest`]) it follows as a comment, with
+/// the bits that differ. With `words`, every instruction's line ends with its words as a
+/// comment. Returns how many were not decoded; an odd last word is left out.
 pub fn disassemble(program: &[u32], words: bool, out: &mut dyn fmt::Write) -> Result<usize, fmt::Error> {
     let n = program.len() / 2;
     let at = |k: usize| decode([program[2 * k], program[2 * k + 1]]);
@@ -655,7 +722,16 @@ pub fn disassemble(program: &[u32], words: bool, out: &mut dyn fmt::Write) -> Re
             }
             Err(_) => {
                 unknown += 1;
-                fmt::Write::write_fmt(&mut line, format_args!("; ? {:08x} {:08x}", w[0], w[1]))?;
+                fmt::Write::write_fmt(&mut line, format_args!(".words {:#010x}, {:#010x}", w[0], w[1]))?;
+                if let Some((i, d)) = nearest(w)
+                    && d[0].count_ones() + d[1].count_ones() <= NEAR_BITS
+                {
+                    line.pad(48);
+                    fmt::Write::write_fmt(
+                        &mut line,
+                        format_args!(" ; near {} (but for {:08x} {:08x})", Labelled(&i, None), d[0], d[1]),
+                    )?;
+                }
             }
         }
         writeln!(out, "    {}", line.as_str())?;
@@ -674,13 +750,13 @@ impl fmt::Display for Labelled<'_> {
 
 /// A line of the listing, on the stack (no allocator).
 struct Line {
-    buf: [u8; 192],
+    buf: [u8; 320],
     len: usize,
 }
 
 impl Default for Line {
     fn default() -> Line {
-        Line { buf: [0; 192], len: 0 }
+        Line { buf: [0; 320], len: 0 }
     }
 }
 

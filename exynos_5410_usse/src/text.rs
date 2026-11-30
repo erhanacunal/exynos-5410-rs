@@ -26,6 +26,10 @@
 //! - Labels: `name:` before an instruction or alone on a line; `br name` and `ba name` in a
 //!   program ([`assemble`]); a single line's branch takes `#n` (relative for `br`).
 //!
+//! - Raw words: `.words w0, w1` in a program ([`assemble`]) is an instruction given as its two
+//!   words (decimal or `0x`): an encoding this syntax has no text for (the disassembler
+//!   writes what it cannot decode so).
+//!
 //! [`Inst`] prints in the same form, and what it prints parses back to the same instruction.
 
 use core::fmt;
@@ -98,6 +102,9 @@ fn parse_in(line: &str, labels: Option<&Labels>) -> Result<Option<Inst>, Error> 
     let (_, s) = split_line(line)?;
     if s.is_empty() {
         return Ok(None);
+    }
+    if raw_words(s).is_some() {
+        return bad("`.words`: only in a program (assemble), not an instruction");
     }
     // A dual-issue pair: the second operation after " + ", operands only.
     let Some((first, second)) = s.split_once(" + ") else {
@@ -188,6 +195,27 @@ fn parse_one(s: &str, labels: Option<&Labels>) -> Result<Inst, Error> {
         return bad("too few operands");
     }
     Ok(inst)
+}
+
+/// A `.words w0, w1` line's two words (`Some(Err)` if it is one, badly written).
+fn raw_words(s: &str) -> Option<Result<[u32; 2], Error>> {
+    let (head, rest) = split_word(s);
+    if head != ".words" {
+        return None;
+    }
+    let mut w = [0u32; 2];
+    let mut n = 0;
+    for tok in rest.split(',') {
+        if n == 2 {
+            return Some(bad(".words: two words"));
+        }
+        match immediate(tok.trim()) {
+            Ok(v) => w[n] = v,
+            Err(e) => return Some(Err(e)),
+        }
+        n += 1;
+    }
+    Some(if n == 2 { Ok(w) } else { bad(".words: two words") })
 }
 
 fn split_word(s: &str) -> (&str, &str) {
@@ -408,8 +436,15 @@ pub fn assemble(src: &str, out: &mut [u32]) -> Result<usize, AsmError> {
     for (k, line) in src.lines().enumerate() {
         let fail = |error| AsmError { line: k + 1, error };
         labels.here = (n / 2) as u32;
-        if let Some(inst) = parse_in(line, Some(&labels)).map_err(fail)? {
-            let w = encode(&inst).map_err(fail)?;
+        let (_, rest) = split_line(line).map_err(fail)?;
+        let words = match raw_words(rest) {
+            Some(w) => Some(w.map_err(fail)?),
+            None => match parse_in(line, Some(&labels)).map_err(fail)? {
+                Some(inst) => Some(encode(&inst).map_err(fail)?),
+                None => None,
+            },
+        };
+        if let Some(w) = words {
             if n + 2 > out.len() {
                 return Err(fail(Error {
                     what: "program too long for the buffer",

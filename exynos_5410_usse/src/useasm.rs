@@ -52,6 +52,8 @@ pub mod flags1 {
     pub const DUAL: u32 = 1 << 25;
     /// The pair's unified store registers hold F16 (w1[21]).
     pub const F16: u32 = 1 << 26;
+    /// `vmov.u8` (libusc's `IMOVC_U8`).
+    pub const U8: u32 = 1 << 1;
     /// A test: the instruction also writes a predicate (`USE_INST`'s `uTest` says how).
     pub const TEST: u32 = 1 << 30;
 }
@@ -71,6 +73,11 @@ pub mod flags2 {
     pub const SCALE: u32 = 1 << 8;
     /// `ima16`, `imae`: signed (w1[11]).
     pub const SIGNED: u32 = 1 << 12;
+    /// `vmov`'s formats (libusc's `IMOVC_I16`, `_I32`, `IMOVC`, `IMOVC_C10`).
+    pub const I16: u32 = 0x8_0000;
+    pub const I32: u32 = 0x10_0000;
+    pub const F32: u32 = 0x20_0000;
+    pub const C10: u32 = 0x80_0000;
 }
 
 /// `USEASM_OPFLAGS3_*` (these are in the DWARF).
@@ -120,6 +127,8 @@ pub mod regtype {
     pub const SWIZZLE: u32 = 0xF;
     pub const FPINTERNAL: u32 = 7;
     pub const INTSRCSEL: u32 = 0x10;
+    /// `phasimm`'s wait with number 0: none.
+    pub const ADDRESSMODE: u32 = 0xE;
 }
 
 /// `USEASM_INTSRCSEL_*` a sample's result format takes.
@@ -154,6 +163,7 @@ impl Op {
             Op::Vrsq => 299,
             Op::Vlog => 300,
             Op::Vexp => 301,
+            Op::Vmov => 275,
             Op::Vpck(d, s) => {
                 // VPCKU8U8 302 on: the 8- and 16-bit destinations seven sources each (U8 to
                 // F32), F16 and F32 eight (C10 too), C10 three (F16, F32, C10).
@@ -181,6 +191,7 @@ impl Op {
             Op::Smp3dgrad => 122,
             Op::Wdf => 154,
             Op::Phas => 216,
+            Op::Phasimm => 217,
             Op::Emitstate => 159,
             Op::Emitvertex => 160,
             Op::Br => 150,
@@ -312,6 +323,27 @@ pub fn lower(i: &Inst) -> UseInst {
             mask = 1;
         }
     }
+    if i.op == Op::Phasimm {
+        // USEASM_INTSRCSEL_*: the rate (PIXEL 0x3c, SAMPLE 0x3d, SELECTIVE 0x3e; both: a
+        // value libusc rejects), the wait (PT 0x3f, VCULL 0x40, END 0x41, or no address
+        // mode), the mode (PARALLEL 0x42, PERINSTANCE 0x43).
+        let rate = match (m.has(Mods::SAMPLE), m.has(Mods::SELECTIVE)) {
+            (false, false) => 0x3C,
+            (true, false) => 0x3D,
+            (false, true) => 0x3E,
+            (true, true) => 0x41,
+        };
+        push(&mut u, [rate, regtype::INTSRCSEL, 0, 0]);
+        let waits = [(Mods::WAITPT, 0x3F), (Mods::WAITVCULL, 0x40), (Mods::WAITEND, 0x41)];
+        let mut set = waits.iter().filter(|&&(w, _)| m.has(w));
+        let wait = match (set.next(), set.next()) {
+            (None, _) => [0, regtype::ADDRESSMODE, 0, 0],
+            (Some(&(_, n)), None) => [n, regtype::INTSRCSEL, 0, 0],
+            _ => [0x3C, regtype::INTSRCSEL, 0, 0],
+        };
+        push(&mut u, wait);
+        push(&mut u, [if m.has(Mods::PERINST) { 0x43 } else { 0x42 }, regtype::INTSRCSEL, 0, 0]);
+    }
     if i.op == Op::Ima16 {
         // The second and third sources' formats: 16 bits.
         push(&mut u, [intsrcsel::U16, regtype::INTSRCSEL, 0, 0]);
@@ -337,7 +369,8 @@ pub fn lower(i: &Inst) -> UseInst {
         | (i.repeat as u32) << flags1::REPEAT_SHIFT
         | mask << flags1::MASK_SHIFT
         | set(i.second.is_some(), flags1::DUAL)
-        | set(i.second.is_some() && m.has(Mods::F16), flags1::F16)
+        | set((i.second.is_some() || i.op == Op::Vmov) && m.has(Mods::F16), flags1::F16)
+        | set(i.op == Op::Vmov && m.has(Mods::U8), flags1::U8)
         | i.pred.useasm() << flags1::PRED_SHIFT
         | set(i.test.is_some(), flags1::TEST);
     if let Some(t) = i.test {
@@ -348,6 +381,12 @@ pub fn lower(i: &Inst) -> UseInst {
             | t.chan.useasm() << test::CHANSEL_SHIFT;
     }
     u.flags2 = set(m.has(Mods::SCALE), flags2::SCALE) | set(m.has(Mods::SIGNED), flags2::SIGNED);
+    if i.op == Op::Vmov {
+        u.flags2 |= set(m.has(Mods::I16), flags2::I16)
+            | set(m.has(Mods::I32), flags2::I32)
+            | set(m.has(Mods::F32), flags2::F32)
+            | set(m.has(Mods::C10), flags2::C10);
+    }
     u.flags3 = match (m.has(Mods::DATA), m.has(Mods::INFO)) {
         (true, true) => flags3::SAMPLEDATAANDINFO,
         (d, i) => set(d, flags3::SAMPLEDATA) | set(i, flags3::SAMPLEINFO),

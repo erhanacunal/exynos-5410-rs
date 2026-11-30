@@ -335,12 +335,14 @@ fn disassemble_program() {
     assert_eq!(
         out,
         "l0:\n    vadd.tlt _, p0, pa0, -pa2\n    p0 br l3\n    limm pa0, #0\nl3:\n    ba l0\n    \
-         br.anyinst l0\n    br #100\n    emitvertex.freep.end #0, #0\n    ; ? ffffffff ffffffff\n"
+         br.anyinst l0\n    br #100\n    emitvertex.freep.end #0, #0\n    .words 0xffffffff, 0xffffffff\n"
     );
-    // The listing assembles back to the same words (the unknown pair dropped).
+    // The listing assembles back to the same words, the unknown pair too.
     let mut again = [0u32; 16];
-    assert_eq!(assemble(&out, &mut again), Ok(14));
-    assert_eq!(again[..14], words[..14]);
+    assert_eq!(assemble(&out, &mut again), Ok(16));
+    assert_eq!(again, words);
+    assert!(parse(".words 1, 2").is_err());
+    assert_eq!(assemble(".words 1", &mut again).unwrap_err().line, 1);
     // With the words.
     let mut out = String::new();
     disassemble(&words[..4], true, &mut out).unwrap();

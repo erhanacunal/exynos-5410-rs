@@ -14,6 +14,9 @@
 //! internal registers as they were before it; they keep their values between instructions;
 //! a vector source from the unified store is four registers (F32) or two (F16); frsq and flog
 //! are a few ulp off.
+//!
+//! And w1[21] of a repeated `mov` (libGLESv2 sets it, libusc does not): the same three copies
+//! either way.
 
 use exynos_5410_rs::drivers::sgx_render::{Depth, Mesh, OwnPixel, Shading, Vertex};
 
@@ -28,7 +31,7 @@ pub struct Probe {
 /// Probes a scene.
 pub const PER_SCENE: usize = 16;
 
-pub const PROBES: [Probe; 54] = [
+pub const PROBES: [Probe; 60] = [
     Probe {
         name: "vpckf16f32 1.0, -2.0 into lanes x, y",
         code: "limm.skipinv r0, #0x3f800000\nlimm.skipinv r1, #0xc0000000\nlimm.skipinv pa0, #0\nvpckf16f32.skipinv pa0.xy, r0, r2, xyzw",
@@ -439,6 +442,36 @@ vmov4.skipinv i0, r0 + frcp r6, i1.x
 vmov4.skipinv.f16 r4, i0 + frcp i1, r0.x
 mov.skipinv pa0, r5",
         expected: 0x3800_4200,
+    },
+    Probe {
+        name: "mov.rpt3 r0, r4 as libusc writes it (w1[21] clear): r0",
+        code: "limm.skipinv r0, #0xaaaaaaaa\nlimm.skipinv r1, #0xaaaaaaaa\nlimm.skipinv r2, #0xaaaaaaaa\nlimm.skipinv r4, #0x11111111\nlimm.skipinv r5, #0x22222222\nlimm.skipinv r6, #0x33333333\nmov.skipinv.rpt3 r0, r4\nmov.skipinv pa0, r0",
+        expected: 0x1111_1111,
+    },
+    Probe {
+        name: "mov.rpt3 r0, r4 as libusc writes it (w1[21] clear): r1",
+        code: "limm.skipinv r0, #0xaaaaaaaa\nlimm.skipinv r1, #0xaaaaaaaa\nlimm.skipinv r2, #0xaaaaaaaa\nlimm.skipinv r4, #0x11111111\nlimm.skipinv r5, #0x22222222\nlimm.skipinv r6, #0x33333333\nmov.skipinv.rpt3 r0, r4\nmov.skipinv pa0, r1",
+        expected: 0x2222_2222,
+    },
+    Probe {
+        name: "mov.rpt3 r0, r4 as libusc writes it (w1[21] clear): r2",
+        code: "limm.skipinv r0, #0xaaaaaaaa\nlimm.skipinv r1, #0xaaaaaaaa\nlimm.skipinv r2, #0xaaaaaaaa\nlimm.skipinv r4, #0x11111111\nlimm.skipinv r5, #0x22222222\nlimm.skipinv r6, #0x33333333\nmov.skipinv.rpt3 r0, r4\nmov.skipinv pa0, r2",
+        expected: 0x3333_3333,
+    },
+    Probe {
+        name: "mov.rpt3 r0, r4 as libGLESv2 writes it (w1[21] set): r0",
+        code: "limm.skipinv r0, #0xaaaaaaaa\nlimm.skipinv r1, #0xaaaaaaaa\nlimm.skipinv r2, #0xaaaaaaaa\nlimm.skipinv r4, #0x11111111\nlimm.skipinv r5, #0x22222222\nlimm.skipinv r6, #0x33333333\n.words 0x20000200, 0x50a12008\nmov.skipinv pa0, r0",
+        expected: 0x1111_1111,
+    },
+    Probe {
+        name: "mov.rpt3 r0, r4 as libGLESv2 writes it (w1[21] set): r1",
+        code: "limm.skipinv r0, #0xaaaaaaaa\nlimm.skipinv r1, #0xaaaaaaaa\nlimm.skipinv r2, #0xaaaaaaaa\nlimm.skipinv r4, #0x11111111\nlimm.skipinv r5, #0x22222222\nlimm.skipinv r6, #0x33333333\n.words 0x20000200, 0x50a12008\nmov.skipinv pa0, r1",
+        expected: 0x2222_2222,
+    },
+    Probe {
+        name: "mov.rpt3 r0, r4 as libGLESv2 writes it (w1[21] set): r2",
+        code: "limm.skipinv r0, #0xaaaaaaaa\nlimm.skipinv r1, #0xaaaaaaaa\nlimm.skipinv r2, #0xaaaaaaaa\nlimm.skipinv r4, #0x11111111\nlimm.skipinv r5, #0x22222222\nlimm.skipinv r6, #0x33333333\n.words 0x20000200, 0x50a12008\nmov.skipinv pa0, r2",
+        expected: 0x3333_3333,
     },
 ];
 

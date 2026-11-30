@@ -67,6 +67,7 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
             vec2(i)
         }
         Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => vcomplex(i),
+        Op::Vmov => vmov(i),
         Op::Vpck(d, s) => vpck(i, d, s),
         Op::Smp1d
         | Op::Smp2d
@@ -93,6 +94,7 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
             let w1 = 0xFA40_0000 | 3 << 16 | flag(i, Mods::NOSCHED, 11) | flag(i, Mods::END, 19);
             Ok([0xA000_0000 | x << 7 | y, w1])
         }
+        Op::Phasimm => phasimm(i),
         Op::Emitstate | Op::Emitvertex => {
             only(
                 i,
@@ -395,6 +397,49 @@ fn bitwise(i: &Inst) -> R<[u32; 2]> {
         | op2 << 3
         | db;
     Ok([w0, w1])
+}
+
+/// `phasimm` (11111, `EncodePHASInstruction`'s immediate form, w1[18]): the next phase's
+/// address at w0[19:0], its temporaries / 4 at w1[7:0]; the rate w1[12:11] (pixel 0,
+/// selective 1, sample 2), the wait w1[10:8] (none 0, punch-through 1, vertex culling 2, end
+/// 7), per instance w1[13], end w1[19].
+fn phasimm(i: &Inst) -> R<[u32; 2]> {
+    let waits = Mods::WAITPT.with(Mods::WAITVCULL).with(Mods::WAITEND);
+    only(
+        i,
+        Mods::END
+            .with(Mods::SAMPLE)
+            .with(Mods::SELECTIVE)
+            .with(Mods::PERINST)
+            .with(waits),
+        Preds::None,
+        0,
+    )?;
+    let rate = match (i.mods.has(Mods::SAMPLE), i.mods.has(Mods::SELECTIVE)) {
+        (false, false) => 0,
+        (false, true) => 1,
+        (true, false) => 2,
+        _ => return err("one rate: .sample or .selective"),
+    };
+    let wait = match (i.mods.0 & waits.0) >> 18 {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        4 => 7,
+        _ => return err("one wait: .waitpt, .waitvcull or .waitend"),
+    };
+    let next = at(0, imm(&i.args[0], BRANCH_BITS))?;
+    let temps = at(1, imm(&i.args[1], 10))?;
+    if temps & 3 != 0 {
+        return at(1, err("temporaries: a multiple of 4"));
+    }
+    let w1 = 0xFA44_0000
+        | flag(i, Mods::END, 19)
+        | flag(i, Mods::PERINST, 13)
+        | rate << 11
+        | wait << 8
+        | temps >> 2;
+    Ok([next, w1])
 }
 
 /// The furthest a branch reaches: `br` −2^19..2^19 − 1 instructions from itself, `ba` up to
@@ -952,6 +997,77 @@ fn vcomplex(i: &Inst) -> R<[u32; 2]> {
         | (s.abs as u32) << 6
         | (s.neg as u32) << 5
         | (s.comp as u32) << 3
+        | db;
+    Ok([w0, w1])
+}
+
+/// `vmov`'s data formats in their order (the code at w1[10:8]).
+pub(crate) const VMOV_FORMATS: [Mods; 6] = [Mods::U8, Mods::I16, Mods::I32, Mods::C10, Mods::F16, Mods::F32];
+
+/// `vmov` (00111, `EncodeVecMovInstruction`): dest w0[23:18], source slot 1 w0[11:6] (6-bit
+/// fields; pairs halved for C10, F16, F32), its swizzle w1[6:3] (the table of the two-source
+/// vector instructions' second source; `xyzw` alone but in F16 and F32); the format w1[10:8] (U8 0, I16 1, I32 2, C10 3, F16
+/// 4, F32 5); the mask w0[27:24] (0xf; F16 xy 1, zw 4, xyzw 5; F32 x 1, y 2, xy 3); long
+/// predicate w1[26:24], skip-invalid w1[23], `.f2` w1[20], end w1[18], no-schedule w1[11];
+/// repeat − 1 at w1[13:12], up to 4. libusc's `vmovc` and `vmovcu8` (w1[15:14] 1, 2) not
+/// covered.
+fn vmov(i: &Inst) -> R<[u32; 2]> {
+    let formats = VMOV_FORMATS.iter().fold(Mods(0), |m, &f| m.with(f));
+    only(
+        i,
+        Mods::SKIPINV
+            .with(Mods::F2)
+            .with(Mods::NOSCHED)
+            .with(Mods::END)
+            .with(formats),
+        Preds::Long,
+        4,
+    )?;
+    let mut set = VMOV_FORMATS.iter().enumerate().filter(|(_, f)| i.mods.has(**f));
+    let fmt = match (set.next(), set.next()) {
+        (Some((k, _)), None) => k as u32,
+        _ => return err("one format: .u8 .i16 .i32 .c10 .f16 .f32"),
+    };
+    let (d, s) = (&i.args[0], &i.args[1]);
+    at(1, plain(s))?;
+    let mask = match (fmt, d.mask) {
+        (0..=3, 0xF) => 0xF,
+        (4, 0x3) => 1,
+        (4, 0xC) => 4,
+        (4, 0xF) => 5,
+        (5, m @ 1..=3) => m as u32,
+        _ => {
+            return at(
+                0,
+                err("mask: xyzw (.f16 xy, zw or xyzw; .f32 x, y or xy)"),
+            );
+        }
+    };
+    let pair = fmt >= 3;
+    let dn = at(0, number(d, 6, pair))?;
+    let db = at(0, dest_bank(d))?;
+    let sn = at(1, number(s, 6, pair))?;
+    let (s0, s1) = at(1, slot1(s, true))?;
+    if fmt < 4 && s.swizzle != Swizzle::XYZW {
+        return at(1, err("a swizzle only in .f16 and .f32"));
+    }
+    let sw = at(1, table(&VEC2_B, s.swizzle))?;
+    let rpt = if i.repeat > 1 {
+        (i.repeat as u32 - 1) << 12
+    } else {
+        0
+    };
+    let w0 = s0 | mask << 24 | dn << 18 | sn << 6;
+    let w1 = 0x3800_0000
+        | pred(i.pred, Preds::Long)? << 24
+        | flag(i, Mods::SKIPINV, 23)
+        | flag(i, Mods::F2, 20)
+        | flag(i, Mods::END, 18)
+        | s1
+        | rpt
+        | flag(i, Mods::NOSCHED, 11)
+        | fmt << 8
+        | sw << 3
         | db;
     Ok([w0, w1])
 }

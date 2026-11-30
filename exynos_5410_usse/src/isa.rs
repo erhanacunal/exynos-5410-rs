@@ -37,6 +37,10 @@ pub enum Op {
     Vlog,
     /// `vexp d, s`: 2^s.
     Vexp,
+    /// `vmov.<format> d, s`: a vector copied through a swizzle, in one of six data formats
+    /// (`.u8 .i16 .i32` one register, all of it; `.c10 .f16 .f32` a pair, the lanes the
+    /// mask writes: `.f16` xy, zw or xyzw, `.f32` x, y or xy).
+    Vmov,
     /// `vpck<d><s> d, s, swizzle` (`vpcku8f32 d, a, b, swizzle` from F32, which reads two
     /// pairs: x, y of `a`, z, w of `b`): the lanes of `s` in format `s`, picked by the
     /// swizzle, converted to format `d` into the lanes of `d` the mask writes. With `.scale`
@@ -71,6 +75,11 @@ pub enum Op {
     Wdf,
     /// `phas #a, #b`: a phase.
     Phas,
+    /// `phasimm #next, #temps`: the end of a phase, the next one's address (in instructions)
+    /// and temporaries (a multiple of 4, up to 1020) given; its rate (`.sample`, `.selective`,
+    /// per pixel without), what it waits for (`.waitpt`, `.waitvcull`, `.waitend`, nothing
+    /// without) and `.perinst` (else the instances in parallel) as modifiers.
+    Phasimm,
     /// `emitstate #a, #b`: emits the state (the MTE's).
     Emitstate,
     /// `emitvertex #a, #b`: emits the vertex.
@@ -198,7 +207,7 @@ impl Op {
     /// How many: 68, and the 54 packs.
     pub const COUNT: usize = Op::PLAIN + PackFormat::PAIRS.len();
     /// Those not packs.
-    const PLAIN: usize = 68;
+    const PLAIN: usize = 70;
 
     /// All of them, in order (the packs as [`PackFormat::PAIRS`] lists them).
     pub const ALL: [Op; Op::COUNT] = {
@@ -218,6 +227,7 @@ impl Op {
             Op::Vrsq,
             Op::Vlog,
             Op::Vexp,
+            Op::Vmov,
             Op::Smp1d,
             Op::Smp2d,
             Op::Smp3d,
@@ -232,6 +242,7 @@ impl Op {
             Op::Smp3dgrad,
             Op::Wdf,
             Op::Phas,
+            Op::Phasimm,
             Op::Emitstate,
             Op::Emitvertex,
             Op::Br,
@@ -304,6 +315,7 @@ impl Op {
             Op::Vrsq => "vrsq",
             Op::Vlog => "vlog",
             Op::Vexp => "vexp",
+            Op::Vmov => "vmov",
             Op::Vpck(d, s) => VPCK_NAMES[d as usize][s as usize],
             Op::Smp1d => "smp1d",
             Op::Smp2d => "smp2d",
@@ -319,6 +331,7 @@ impl Op {
             Op::Smp3dgrad => "smp3dgrad",
             Op::Wdf => "wdf",
             Op::Phas => "phas",
+            Op::Phasimm => "phasimm",
             Op::Emitstate => "emitstate",
             Op::Emitvertex => "emitvertex",
             Op::Br => "br",
@@ -382,6 +395,7 @@ impl Op {
             | Op::Vmax
             | Op::Vdp => &[Dest, VecSrc, VecSrc],
             Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => &[Dest, CompSrc],
+            Op::Vmov => &[Dest, VecSrc],
             Op::Vpck(_, PackFormat::F32) => &[Dest, Src, Src, Swizzle],
             Op::Vpck(..) => &[Dest, Src, Swizzle],
             Op::Smp1d | Op::Smp2d | Op::Smp3d => &[Dest, Src, Src, Drc],
@@ -395,7 +409,7 @@ impl Op {
             | Op::Smp2dgrad
             | Op::Smp3dgrad => &[Dest, Src, Src, Src, Drc],
             Op::Wdf => &[Drc],
-            Op::Phas | Op::Emitstate | Op::Emitvertex => &[Imm, Imm],
+            Op::Phas | Op::Phasimm | Op::Emitstate | Op::Emitvertex => &[Imm, Imm],
             Op::Br | Op::Ba => &[Target],
             Op::And | Op::Or | Op::Xor | Op::Shl | Op::Shr | Op::Asr | Op::Rol => &[Dest, Src, Src],
             Op::Ima16 => &[Dest, Src, Src, Src],
@@ -477,6 +491,8 @@ impl Op {
             | Op::Vdp => 0b11,
             Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => 0b01,
             Op::Vpck(PackFormat::U8 | PackFormat::S8 | PackFormat::O8 | PackFormat::C10, _) => 0b1111,
+            // `.f32`'s is xy: see [`Inst::default_mask`].
+            Op::Vmov => 0b1111,
             Op::Vpck(..) => 0b11,
             _ => 0,
         }
@@ -954,9 +970,29 @@ impl Mods {
     pub const S16: Mods = Mods(1 << 14);
     /// `.u32` (`imae`): c all 32 bits.
     pub const U32: Mods = Mods(1 << 15);
+    /// `.sample` (`phasimm`): the next phase at the sample rate.
+    pub const SAMPLE: Mods = Mods(1 << 16);
+    /// `.selective` (`phasimm`): at the selective rate.
+    pub const SELECTIVE: Mods = Mods(1 << 17);
+    /// `.waitpt` (`phasimm`): it waits for the punch-through (`USEASM_INTSRCSEL_PT`).
+    pub const WAITPT: Mods = Mods(1 << 18);
+    /// `.waitvcull` (`phasimm`): for the vertex culling.
+    pub const WAITVCULL: Mods = Mods(1 << 19);
+    /// `.waitend` (`phasimm`): for the end.
+    pub const WAITEND: Mods = Mods(1 << 20);
+    /// `.perinst` (`phasimm`): the instances one at a time, not in parallel.
+    pub const PERINST: Mods = Mods(1 << 21);
+    /// `.u8` (`vmov`): four bytes. (`.f16`, `.f32` are the samples' result formats too.)
+    pub const U8: Mods = Mods(1 << 22);
+    /// `.i16` (`vmov`): two 16-bit integers.
+    pub const I16: Mods = Mods(1 << 23);
+    /// `.i32` (`vmov`): 32-bit integers.
+    pub const I32: Mods = Mods(1 << 24);
+    /// `.c10` (`vmov`): four 10-bit lanes in a pair.
+    pub const C10: Mods = Mods(1 << 25);
 
     /// Each with its name, in printing order.
-    pub const NAMES: [(Mods, &'static str); 16] = [
+    pub const NAMES: [(Mods, &'static str); 26] = [
         (Mods::SKIPINV, "skipinv"),
         (Mods::NOSCHED, "nosched"),
         (Mods::F2, "f2"),
@@ -972,6 +1008,16 @@ impl Mods {
         (Mods::SIGNED, "signed"),
         (Mods::S16, "s16"),
         (Mods::U32, "u32"),
+        (Mods::SAMPLE, "sample"),
+        (Mods::SELECTIVE, "selective"),
+        (Mods::WAITPT, "waitpt"),
+        (Mods::WAITVCULL, "waitvcull"),
+        (Mods::WAITEND, "waitend"),
+        (Mods::PERINST, "perinst"),
+        (Mods::U8, "u8"),
+        (Mods::I16, "i16"),
+        (Mods::I32, "i32"),
+        (Mods::C10, "c10"),
         (Mods::END, "end"),
     ];
 
@@ -1166,10 +1212,13 @@ impl Inst {
         }
     }
 
-    /// The destination's write mask when the text gives none: a test writes x.
+    /// The destination's write mask when the text gives none: a test writes x, `vmov.f32`
+    /// its pair's two lanes.
     pub fn default_mask(&self) -> u8 {
         if self.test.is_some() {
             1
+        } else if self.op == Op::Vmov && self.mods.has(Mods::F32) {
+            0b11
         } else {
             self.op.default_mask()
         }

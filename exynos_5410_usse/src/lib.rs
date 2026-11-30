@@ -33,7 +33,7 @@ mod isa;
 mod text;
 pub mod useasm;
 
-pub use decode::{MAX_TARGETS, decode, disassemble};
+pub use decode::{MAX_TARGETS, NEAR_BITS, decode, disassemble, nearest};
 pub use encode::{Error, encode};
 pub use isa::{
     Bank, Chan, Cond, DualOp, Format, Half, Inst, MAX_ARGS, Mods, Op, Operand, PackFormat, Pred, Role,

@@ -321,6 +321,14 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
             Role::Imm => {
                 o = Operand::imm(match op {
                     Op::Limm => r.next() as u32,
+                    // The next phase's address (20 bits), its temporaries (by fours, to 1020).
+                    Op::Phasimm if k == 0 => match r.below(3) {
+                        0 => 0,
+                        1 => r.below(64) as u32,
+                        _ => r.below(1 << 21) as u32,
+                    },
+                    Op::Phasimm if r.chance(90) => 4 * r.below(260) as u32,
+                    Op::Phasimm => r.below(1100) as u32,
                     _ if r.chance(90) => r.below(4) as u32,
                     _ => r.below(200) as u32,
                 });
@@ -358,6 +366,9 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
             Mods::ALLINST | Mods::ANYINST if matches!(op, Op::Br | Op::Ba) => 20,
             Mods::SIGNED if matches!(op, Op::Ima16 | Op::Imae) => 40,
             Mods::S16 | Mods::U32 if op == Op::Imae => 35,
+            Mods::SAMPLE | Mods::SELECTIVE | Mods::PERINST if op == Op::Phasimm => 30,
+            Mods::U8 | Mods::I16 | Mods::I32 | Mods::C10 | Mods::F16 | Mods::F32 if op == Op::Vmov => 18,
+            Mods::WAITPT | Mods::WAITVCULL | Mods::WAITEND if op == Op::Phasimm => 25,
             // The others have no meaning on this instruction, for either assembler.
             _ => 0,
         };

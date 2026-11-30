@@ -12,7 +12,7 @@ under Unicorn and changing one thing at a time, and is checked against it contin
 | Where | What |
 |---|---|
 | `exynos_5410_usse/` | The assembler: instructions (`Inst`, `Op`, `Operand`), `encode` to two words, text `parse` and printing, `assemble` of a whole program; `decode` and `disassemble` back; `useasm::lower` gives the `USE_INST` libusc takes. `no_std`, no allocator: it runs on the phone too (`drivers::usse` re-exports it). |
-| `exynos_5410_usse/tests/` | Host tests: `libusc_vectors.txt` (6337 random instructions both assemblers agreed on, as `text ; words`) and the words the first GPU programs were written with. No blob or Python needed. |
+| `exynos_5410_usse/tests/` | Host tests: `libusc_vectors.txt` (6667 random instructions both assemblers agreed on, as `text ; words`) and the words the first GPU programs were written with. No blob or Python needed. |
 | `tools/blob_emu.py` | Loads a stock ARM blob at 0x10000 (Ghidra's base), applies its relocations, stubs its imports, calls its functions. |
 | `tools/libusc.py` | The oracle: `UseAssembleInstruction` for the SGX544 revision 0x73 core description, as a library or a line server (`--serve`). A rejection names the check's address. |
 | `tools/usse_probe.py` | Finds where fields go: changes each flag bit, register number bit, type, argument flag and index of an instruction in turn and prints the bits of the words that change (`--map` compact). |
@@ -76,15 +76,29 @@ value (which the text cannot write) is refused.
 
 `disassemble(words, with_words, out)` writes a listing that `assemble` takes back: branch
 targets inside the program as labels `l`*n* (the instruction's index, up to 64 of them), the
-words as a comment with `with_words`, and a pair of words it cannot decode as `; ? w0 w1`
-(left out on reassembly). Checked by the corpus (each of its 6337 word pairs decodes, encodes
-back, and prints a text that parses back; 3529 to their own text, the rest other spellings
-of the same words) and a program with labels in the tests.
+words as a comment with `with_words`, and a pair of words it cannot decode as `.words w0, w1`
+(assembled back as they are). Checked by the corpus (each of its 6667 word pairs decodes,
+encodes back, and prints a text that parses back; 3751 to their own text, the rest other
+spellings of the same words) and a program with labels in the tests.
 
-The stock driver's own programs (`sgx_render`'s background vertex program, libGLESv2's)
-mostly do not decode yet: their `phas` (`fa440700`), a `mov` with w1[21] set (`50a12009`),
-and the older `unpckf32` are outside the assembler's tables. Each is a field to find with the
-probe before the disassembler can read them.
+**Words by other hands.** `nearest(words)` is looser: the instruction of the words' family
+whose encoding differs from them in the fewest bits, and those bits. The listing adds it to a
+`.words` line that is at most 16 bits off: `; near mov.skipinv.rpt3 o0, pa0 (but for 00000000
+00200000)`. It is a reading aid, not a decoding: the bits it names may matter. libGLESv2's
+hand-written programs (`sgx_render`'s background vertex program is one) need it, as they set
+bits libusc never does, in fields the instruction does not use:
+
+- w1[21] on `mov` (and the packs): in `EncodeBitwiseInstruction` the bit that makes w1[15:12]
+  a repeat count rather than a repeat mask, on cores with repeat masks; libusc, for this
+  core, puts the count there without it. Measured (`gpu_render_test` probes 54–59): `mov.rpt3
+  r0, r4` copies r4..r6 to r0..r2 either way.
+- A one-source pack's second slot as `pa0` (libusc: the immediate 0), and the selects of the
+  lanes it does not write: the same select in every slot.
+- `emitstate`'s w1[19]: source 0's bank extension (`EncodeEmitInstruction`), which it has none
+  of.
+
+Those programs run as libGLESv2 wrote them on the GPU (the background vertex program), so
+those bits are not what they do; only w1[21] is measured on its own.
 
 ## Syntax
 
@@ -126,6 +140,10 @@ store (`r o pa`, and `sa` for the source). The second takes no modifiers or pred
 first's (`.skipinv .nosched .f16`, a short predicate) are the pair's. A destination without
 a mask gets the one the pair must have. The assembler picks the mode (three lanes or four)
 and the source configuration (which slots the sources take) from the operands.
+
+**Raw words**: `.words w0, w1` in a program is an instruction given as its two words
+(decimal or `0x`), for encodings this syntax has no text for; `parse` of a single line
+refuses it.
 
 **Labels and branches**: `name:` before an instruction or alone on a line names the address
 of the next instruction (in instructions from the program's start); `br name` branches
@@ -315,6 +333,25 @@ pn 3).
   w1[15]); flags-2 0x400 (w1[10]); the shift at w1[5:3].
 - **`phas`** (11111 0x7a): two immediates in slots 1 (w0[13:7]) and 2 (w0[6:0]); w1 =
   0xfa430000, no-schedule w1[11], end w1[19].
+- **`phasimm #next, #temps`** (libusc's `PHASIMM`, `EncodePHASInstruction`): w1 = 0xfa440000
+  (w1[18] the immediate form); the next phase's address in instructions at w0[19:0], its
+  temporaries (by fours, up to 1020) / 4 at w1[7:0]; the rate w1[12:11] (`USEASM_INTSRCSEL_`
+  PIXEL 0, SELECTIVE 1 `.selective`, SAMPLE 2 `.sample`), the wait w1[10:8] (none 0, PT 1
+  `.waitpt`, VCULL 2 `.waitvcull`, END 7 `.waitend`), PERINSTANCE w1[13] `.perinst` (else
+  PARALLEL), end w1[19]; no no-schedule. libGLESv2's programs start with `phasimm.waitend
+  #0, #0` (0xfa440700), its `phas.end` nop is `phasimm.end.waitend #0, #0` (0xfa4c0700).
+- **`vmov.<format> d, s`** (00111, `EncodeVecMovInstruction`, libusc's `VMOV`): dest
+  w0[23:18], source slot 1 w0[11:6] (6-bit fields: one register for `.u8 .i16 .i32`, a pair
+  halved for `.c10 .f16 .f32`, constants and immediates as they are); the format w1[10:8]
+  (U8 0, I16 1, I32 2, C10 3, F16 4, F32 5: libusc's `IMOVC_U8` flags-1 bit 1, `IMOVC_I16`
+  flags-2 0x80000, `_I32` 0x100000, `IMOVC` (F32) 0x200000, `_C10` 0x800000, F16 flags-1
+  0x4000000); the mask w0[27:24] (xyzw 0xf but for F16: xy 1, zw 4, xyzw 5; F32: x 1, y 2,
+  xy 3); the swizzle w1[6:3], the table of the two-source vector instructions' second source,
+  `xyzw` only but in F16 and F32; no source modifiers; long predicate w1[26:24], skip-invalid
+  w1[23], `.f2` w1[20], end w1[18], no-schedule w1[11], repeat − 1 w1[13:12] up to 4. One
+  format a line (libusc takes several and picks one). Its `vmovc` and `vmovcu8`, a move on a
+  test (w1[15:14] 1, 2), are not covered. libGLESv2's vertex programs set o3 to 1.0 with it:
+  `vmov.skipinv.f32 o2.y, c3.xxxx` (c3, the hardware constant 1.0).
 - **`wdf drc`** (11111 0x79): waits for a sample's data; w0 = 0, w1 = 0xf9200000 | drc,
   no-schedule w1[11].
 - **`emitstate`, `emitvertex`**: w0 = 0xa0000000, the first immediate (two bits) w1[1:0], the
@@ -324,8 +361,8 @@ pn 3).
 ## Known gaps
 
 - `libGLESv2`'s hand-written code sets bits libusc's assembler never does (its clear program's
-  `mov o0, pa0` is 0x50a50009 where libusc's `mov.skipinv.end` gives 0x50850009, bit 21):
-  those words cannot be written in this syntax and are kept as data.
+  `mov o0, pa0` is 0x50a50009 where libusc's `mov.skipinv.end` gives 0x50850009, bit 21; see
+  "Words by other hands"): those words have no text and are written `.words w0, w1`.
 - Tests: the complex instructions' (`vrcp` and the like take one too) and the integer and
   bitwise ones' (libusc's `rlp`, a rotate through a predicate, too), the test mask forms (`USEASM_TEST_MASK_BYTE/PREC/NUM`: opcode 01111, a mask
   written instead of a predicate), the flags-2 bit 0 a test takes (w1[21], meaning unknown).

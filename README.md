@@ -655,6 +655,16 @@ core 1 started in 269 us
   frames a second; the whole test in 17740 KiB of GPU memory instead of 19820. Every check
   as before (the 18 scenes, the depth renders, frames 0, 1, 80 and 239), and the panel at 10 %
   brightness (25 nit) for the tests now.
+- No tearing: the animation double buffered. Each frame is rendered into the buffer not on
+  screen (the bootloader's framebuffer and a back buffer in GPU memory, in turn), then the
+  window flipped to it: `fimd::Window::set_buffer` writes the start and end under
+  `SHADOWCON` protect, as `s3c_fb_pan_display`, and the controller takes them at the next
+  vertical sync; the CPU sleeps until it on FIMD1's frame interrupt (combiner group 18, source
+  5). Read back from `SHD_VIDW_BUF_START` (the address being scanned): 0 of 240 frames
+  rendered into the buffer on screen, every flip taken by the very next vertical sync, and
+  every interval between flips one vertical sync, 16681 µs (16681 to 16682), 59.9 flips a
+  second. Frames 0, 1, 80 and 239 checked in whichever buffer they went to, pixel exact as
+  before; the window back on the framebuffer afterwards.
 - The assembler (`exynos_5410_usse`, on the host, no phone): 33 instructions (`mov`, `limm`,
   `vmad`, the two-source vector ones, `vrcp`/`vrsq`/`vlog`/`vexp`, `vpcku8f32`, `vpckf32u8`, the texture
   samples `smp1d/2d/3d` with their bias, replace and gradient forms and F16/C10 coordinates,

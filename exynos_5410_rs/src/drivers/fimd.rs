@@ -196,6 +196,55 @@ pub fn wait_vsync(max_polls: u32) -> bool {
     true
 }
 
+const VIDINTCON0: usize = 0x130;
+const VIDINTCON1: usize = 0x134;
+/// `VIDINTCON0_INT_ENABLE`, `_INT_FRAME`, and `_FRAMESEL0` (2 bits at 15: 1 the vertical
+/// sync) with `_FRAMESEL1` none (2 bits at 13).
+const VIDINTCON0_INT_ENABLE: u32 = 1 << 0;
+const VIDINTCON0_INT_FRAME: u32 = 1 << 12;
+const VIDINTCON0_FRAMESEL_MASK: u32 = 0xF << 13;
+const VIDINTCON0_FRAMESEL0_VSYNC: u32 = 1 << 15;
+/// `VIDINTCON1_INT_FRAME`: the frame interrupt pending, written 1 to clear.
+const VIDINTCON1_INT_FRAME: u32 = 1 << 1;
+/// `SHD_VIDW_BUF_START`: the start address a window scans out now, the shadow copy that
+/// `VIDWxxADD0B0` is taken into at the vertical sync.
+const fn shadow_buf_start(window: usize) -> usize {
+    0x40A0 + window * 8
+}
+
+/// The combiner group and source of FIMD1's frame interrupt (`irqs.h`
+/// `EXYNOS5_IRQ_FIMD1_VSYNC`, `COMBINER_IRQ(18, 5)`).
+const VSYNC_COMBINER: (u8, u8) = (18, 5);
+/// The GIC interrupt ID FIMD1's frame interrupt arrives on: combiner group 18, which other
+/// sources share (FIMD1's FIFO and system interrupts among them, not enabled here).
+pub const VSYNC_IRQ: u16 = crate::drivers::combiner::gic_irq(VSYNC_COMBINER.0);
+
+/// Turns on the frame interrupt at the start of each vertical sync, as `s3c_fb_enable_irq`
+/// (without the FIFO one): `VIDINTCON0` and the combiner. Its handler must call
+/// [`acknowledge_vsync`]. Only a controller in video mode scans frames and raises it.
+pub fn enable_vsync_interrupt() {
+    acknowledge_vsync();
+    let v = reg(VIDINTCON0) & !VIDINTCON0_FRAMESEL_MASK;
+    write(VIDINTCON0, v | VIDINTCON0_INT_ENABLE | VIDINTCON0_INT_FRAME | VIDINTCON0_FRAMESEL0_VSYNC);
+    crate::drivers::combiner::enable(VSYNC_COMBINER.0, VSYNC_COMBINER.1);
+}
+
+/// Turns the frame interrupt off again (`s3c_fb_disable_irq`).
+pub fn disable_vsync_interrupt() {
+    crate::drivers::combiner::disable(VSYNC_COMBINER.0, VSYNC_COMBINER.1);
+    write(VIDINTCON0, reg(VIDINTCON0) & !(VIDINTCON0_INT_ENABLE | VIDINTCON0_INT_FRAME));
+    acknowledge_vsync();
+}
+
+/// Clears a pending frame interrupt; returns whether one was pending.
+pub fn acknowledge_vsync() -> bool {
+    let pending = reg(VIDINTCON1) & VIDINTCON1_INT_FRAME != 0;
+    if pending {
+        write(VIDINTCON1, VIDINTCON1_INT_FRAME);
+    }
+    pending
+}
+
 /// One of the [`WINDOWS`] windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Window(usize);
@@ -234,6 +283,26 @@ impl Window {
     /// `VIDWxxADD0B0`, `VIDWxxADD1B0`, `VIDWxxADD2`: buffer start, end, and line size.
     pub fn buffer_registers(&self) -> (u32, u32, u32) {
         (reg(buf_start(self.0)), reg(buf_end(self.0)), reg(buf_size(self.0)))
+    }
+
+    /// Points the window at the buffer at `base`, of the size and line layout it has now, as
+    /// `s3c_fb_pan_display` does: the start and end written while the window's shadow
+    /// registers are protected, so that the controller takes both together at the start of
+    /// the next vertical sync, never in the middle of a frame. Until then it scans out the
+    /// buffer before ([`scanning`](Self::scanning)), which must not be drawn into before.
+    pub fn set_buffer(&self, base: u32) {
+        let w = self.0;
+        let (start, end, _) = self.buffer_registers();
+        write(SHADOWCON, reg(SHADOWCON) | (SHADOWCON_PROTECT << w));
+        write(buf_start(w), base);
+        write(buf_end(w), base + (end - start));
+        write(SHADOWCON, reg(SHADOWCON) & !(SHADOWCON_PROTECT << w));
+    }
+
+    /// The start address of the buffer the window scans out now (`SHD_VIDW_BUF_START`): what
+    /// [`set_buffer`](Self::set_buffer) asked for once a vertical sync has taken it.
+    pub fn scanning(&self) -> u32 {
+        reg(shadow_buf_start(self.0))
     }
 
     /// Whether the window is on: `WINCONx.ENWIN`, and its DMA channel in `SHADOWCON`.

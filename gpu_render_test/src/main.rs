@@ -29,7 +29,10 @@
 //!    modulated, turned a little further), built in GPU memory handed back once the frame is
 //!    rendered (`Memory::mark`, `release`), into a render context and target of its own. Each
 //!    frame waits for its own status value asleep in `wfi` (the GPU's interrupt wakes it), a
-//!    few frames are checked as the scenes are. Then the context and the target are cleaned up
+//!    few frames are checked as the scenes are. Double buffered: each frame is rendered into
+//!    the buffer not on screen (the framebuffer and a back buffer in turn), then the window is
+//!    flipped to it (`Window::set_buffer`, taken at the next vertical sync) and the CPU sleeps
+//!    until that vertical sync (FIMD1's frame interrupt). Then the context and the target are cleaned up
 //!    (`SGXMKIF_CMD_CLEANUP`) and their memory handed back, and the copy is rendered again with
 //!    the first context.
 //!
@@ -43,7 +46,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use exynos_5410_rs::drivers::dsim::Dsim;
-use exynos_5410_rs::drivers::fimd::Window;
+use exynos_5410_rs::drivers::fimd::{self, Window};
 use exynos_5410_rs::drivers::s6e8fa0::{self, Brightness, aid};
 use exynos_5410_rs::drivers::mct::{LocalTimer, Mct};
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
@@ -123,6 +126,36 @@ fn on_tick(_id: u16) {
     TICKS.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Vertical syncs: FIMD1's frame interrupt, at the start of each.
+static VSYNCS: AtomicU32 = AtomicU32::new(0);
+
+fn on_vsync(_id: u16) {
+    if fimd::acknowledge_vsync() {
+        VSYNCS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Waits asleep (`wfi`) for a vertical sync after the `after`-th; gives up after `timeout_us`.
+fn wait_vsync(after: u32, timeout_us: u64) -> bool {
+    let mct = Mct::new();
+    let begin = mct.micros();
+    loop {
+        let came = irq::without(|| {
+            if VSYNCS.load(Ordering::Relaxed) != after {
+                return true;
+            }
+            irq::wait();
+            false
+        });
+        if came {
+            return true;
+        }
+        if mct.micros() - begin > timeout_us {
+            return false;
+        }
+    }
+}
+
 /// The values the microkernel is asked to write at the end of the TA and of the render.
 const TA_DONE: u32 = 0x7A00_0001;
 const RENDER_DONE: u32 = 0x3D00_0001;
@@ -144,6 +177,8 @@ struct Gpu {
     source: Buffer,
     destination: Buffer,
     surface: Surface,
+    /// The window that scans the framebuffer out.
+    window: Window,
 }
 
 fn main(_args: BootArgs) -> ! {
@@ -208,7 +243,7 @@ fn main(_args: BootArgs) -> ! {
             done(None)
         }
     };
-    let gpu = match build(&mut memory, &fb) {
+    let gpu = match build(&mut memory, &fb, window) {
         Ok(gpu) => gpu,
         Err(error) => {
             println!("building: {}", error);
@@ -254,6 +289,7 @@ fn main(_args: BootArgs) -> ! {
     irq::init();
     irq::register(soc::SGX_IRQ, on_gpu);
     irq::register(soc::MCT_LOCAL0_IRQ, on_tick);
+    irq::register(fimd::VSYNC_IRQ, on_vsync);
     LocalTimer::new(0).start_periodic(soc::MCT_CLOCK_HZ / TICK_HZ);
     irq::enable();
 
@@ -301,7 +337,7 @@ fn dim_screen() {
 
 /// Everything in GPU memory: the microkernel, the context, the target, the scene, the
 /// surfaces.
-fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer) -> Result<Gpu, &'static str> {
+fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, window: Window) -> Result<Gpu, &'static str> {
     let uk = sgx_uk::load(memory, &BLOBS).map_err(|_| "microkernel")?;
     let context = sgx_render::create_context(memory, sgx_render::PB_SIZE).map_err(|_| "render context")?;
     let length = (fb.stride * fb.height as usize) as u32;
@@ -329,7 +365,7 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer) -
     let near = scene_of(&scenes::DEPTH_NEAR)?;
     let far = scene_of(&scenes::DEPTH_FAR)?;
     let scene = Scene::new(packed, &programs, &output, &[]).map_err(|_| "scene")?;
-    Ok(Gpu { uk, context, target, programs, output, scene, triangles, depth, near, far, status, source, destination, surface })
+    Ok(Gpu { uk, context, target, programs, output, scene, triangles, depth, near, far, status, source, destination, surface, window })
 }
 
 /// What the framebuffer is cleared to before a render: magenta, which the pattern never has.
@@ -339,7 +375,7 @@ const CLEAR: u32 = 0x00FF_00FF;
 fn triangles(gpu: &Gpu) {
     for (i, test) in scenes::TESTS.iter().enumerate() {
         println!("\ntriangles, {}:", test.name);
-        render(gpu, &gpu.triangles[i], None, |gpu| compare_scene(gpu, test, &[], false));
+        render(gpu, &gpu.triangles[i], None, |gpu| compare_scene(gpu, &gpu.destination, test, &[], false));
     }
 }
 
@@ -356,16 +392,16 @@ fn depth_across(gpu: &Gpu) {
 
     println!("\ndepth buffer, {}:", scenes::DEPTH_NEAR.name);
     let store = Some(DepthPass { buffer: &gpu.depth, load: false });
-    render(gpu, &gpu.near, store, |gpu| compare_scene(gpu, &scenes::DEPTH_NEAR, &[], true));
+    render(gpu, &gpu.near, store, |gpu| compare_scene(gpu, &gpu.destination, &scenes::DEPTH_NEAR, &[], true));
     depth_values(gpu);
 
     println!("\ndepth buffer, {} with the near one's depth loaded (hidden behind it):", scenes::DEPTH_FAR.name);
     let (near, n) = scenes::placed(&scenes::DEPTH_NEAR);
     let load = Some(DepthPass { buffer: &gpu.depth, load: true });
-    render(gpu, &gpu.far, load, |gpu| compare_scene(gpu, &scenes::DEPTH_FAR, &near[..n], true));
+    render(gpu, &gpu.far, load, |gpu| compare_scene(gpu, &gpu.destination, &scenes::DEPTH_FAR, &near[..n], true));
 
     println!("\ndepth buffer, {} without the load (whole):", scenes::DEPTH_FAR.name);
-    render(gpu, &gpu.far, store, |gpu| compare_scene(gpu, &scenes::DEPTH_FAR, &[], true));
+    render(gpu, &gpu.far, store, |gpu| compare_scene(gpu, &gpu.destination, &scenes::DEPTH_FAR, &[], true));
     depth_values(gpu);
 }
 
@@ -447,23 +483,50 @@ fn animate(gpu: &Gpu, memory: &mut Memory) {
             return;
         }
     };
-    let source = Surface { va: gpu.source.va, ..gpu.surface };
-    let output = match Output::new(memory, &gpu.programs, &target, &source, &gpu.surface, PIXEL_EVENT) {
-        Ok(output) => output,
+    // The back buffer: a second framebuffer of the window's layout, physically contiguous, for
+    // the controller to scan out too; cache consistent, as the first, for what the GPU writes.
+    // Each frame is rendered into the one not on screen, then the window flipped to it.
+    let back = match memory.alloc(GENERAL_HEAP, gpu.destination.size, 0x1000, sgx_mem::CONSISTENT) {
+        Ok(back) => back,
         Err(error) => {
-            println!("  output: {:?}", error);
+            println!("  back buffer: {:?}", error);
             memory.release(outer);
             return;
         }
     };
+    let buffers = [back, gpu.destination];
+    let source = Surface { va: gpu.source.va, ..gpu.surface };
+    let mut made = [None, None];
+    for (slot, buffer) in made.iter_mut().zip(&buffers) {
+        let surface = Surface { va: buffer.va, ..gpu.surface };
+        match Output::new(memory, &gpu.programs, &target, &source, &surface, PIXEL_EVENT) {
+            Ok(output) => *slot = Some(output),
+            Err(error) => {
+                println!("  output: {:?}", error);
+                memory.release(outer);
+                return;
+            }
+        }
+    }
+    let outputs = made.map(|output| output.expect("made"));
     memory.mmu().sync();
     gpu.uk.owe_cache_control(sgx_uk::CC_INVAL_BIF_PT | sgx_uk::CC_INVAL_BIF_SL);
     println!(
-        "  context {:#010x}, target's RT data set {:#010x}, output: {} KiB",
+        "  context {:#010x}, target's RT data set {:#010x}, back buffer at {:#010x}, outputs: {} KiB",
         context.hw.va,
         target.rt_data_set.va,
+        back.pa,
         (memory.used() - used_before) / 1024
     );
+    fimd::enable_vsync_interrupt();
+    let vsyncs_before = VSYNCS.load(Ordering::Relaxed);
+    // What the flips did: frames rendered into the buffer on screen (which would tear),
+    // flips not taken by the vertical sync after them, flips waited for in vain; and between
+    // two flips (neither after a checked frame) the vertical syncs and the time.
+    let (mut on_screen, mut late, mut missed) = (0u32, 0u32, 0u32);
+    let mut refreshes = [0u32; 4];
+    let (mut shortest, mut longest, mut intervals, mut interval_us) = (u64::MAX, 0u64, 0u32, 0u64);
+    let mut last_flip: Option<(u64, u32)> = None;
 
     let irqs_before = GPU_IRQS.load(Ordering::Relaxed);
     let ticks_before = TICKS.load(Ordering::Relaxed);
@@ -477,7 +540,8 @@ fn animate(gpu: &Gpu, memory: &mut Memory) {
         let t0 = mct.micros();
         // Only what is the frame's own, packed; the code is the program cache's.
         let packed = &mut Packed::new(memory);
-        let built = scenes::with_meshes(&test, &source, |meshes: &[Mesh]| Scene::new(packed, &gpu.programs, &output, meshes));
+        let n = (frame % 2) as usize;
+        let built = scenes::with_meshes(&test, &source, |meshes: &[Mesh]| Scene::new(packed, &gpu.programs, &outputs[n], meshes));
         let scene = match built {
             Ok(scene) => scene,
             Err(error) => {
@@ -497,6 +561,9 @@ fn animate(gpu: &Gpu, memory: &mut Memory) {
         let ta = 0x7A00_0000 | frame;
         let done = 0x3D00_0000 | frame;
         let status = Status { ta: (gpu.status.va, ta), render: (gpu.status.va + 4, done) };
+        if gpu.window.scanning() == buffers[n].pa {
+            on_screen += 1;
+        }
         if let Err(error) = sgx_render::kick(&gpu.uk, &context, &target, &scene, status, None) {
             println!("  frame {}: kick: {:?}", frame, error);
             failed = Some(frame);
@@ -517,13 +584,41 @@ fn animate(gpu: &Gpu, memory: &mut Memory) {
         }
         if CHECKED.contains(&frame) {
             let c = mct.micros();
-            mmu::invalidate_dcache_range(gpu.destination.pa as usize, gpu.destination.size as usize);
-            println!("  frame {}:", frame);
-            compare_scene(gpu, &test, &[], false);
+            mmu::invalidate_dcache_range(buffers[n].pa as usize, buffers[n].size as usize);
+            println!("  frame {} (into {:#010x}):", frame, buffers[n].pa);
+            compare_scene(gpu, &buffers[n], &test, &[], false);
             checking_us += mct.micros() - c;
         }
+
+        // The flip: taken at the next vertical sync, after which the other buffer is free.
+        let seen = VSYNCS.load(Ordering::Relaxed);
+        gpu.window.set_buffer(buffers[n].pa);
+        if !wait_vsync(seen, 100_000) {
+            missed += 1;
+        }
+        if gpu.window.scanning() != buffers[n].pa {
+            late += 1;
+        }
+        let (now, count) = (mct.micros(), VSYNCS.load(Ordering::Relaxed));
+        if let Some((at, then)) = last_flip
+            && !CHECKED.contains(&frame)
+            && !CHECKED.contains(&frame.wrapping_sub(1))
+        {
+            refreshes[((count - then) as usize).min(3)] += 1;
+            let us = now - at;
+            (shortest, longest, intervals, interval_us) = (shortest.min(us), longest.max(us), intervals + 1, interval_us + us);
+        }
+        last_flip = Some((now, count));
         frame_pages = memory.release(mark);
     }
+    // The window back on the first framebuffer, as the other tests and the keys expect.
+    if gpu.window.scanning() != gpu.destination.pa {
+        let seen = VSYNCS.load(Ordering::Relaxed);
+        gpu.window.set_buffer(gpu.destination.pa);
+        wait_vsync(seen, 100_000);
+    }
+    let vsyncs = VSYNCS.load(Ordering::Relaxed) - vsyncs_before;
+    fimd::disable_vsync_interrupt();
     let total = (mct.micros() - begin - checking_us).max(1);
     let rendered = failed.unwrap_or(FRAMES) as u64;
     if rendered > 0 {
@@ -539,6 +634,25 @@ fn animate(gpu: &Gpu, memory: &mut Memory) {
             frame_pages
         );
     }
+    println!(
+        "  flips: {} frames rendered into the buffer on screen, {} flips not taken by the next vertical sync, {} vertical syncs waited for in vain; {} vertical syncs in all",
+        on_screen, late, missed, vsyncs
+    );
+    if intervals > 0 {
+        println!(
+            "  between flips ({} not next to a check): 1 vertical sync {} times, 2 {} times, 3 or more {} times; {} us on average ({} to {}), {}.{} flips/s",
+            intervals,
+            refreshes[1],
+            refreshes[2],
+            refreshes[3],
+            interval_us / intervals as u64,
+            shortest,
+            longest,
+            1_000_000 * intervals as u64 / interval_us,
+            10_000_000 * intervals as u64 / interval_us % 10
+        );
+    }
+    println!("  the window scans {:#010x} again", gpu.window.scanning());
     println!(
         "  GPU interrupts {}, timer ticks {} meanwhile; complete count {}",
         GPU_IRQS.load(Ordering::Relaxed) - irqs_before,
@@ -681,7 +795,7 @@ const TILES: (u32, u32) = (1080u32.div_ceil(32), 1920u32.div_ceil(32));
 /// elsewhere, the source's exactly. With `empty_tiles` (a render with a depth buffer, which
 /// leaves tiles no triangle reaches alone), a pixel may instead still hold [`CLEAR`] if no
 /// triangle colours a pixel of its tile.
-fn compare_scene(gpu: &Gpu, test: &scenes::Test, carried: &[scenes::Spec], empty_tiles: bool) {
+fn compare_scene(gpu: &Gpu, destination: &Buffer, test: &scenes::Test, carried: &[scenes::Spec], empty_tiles: bool) {
     let s = &gpu.surface;
     let begin = Mct::new().micros();
     let (specs, count) = scenes::placed(test);
@@ -701,7 +815,7 @@ fn compare_scene(gpu: &Gpu, test: &scenes::Test, carried: &[scenes::Spec], empty
         let specs = &line[..n];
         for x in 0..s.width {
             let offset = y * s.stride + 4 * x;
-            let got = cached(&gpu.destination, offset) & 0x00FF_FFFF;
+            let got = cached(destination, offset) & 0x00FF_FFFF;
             let want = cached(&gpu.source, offset) & 0x00FF_FFFF;
             let texture = test.texture.then_some((s.width, s.height, test.modulate));
             let tile = ((y / 32) * TILES.0 + x / 32) as usize;

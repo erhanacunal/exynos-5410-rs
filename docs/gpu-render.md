@@ -842,3 +842,33 @@ alignment: every check is as before.
 The animation: 4 pages a frame instead of 25, built in 108 µs instead of 447, 195.9 frames a
 second instead of 183.7 (the render itself, 5.0 ms, unchanged). The whole test's GPU memory
 17740 KiB instead of 19820.
+
+## No tearing: a back buffer, flipped at the vertical sync
+
+The renders went straight into the framebuffer FIMD1 scans out, so the screen showed frames
+half drawn. Now two buffers: the bootloader's framebuffer and a back buffer of the same layout
+(`GENERAL_HEAP`, cache consistent like the first, physically contiguous for the controller).
+Each frame has its `Output` per buffer (the PBE state names the destination), and frame n
+renders into buffer n mod 2.
+
+The flip, as the kernel's `s3c_fb_pan_display`: `SHADOWCON`'s protect bit for the window set,
+`VIDWxxADD0B0` and `ADD1B0` (start and end) written, the bit cleared
+(`fimd::Window::set_buffer`). The controller copies them into its shadow registers at the
+start of the next vertical sync, so a frame is never scanned from two buffers. Until then the
+old buffer is still on screen and must not be drawn into; so after the flip the CPU sleeps
+until the vertical sync, woken by FIMD1's frame interrupt (`VIDINTCON0`: `INT_ENABLE`,
+`INT_FRAME`, `FRAMESEL0` vertical sync; pending and cleared in `VIDINTCON1` bit 1; combiner
+group 18, source 5, `EXYNOS5_IRQ_FIMD1_VSYNC`).
+
+`SHD_VIDW_BUF_START` (+0x40a0 + 8 × window) reads the address being scanned, which makes it
+measurable. Over the 240 frames:
+
+- before each kick, the buffer it renders into was not the one being scanned: 0 of 240 were;
+- right after the vertical sync that ended each wait, the shadow address was the new buffer:
+  every flip was taken by the very next vertical sync, none waited for in vain;
+- between two flips (234 intervals not next to a checked frame), exactly one vertical sync
+  every time, 16681 µs (16681 to 16682): 59.9 frames a second, the panel's 59.94 Hz. A frame
+  takes about 5.1 ms of the 16.7 (0.1 ms to build, 5.0 to render); the CPU sleeps the rest.
+
+The checked frames (0, 1, 80, 239), into both buffers, pixel exact as before. Afterwards the
+window is flipped back to the bootloader's framebuffer for the other tests.

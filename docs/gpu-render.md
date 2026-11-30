@@ -401,6 +401,34 @@ and the code for colour mask 0xf, `USEGenWriteClearPixelProgram`: `phas`, `0xa00
 0x50a50009` (the output ← primary attribute 0, the iterated colour). The other masks' code
 (`InitClearUSECodeBlocks`) is `phas`, `0xa0000000`, `mask << 11 | 0x90b40601`.
 
+### A draw's state (`GLES2EmitState`, `ValidateState`)
+
+The MTE state header names the words that follow, in this order: 0x1 ISP A, 0x2 ISP B, 0x4
+ISP C, 0x38 the back face's ISP A, B, C, 0x40 the three PDS words, 0x80 the region clip
+(2), 0x100 the viewport (6), 0x200 a word 0.0, 0x400 the output selects, 0x800 1e-5, 0x1000
+the MTE control, 0x4000 and 0x8000 the texture coordinate selects and their precision. The
+clear's 0xd443 is ISP A, B, the PDS words, output selects, MTE control, both texture words.
+
+- **Viewport** (`ApplyViewport`, `ApplyDepthRange`): x centre `x + w/2`, x scale `w/2`, y
+  centre `H − (y + h/2)` (GL's y from the bottom; with `PVRSRV_FLIP_Y` `y + h/2`), y scale
+  `−h/2`, z centre `(far + near)/2`, z scale `(far − near)/2`, as floats.
+- **MTE control** (`ValidateState`): 0x88000, 0x88001 or 0x88002 by cull mode; the clear's
+  0x10000 takes positions in pixels.
+- **ISP A**: the line width − 1 at bit 28, 0x01d00000 without a depth test (compare always,
+  no write), 0x200 (ISP B follows) or 0x300 (and ISP C, the stencil); the primitive type in
+  bits 15–17 (`aui32GLES2PrimToISPPrim`: 0 for triangles, 0x8000 lines, 0x18000 points).
+  ISP B: the colour mask << 12, the depth bias.
+- **Output selects** (`LinkVertexFragmentPrograms`): the vertex's size in words << 24, 0x1000,
+  0x100 with a point size; the clear's 0x08001800 has 8 words and 0x800, the colour V0.
+  GLES2's own varyings are texture coordinates (3 bits each in the selects).
+- **Iterators** (`SetupIteratorsAndTextureLookups`, in `SetupUSEFragmentShader`): 0xf, the
+  coordinate at bit 12 (0xa000 the colour V0, 0xd000 the position, texture coordinate *n* at
+  its iterator position), 0x01000000, (dimensions − 1) << 22 (0x01c00000 for V0), 0x100000
+  for a float result, 0x20000000 half float, 0x10000000 C10, 0x0c000000 always, and
+  0x02000000 on the last iterator. The clear's 0x03c0a00f lacks 0x0c000000 and is flat
+  (the first vertex's colour); 0x0fc0a00f is interpolated. Measured: without the last flag
+  (0x0dc0a00f) the 3D pass never completes.
+
 ### The kick's other values (`ScheduleTA`)
 
 `ISPBGObjDepth` 1.0, `ISPBGObj` 0x300, `ISPIPFMisc` 0x000f0000, `ISPPerpendicular` and
@@ -439,5 +467,13 @@ update and primitive block in front of the SA update, the background object stil
 first. Measured: the triangle exact (every pixel more than 2 pixels inside drawn, every one
 more than 2 outside untouched), 6.3 ms, 13 PB pages allocated, region headers written by
 core 0 only. Its colour is flat, vertex 0's, and byte 0 of the packed colour is red
-(`0xff0000ff` → 0xff0000): the clear's ISP/TSP state asks for no interpolation. The
+(`0xff0000ff` → 0xff0000): the clear's FPU iterator is the flat one (see "A draw's state"). The
 microkernel writes the command's `aui32SpecObject` into the special object's first words.
+
+Gouraud shading and the viewport (the state block above with the iterator 0x0fc0a00f; the
+viewport words and MTE control 0x88000): the same triangle, (540, 400), (950, 1450),
+(130, 1450), red, green, blue, drawn three ways: flat in pixels, Gouraud in pixels, and
+Gouraud from normalised device coordinates through a viewport of 880 × 1200 at (100, 300).
+Measured, each: every pixel inside drawn, every one outside untouched; flat, every pixel
+inside exactly red; Gouraud, every one of the 424372 within 1 in each channel of the
+barycentric blend (the centre 0x555555), the same through the viewport. 6.3 to 6.5 ms.

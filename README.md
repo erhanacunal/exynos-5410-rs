@@ -563,6 +563,13 @@ core 1 started in 269 us
   outside are still the source's; done 6.3 ms after the kick, 13 parameter buffer pages used,
   no fault. The colour is flat, vertex 0's (as the clear's state asks), and byte 0 of the
   packed colour is red: `0xff0000ff` shows as 0xff0000.
+- Gouraud shading and the viewport transform: the colour iterated with GLES's varying
+  iterator word (0x0fc0a00f; the clear's is flat), and positions as normalised device
+  coordinates through the MTE's viewport state (an 880 × 1200 viewport at (100, 300), MTE
+  control 0x88000). A red, green and blue triangle: all 424372 pixels inside within 1 in each
+  channel of the barycentric blend, the centre 0x555555, through the viewport too; every
+  pixel outside untouched. The iterator needs 0x02000000, the last iterator's flag: without
+  it the 3D pass never completes.
 
 `pmic_test`:
 

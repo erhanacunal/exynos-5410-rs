@@ -466,23 +466,103 @@ pub struct Surface {
 /// (`tools/sgx_blobs.py`), 100 bytes.
 pub const PIXEL_EVENT_SIZE: usize = 0x64;
 
-/// A vertex of a [`Triangle`]: a position in pixels (0, 0 the surface's top left corner),
-/// and a colour packed as GLES packs its clear colour.
+/// A vertex of a [`Triangle`]: its position, and a colour packed as GLES packs its clear
+/// colour.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertex {
-    /// Pixels from the left edge.
+    /// Without a viewport, pixels from the left edge; with one, normalised device
+    /// coordinates (-1 left, 1 right).
     pub x: f32,
-    /// Pixels from the top edge.
+    /// Without a viewport, pixels from the top edge; with one, -1 bottom, 1 top (as GL).
     pub y: f32,
-    /// The colour, four 8-bit channels; the vertex program unpacks byte *i* into output
-    /// 4 + *i*.
+    /// Depth; with a viewport, -1 near, 1 far.
+    pub z: f32,
+    /// The colour, four 8-bit channels, byte 0 red (measured), byte 3 alpha; the vertex
+    /// program unpacks byte *i* into output 4 + *i*.
     pub colour: u32,
 }
 
-/// One triangle, drawn as `libGLESv2`'s `SendClearPrims` draws its clear primitive: an MTE
-/// state block (ISP and TSP control words, the pixel program), the vertex program that
-/// writes position and colour, and a VDM primitive block of three indices.
-pub type Triangle = [Vertex; 3];
+/// How the colour is iterated across a triangle: the pixel program's FPU iterator word
+/// (`SetupIteratorsAndTextureLookups` for the colour varying, `SetupFragmentShaderForClear`):
+/// 0xf components, the colour V0 (0xa000), 0x01c00000 for V0 with an 8-bit result, 0x02000000
+/// on the last iterator of a program (measured: without it the 3D pass hangs), and GLES's
+/// 0x0c000000 for a varying.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shading {
+    /// One colour, the first vertex's: the clear's iterator, 0x03c0a00f.
+    Flat,
+    /// Interpolated between the vertices: GLES's iterator for the colour varying, 0x0fc0a00f.
+    Gouraud,
+}
+
+impl Shading {
+    /// The FPU iterator word, as the only (so the last) iterator.
+    pub fn iterator(self) -> u32 {
+        match self {
+            Shading::Flat => 0x03C0_A00F,
+            Shading::Gouraud => 0x0FC0_A00F,
+        }
+    }
+}
+
+/// The viewport transform, in the surface's pixels with y down (`ApplyViewport`,
+/// `ApplyDepthRange`): normalised device coordinates (x, y, z) go to (`x` + (1 + x) *
+/// `width` / 2, `y` + (1 - y) * `height` / 2), depth `near` + (1 + z) * (`far` - `near`) / 2.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    /// The left edge, in pixels.
+    pub x: f32,
+    /// The top edge, in pixels.
+    pub y: f32,
+    /// Pixels across.
+    pub width: f32,
+    /// Pixels down.
+    pub height: f32,
+    /// `glDepthRangef`'s near value.
+    pub near: f32,
+    /// Its far value.
+    pub far: f32,
+}
+
+impl Viewport {
+    /// The six words of the MTE state: x centre and scale, y centre and scale, z centre and
+    /// scale (the y scale negative: GL's y points up).
+    fn words(&self) -> [u32; 6] {
+        [
+            self.x + self.width * 0.5,
+            self.width * 0.5,
+            self.y + self.height * 0.5,
+            -self.height * 0.5,
+            (self.far + self.near) * 0.5,
+            (self.far - self.near) * 0.5,
+        ]
+        .map(f32::to_bits)
+    }
+
+    /// Where normalised device coordinates (`x`, `y`) land, in pixels.
+    pub fn to_pixels(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.x + (1.0 + x) * self.width * 0.5, self.y + (1.0 - y) * self.height * 0.5)
+    }
+
+    /// The normalised device coordinates of pixel position (`x`, `y`).
+    pub fn from_pixels(&self, x: f32, y: f32) -> (f32, f32) {
+        ((x - self.x) * 2.0 / self.width - 1.0, 1.0 - (y - self.y) * 2.0 / self.height)
+    }
+}
+
+/// One triangle, drawn as `libGLESv2` draws: an MTE state block (ISP and TSP control words,
+/// the pixel program, the viewport), the vertex program that writes position and colour,
+/// and a VDM primitive block of three indices. Without a viewport it is the clear's
+/// primitive (`SendClearPrims`): positions in pixels, MTE control 0x10000.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Triangle {
+    /// The corners.
+    pub vertices: [Vertex; 3],
+    /// Flat or interpolated colour.
+    pub shading: Shading,
+    /// The viewport transform, if the positions are normalised device coordinates.
+    pub viewport: Option<Viewport>,
+}
 
 /// The state emit USSE program for `count` words (`USEGenWriteStateEmitProgram`, as
 /// `InitSpecialUSECodeBlocks` writes 1 to 16 of them): `phas`, one `mov` of the words from
@@ -511,9 +591,37 @@ const CLEAR_VERTEX_CODE: [u32; 16] = [
 /// iterated colour, already packed by the FPU iterator, to the output.
 const CLEAR_PIXEL_CODE: [u32; 4] = [PHAS[0], PHAS[1], 0xA000_0000, 0x50A5_0009];
 
-/// The MTE state block of the clear primitive with colour written and no depth or stencil
-/// (`SendClearPrims` with `GLES2_CLEARFLAG_COLOR` only, all four channels, no region clip).
-const MTE_STATE_WORDS: u32 = 10;
+/// The MTE state block (`GLES2EmitState`; the clear's in `SendClearPrims`): a header of
+/// which words follow, then ISP A (bit 0 of the header), ISP B (1), the PDS words (6), the
+/// viewport (8), the output selects (10), the MTE control (12), the texture coordinate
+/// selects and precision (14, 15). Colour written, no depth, no stencil, no region clip.
+/// Returns the words and how many there are.
+fn mte_state(triangle: &Triangle, pds: &[u32; 3]) -> ([u32; 16], u32) {
+    let mut words = [0; 16];
+    let mut header = 0xD443;
+    let mut body = [0; 15];
+    let mut n = 0;
+    body[n] = 0x01D0_0200; // ISP A: depth test always, no depth write, ISP B follows
+    body[n + 1] = 0xF << 12; // ISP B: colour mask
+    n += 2;
+    body[n..n + 3].copy_from_slice(pds);
+    n += 3;
+    if let Some(viewport) = &triangle.viewport {
+        header |= 0x100;
+        body[n..n + 6].copy_from_slice(&viewport.words());
+        n += 6;
+    }
+    body[n] = 0x0800_1800; // output selects: 8 words a vertex, position and the colour (V0)
+    // MTE control: the clear's 0x10000 (positions in pixels), or a draw's 0x88000 without
+    // culling (ValidateState; 0x88001 and 0x88002 cull one winding or the other).
+    body[n + 1] = if triangle.viewport.is_some() { 0x8_8000 } else { 0x1_0000 };
+    body[n + 2] = 0; // no texture coordinates
+    body[n + 3] = 0;
+    n += 4;
+    words[0] = header;
+    words[1..=n].copy_from_slice(&body[..n]);
+    (words, n as u32 + 1)
+}
 
 /// What a frame's kick needs: the programs and the values they are reached by.
 pub struct Scene {
@@ -551,39 +659,33 @@ fn triangle_stream(memory: &mut Memory, triangle: &Triangle, secondary: &Buffer)
     let code = sgx_mem::PLAIN;
 
     // The pixel side: the program (colour mask 0xf) and its PDS program, one FPU iterator
-    // (0x3c0a00f: the vertex colour, packed) and no texture (PDSGeneratePixelShaderProgram
+    // (the vertex colour, packed; flat or Gouraud by `Shading`) and no texture (PDSGeneratePixelShaderProgram
     // as SetupFragmentShaderForClear asks for it, run under an emulator).
     let pixel_use = memory.alloc_words(PIXEL_USSE_HEAP, &CLEAR_PIXEL_CODE, 16, code)?;
     let pixel = memory.alloc_words(
         PDS_PIXEL_HEAP,
-        &[pixel_code(&pixel_use), 6, 0, 0x03C0_A00F, 0x0700_01B5, 0x0704_0C02, 0xAF00_0000],
+        &[pixel_code(&pixel_use), 6, 0, triangle.shading.iterator(), 0x0700_01B5, 0x0704_0C02, 0xAF00_0000],
         16,
         code,
     )?;
     let pds = pds_state(secondary, 16, &pixel, 16);
 
-    // The MTE state: header (ISP A, ISP B, PDS words, ...), ISP A (depth test always, no depth
-    // write), ISP B (colour mask << 12), the PDS state, then the vertex format words.
-    let state = memory.alloc_words(
-        PDS_VERTEX_HEAP,
-        &[0xD443, 0x01D0_0200, 0xF << 12, pds[0], pds[1], pds[2], 0x0800_1800, 0x1_0000, 0, 0],
-        16,
-        code,
-    )?;
+    let (words, count) = mte_state(triangle, &pds);
+    let state = memory.alloc_words(PDS_VERTEX_HEAP, &words[..count as usize], 16, code)?;
     // Copied into the MTE by a PDS program that DMAs the words into the primary attributes
     // (EncodeDmaBurst: address, count − 1 | destination << 8) and the state emit program.
-    let emit = memory.alloc_words(VERTEX_USSE_HEAP, &state_emit_code(MTE_STATE_WORDS), 8, code)?;
+    let emit = memory.alloc_words(VERTEX_USSE_HEAP, &state_emit_code(count), 8, code)?;
     let copy = memory.alloc_words(
         PDS_VERTEX_HEAP,
-        &[state.va, MTE_STATE_WORDS - 1, 0, 0, vertex_code(&emit), 0, 0, 0, 0x0701_8113, 0x0704_01A5, 0xAF00_0000],
+        &[state.va, count - 1, 0, 0, vertex_code(&emit), 0, 0, 0, 0x0701_8113, 0x0704_01A5, 0xAF00_0000],
         16,
         code,
     )?;
 
-    // The vertices: x, y, z (0.5), colour; 16 bytes each. The indices: 0, 1, 2 (16 bits).
+    // The vertices: x, y, z, colour; 16 bytes each. The indices: 0, 1, 2 (16 bits).
     let mut words = [0; 12];
-    for (i, v) in triangle.iter().enumerate() {
-        words[4 * i..4 * i + 4].copy_from_slice(&[v.x.to_bits(), v.y.to_bits(), 0.5f32.to_bits(), v.colour]);
+    for (i, v) in triangle.vertices.iter().enumerate() {
+        words[4 * i..4 * i + 4].copy_from_slice(&[v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), v.colour]);
     }
     let vertices = memory.alloc_words(GENERAL_HEAP, &words, 16, sgx_mem::PLAIN)?;
     let indices = memory.alloc_words(GENERAL_HEAP, &[1 << 16, 2], 16, sgx_mem::PLAIN)?;
@@ -604,7 +706,7 @@ fn triangle_stream(memory: &mut Memory, triangle: &Triangle, secondary: &Buffer)
         [
             // State update: the MTE state copy on USE pipe 0, its attributes in 4-word units.
             copy.va >> 4 | 0x4000_0000,
-            data_size(32) | 0x0202_2200 | (MTE_STATE_WORDS + 3) >> 2,
+            data_size(32) | 0x0202_2200 | (count + 3) >> 2,
             // Primitive block: 3 indices, a triangle list, 16-bit indices, the vertex PDS program.
             0x81C0_0003,
             indices.va & !1,

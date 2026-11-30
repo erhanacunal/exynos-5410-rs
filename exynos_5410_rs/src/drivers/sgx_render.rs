@@ -1370,7 +1370,7 @@ pub struct Programs {
 }
 
 /// The most probes [`Programs::add_probes`] keeps.
-pub const MAX_PROBES: usize = 64;
+pub const MAX_PROBES: usize = 80;
 /// The most instructions a probe's code has.
 const PROBE_INSTRUCTIONS: usize = 24;
 /// The temporaries a probe may use: r0..r7 (with two primaries, as [`BITWISE_PRIMARIES`]).

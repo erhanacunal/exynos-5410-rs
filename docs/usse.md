@@ -325,8 +325,10 @@ pn 3).
   b and c may be a byte of each lane: `.u8`, `.s8`, `.o8` (`USEASM_INTSRCSEL_U8` 0x1e, `S8`,
   `O8`; b's format at w1[7:6], c's at w1[9:8], 16 bits 0, then 1, 2, 3), a register's byte
   `.lo` or `.hi` (b w1[20], c w1[5]): `ima16 r0, r1, r2.u8.hi, r3.s8.lo`; an immediate's
-  format as a suffix, `#100.u8` (0..127 in U8, −64..63 otherwise). Which byte `.lo` and
-  `.hi` are, and what O8 is, not measured yet. Not covered: flags-2 0x400 (w1[10]), the
+  format as a suffix, `#100.u8` (0..127 in U8, −64..63 otherwise). Measured
+  (`gpu_render_test` probes 64–70, r2 = 0xf0e08890, × 1): `.u8.lo` 0x00e00090 (each lane's
+  low byte), `.u8.hi` 0x00f00088, `.s8.lo` 0xffe0ff90 (sign-extended), `.o8.lo` 0x00600010
+  (the byte − 128); c the same; `#100.u8` 100 and `#-1.s8` −1 in each lane. Not covered: flags-2 0x400 (w1[10]), the
   destination's flag 2 (w1[24]), the flags-2 field at bits 15..16 (w1[4:3]; libusc names it
   a destination shift).
 - **`imae`** (10101, `EncodeIMAEInstruction`): d = a × b + c, 32 bits, a and b 16-bit halves
@@ -338,7 +340,9 @@ pn 3).
   the carry register, `.cin` (`CINENABLE`, w1[9]) adds it in; the register i0, or i1 with
   `.i1` (w1[15]; libusc takes and ignores it without a carry, ours refuses that):
   `imae.u32.cout r0, r4.lo, r5.lo, r6` then `imae.u32.cin r1, r7.lo, r8.lo, r9` (a 32-bit
-  sum's carry into the next word). Not measured yet. Not covered: flags-2 0x400 (w1[10]);
+  sum's carry into the next word). Measured (probes 60–63): 0xffff × 0xffff + 0xffffffff
+  gives 0xfffe0000 and a carry, which `.cin` adds as 1 (0 without overflow), through i0
+  and i1 alike, kept from one instruction to the next. Not covered: flags-2 0x400 (w1[10]);
   the shift at w1[5:3].
 - **`phas`** (11111 0x7a): two immediates in slots 1 (w0[13:7]) and 2 (w0[6:0]); w1 =
   0xfa430000, no-schedule w1[11], end w1[19].

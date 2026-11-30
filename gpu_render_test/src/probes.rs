@@ -17,6 +17,10 @@
 //!
 //! And w1[21] of a repeated `mov` (libGLESv2 sets it, libusc does not): the same three copies
 //! either way.
+//!
+//! And `imae`'s carry: out of the 32-bit sum (`.cout`) into i0 or i1, back in (`.cin`) as 1.
+//! And `ima16`'s bytes: `.lo`/`.hi` each lane's low or high byte, `.s8` sign-extended, `.o8`
+//! the byte − 128.
 
 use exynos_5410_rs::drivers::sgx_render::{Depth, Mesh, OwnPixel, Shading, Vertex};
 
@@ -31,7 +35,7 @@ pub struct Probe {
 /// Probes a scene.
 pub const PER_SCENE: usize = 16;
 
-pub const PROBES: [Probe; 60] = [
+pub const PROBES: [Probe; 71] = [
     Probe {
         name: "vpckf16f32 1.0, -2.0 into lanes x, y",
         code: "limm.skipinv r0, #0x3f800000\nlimm.skipinv r1, #0xc0000000\nlimm.skipinv pa0, #0\nvpckf16f32.skipinv pa0.xy, r0, r2, xyzw",
@@ -472,6 +476,61 @@ mov.skipinv pa0, r5",
         name: "mov.rpt3 r0, r4 as libGLESv2 writes it (w1[21] set): r2",
         code: "limm.skipinv r0, #0xaaaaaaaa\nlimm.skipinv r1, #0xaaaaaaaa\nlimm.skipinv r2, #0xaaaaaaaa\nlimm.skipinv r4, #0x11111111\nlimm.skipinv r5, #0x22222222\nlimm.skipinv r6, #0x33333333\n.words 0x20000200, 0x50a12008\nmov.skipinv pa0, r2",
         expected: 0x3333_3333,
+    },
+    Probe {
+        name: "imae.u32.cout 0xffff * 0xffff + 0xffffffff: the low 32 bits",
+        code: "limm.skipinv r4, #0xffff\nlimm.skipinv r6, #0\nlimm.skipinv r1, #0xaaaaaaaa\nlimm.skipinv r5, #0xffffffff\nimae.skipinv.u32.cout r0, r4.lo, r4.lo, r5\nimae.skipinv.u32.cin r1, r6.lo, r6.lo, #0\nmov.skipinv pa0, r0",
+        expected: 0xfffe_0000,
+    },
+    Probe {
+        name: "imae.cout, then imae.cin 0 * 0 + 0: the carry (1)",
+        code: "limm.skipinv r4, #0xffff\nlimm.skipinv r6, #0\nlimm.skipinv r1, #0xaaaaaaaa\nlimm.skipinv r5, #0xffffffff\nimae.skipinv.u32.cout r0, r4.lo, r4.lo, r5\nimae.skipinv.u32.cin r1, r6.lo, r6.lo, #0\nmov.skipinv pa0, r1",
+        expected: 0x1,
+    },
+    Probe {
+        name: "imae.cout 0xffff * 0xffff + 1 (no overflow), then .cin: 0",
+        code: "limm.skipinv r4, #0xffff\nlimm.skipinv r6, #0\nlimm.skipinv r1, #0xaaaaaaaa\nlimm.skipinv r5, #0x1\nimae.skipinv.u32.cout r0, r4.lo, r4.lo, r5\nimae.skipinv.u32.cin r1, r6.lo, r6.lo, #0\nmov.skipinv pa0, r1",
+        expected: 0x0,
+    },
+    Probe {
+        name: "imae.cout.i1, then imae.cin.i1: the carry through i1 (1)",
+        code: "limm.skipinv r4, #0xffff\nlimm.skipinv r6, #0\nlimm.skipinv r1, #0xaaaaaaaa\nlimm.skipinv r5, #0xffffffff\nimae.skipinv.u32.cout.i1 r0, r4.lo, r4.lo, r5\nimae.skipinv.u32.cin.i1 r1, r6.lo, r6.lo, #0\nmov.skipinv pa0, r1",
+        expected: 0x1,
+    },
+    Probe {
+        name: "ima16 1 * r2.u8.lo (r2 0xf0e08890): each lane's low byte?",
+        code: "limm.skipinv r1, #0x10001\nlimm.skipinv r2, #0xf0e08890\nlimm.skipinv r3, #0\nlimm.skipinv r0, #0xaaaaaaaa\nima16.skipinv r0, r1, r2.u8.lo, #0\nmov.skipinv pa0, r0",
+        expected: 0x00e0_0090,
+    },
+    Probe {
+        name: "ima16 1 * r2.u8.hi: each lane's high byte?",
+        code: "limm.skipinv r1, #0x10001\nlimm.skipinv r2, #0xf0e08890\nlimm.skipinv r3, #0\nlimm.skipinv r0, #0xaaaaaaaa\nima16.skipinv r0, r1, r2.u8.hi, #0\nmov.skipinv pa0, r0",
+        expected: 0x00f0_0088,
+    },
+    Probe {
+        name: "ima16 1 * r2.s8.lo: sign-extended?",
+        code: "limm.skipinv r1, #0x10001\nlimm.skipinv r2, #0xf0e08890\nlimm.skipinv r3, #0\nlimm.skipinv r0, #0xaaaaaaaa\nima16.skipinv r0, r1, r2.s8.lo, #0\nmov.skipinv pa0, r0",
+        expected: 0xffe0_ff90,
+    },
+    Probe {
+        name: "ima16 1 * r2.o8.lo: the byte - 128?",
+        code: "limm.skipinv r1, #0x10001\nlimm.skipinv r2, #0xf0e08890\nlimm.skipinv r3, #0\nlimm.skipinv r0, #0xaaaaaaaa\nima16.skipinv r0, r1, r2.o8.lo, #0\nmov.skipinv pa0, r0",
+        expected: 0x0060_0010,
+    },
+    Probe {
+        name: "ima16 0 * 0 + r2.u8.hi: c a byte",
+        code: "limm.skipinv r1, #0x10001\nlimm.skipinv r2, #0xf0e08890\nlimm.skipinv r3, #0\nlimm.skipinv r0, #0xaaaaaaaa\nima16.skipinv r0, r3, #0, r2.u8.hi\nmov.skipinv pa0, r0",
+        expected: 0x00f0_0088,
+    },
+    Probe {
+        name: "ima16 1 * #100.u8: an unsigned immediate",
+        code: "limm.skipinv r1, #0x10001\nlimm.skipinv r2, #0xf0e08890\nlimm.skipinv r3, #0\nlimm.skipinv r0, #0xaaaaaaaa\nima16.skipinv r0, r1, #100.u8, #0\nmov.skipinv pa0, r0",
+        expected: 0x0064_0064,
+    },
+    Probe {
+        name: "ima16 1 * #-1.s8: a signed immediate",
+        code: "limm.skipinv r1, #0x10001\nlimm.skipinv r2, #0xf0e08890\nlimm.skipinv r3, #0\nlimm.skipinv r0, #0xaaaaaaaa\nima16.skipinv r0, r1, #-1.s8, #0\nmov.skipinv pa0, r0",
+        expected: 0xffff_ffff,
     },
 ];
 

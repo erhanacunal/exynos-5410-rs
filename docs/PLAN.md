@@ -203,8 +203,11 @@ GPUs took teams years). Phases, each a stopping point:
    vertex program now reads whole.
    Done: `vmovc`/`vmovcu8`, the move on a test (2300 random ones agreed).
    Done: the integer byte formats (`ima16`'s b and c, `.u8 .s8 .o8` with the byte `.lo` or
-   `.hi`) and `imae`'s carry (`.cout`, `.cin`, `.i1`), agreed with libusc. Next: measure both
-   on the GPU (probes 60–70: which byte `.lo` is, what O8 is, the carry through i0 and i1).
+   `.hi`) and `imae`'s carry (`.cout`, `.cin`, `.i1`), agreed with libusc; measured on the
+   GPU (probes 60–70, 71 of 71): `.lo`/`.hi` each lane's low or high byte, `.s8`
+   sign-extended, `.o8` the byte − 128; the carry out of the 32-bit sum, back in as 1,
+   through i0 or i1. The assembler now covers what the compiler below needs; the rest
+   (`vmovc` on the GPU, `ima16`'s destination shift, flags-2 0x400) as it comes up.
 3. The compiler: a small shading language (or a Rust embedded one) to these instructions,
    with register allocation over temporaries and pairs; checked on the phone against the
    reference rasteriser as the hand-written programs were.

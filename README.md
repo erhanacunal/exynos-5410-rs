@@ -536,9 +536,12 @@ core 1 started in 269 us
   0x80004000), not in core 0's copy (0x812c: only the timer bit, its `EVENT_HOST_ENABLE` 0);
   reading there is safe once init script part 1 has run. Reading core 0's copy instead left
   the line up and the core stuck taking it.
-- With the MMU off (as in these tests) the buffers are written at their physical addresses;
-  through DRAM's uncached view at 0xc0000000 nothing arrives, as that view exists only in the
-  MMU's table.
+- With the MMU off (as in `gpu_test` and `gpu_uk_test`) the buffers are written at their
+  physical addresses; through DRAM's uncached view at 0xc0000000 nothing arrives, as that view
+  exists only in the MMU's table. `gpu_render_test` turns the MMU and caches on and reaches
+  the buffers through that view: the same renders, the source drawn and the framebuffer
+  cleared in 51 ms instead of 2.6 s, each scene's pixel check 1 to 2.4 s, the whole run 27 s
+  instead of minutes.
 
 `gpu_render_test` (phase G2, a render, `drivers::sgx_render`, [gpu-render.md](docs/gpu-render.md)):
 

@@ -114,6 +114,11 @@ struct Gpu {
 }
 
 fn main(_args: BootArgs) -> ! {
+    // The MMU and the caches: without them every instruction fetch and stack access goes to
+    // DRAM, and the checks of 2 million pixels took minutes. GPU memory stays out of the
+    // caches (sgx_mem reaches it through DRAM's uncached view; the page tables, the source and
+    // the framebuffer are cleaned out before the GPU reads them).
+    mmu::enable();
     Mct::new().start();
     println!("\n=== gpu_render_test ===");
 
@@ -378,6 +383,7 @@ fn channel_error(a: u32, b: u32) -> u32 {
 /// should show, its colour within 2 in each channel; elsewhere, the source's exactly.
 fn compare_scene(gpu: &Gpu, test: &scenes::Test) {
     let s = &gpu.surface;
+    let begin = Mct::new().micros();
     let (specs, count) = scenes::placed(test);
     let specs = &specs[..count];
     let (mut drawn, mut drawn_right, mut source, mut source_right, mut skipped) = (0u32, 0u32, 0u32, 0u32, 0u32);
@@ -429,8 +435,14 @@ fn compare_scene(gpu: &Gpu, test: &scenes::Test) {
         }
     }
     println!(
-        "scene: {} of {} triangle pixels right (worst channel error {}), {} of {} others the source's, {} on edges not checked",
-        drawn_right, drawn, worst, source_right, source, skipped
+        "scene: {} of {} triangle pixels right (worst channel error {}), {} of {} others the source's, {} on edges not checked ({} ms)",
+        drawn_right,
+        drawn,
+        worst,
+        source_right,
+        source,
+        skipped,
+        (Mct::new().micros() - begin) / 1000
     );
 }
 

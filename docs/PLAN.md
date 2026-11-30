@@ -189,6 +189,10 @@ GPUs took teams years). Phases, each a stopping point:
 
 ## Open items, smaller
 
+- `gpu_render_test` does not answer `r` (or anything on the UART) once it has printed its
+  done line, even after a clean run (2026-11-30, four times): the phone has to be restarted
+  by hand. Find where it waits (the key loop, the interrupts it left on).
+
 - GPU render: the render itself (5 ms for 1080 x 1920) is now almost all of a frame. Where it
   goes (the background object's copy of the whole source, the three cores' split) is the
   next thing to measure before G3.

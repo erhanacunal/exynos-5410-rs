@@ -714,6 +714,12 @@ core 1 started in 269 us
   products), then one pixel program from the colour (red and blue 255 − each by `isubu16`,
   green 3 × (green >> 2) by `imul16`, joined by a 32-bit `imae`): 489980 of 489980 pixels
   right, worst error 1. The animation: 206.5 frames a second one at a time.
+- The VDM reads past the end of its control stream: a stream with 84 bytes left in its page,
+  the next page unmapped, took a BIF fault at that page (the VDM, requestor 8), and every
+  kick after it was Busy. With 980 bytes left, none. Every stream now has 512 bytes mapped
+  after it, tested at the end of a page: no fault, all 45 scene checks pixel exact. The
+  fault seen with 64 pixel programs in the cache was at the page after the copy's stream;
+  64 programs alone run clean.
 
 `pmic_test`:
 

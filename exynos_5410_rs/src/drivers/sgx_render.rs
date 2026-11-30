@@ -1249,6 +1249,13 @@ pub struct Mesh<'a> {
     pub own: Option<OwnPixel>,
 }
 
+/// Bytes the VDM reads past the end of its control stream (the terminate), kept mapped after
+/// every stream (what they hold does not matter: it stops at the terminate). Measured: a stream with 84 bytes after it before an unmapped page took a BIF
+/// fault at that page (requestor 8, the VDM), and every kick after it was Busy; with 980, and
+/// with these 512 at the end of a page, none (docs/gpu-render.md). `libGLESv2` writes its streams
+/// into a circular buffer, whose rest is mapped.
+const VDM_READ_AHEAD: u32 = 512;
+
 /// What a frame's kick needs: its VDM control stream, and the [`Output`]'s values the kick
 /// names.
 pub struct Scene {
@@ -1752,7 +1759,9 @@ impl Scene {
         }
         stream[len..len + output.terminate.len()].copy_from_slice(&output.terminate);
         len += output.terminate.len();
-        let vdm = alloc.alloc_words(GENERAL_HEAP, &stream[..len], 16, sgx_mem::PLAIN)?;
+        // Mapped bytes after the stream for the VDM's read-ahead ([`VDM_READ_AHEAD`]).
+        let vdm = alloc.alloc(GENERAL_HEAP, 4 * len as u32 + VDM_READ_AHEAD, 16, sgx_mem::PLAIN)?;
+        vdm.write_words(0, &stream[..len]);
         Ok(Scene { vdm, pixel_event: output.pixel_event, spec_object: output.spec_object, meshes: meshes.len() })
     }
 }

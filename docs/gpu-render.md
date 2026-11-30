@@ -1008,7 +1008,24 @@ blue 0xff − each in the lanes of `isubu16` (against 0x00ff00ff), green 3 × (g
 `imul16`, joined by `imae.u32` (a 32-bit add). 489980 of 489980 triangle pixels right, worst
 channel error 1.
 
-With 16 programs of this kind at once in the cache (32 more pixel programs, 64 in all), the
-first render after `build` (the copy) took a BIF fault at 0x117da000 and every kick after it
-was Busy, on two runs; with 8 (56 in all) everything ran. Not investigated: a limit to find
-before the compiler makes programs freely.
+## The VDM reads past its stream
+
+With 16 more programs of this kind in the cache (64 pixel programs in all), the first render
+after `build` (the copy) took a BIF fault at 0x117da000 and every kick after it was Busy. It
+was not the program count: 32 more pixel programs again (64 in all) ran clean. The copy's
+scene is the last thing `build` packs into the general heap, and its VDM control stream (11
+words: the secondary update, the dummy states, the terminate) is then the last thing mapped
+there; 0x117da000 is the page after the one it ends in. The program cache takes no general
+heap memory, so how that experiment moved the stream is not known (its scenes, probably).
+
+Measured with the stream placed in its page by padding (the next page unmapped): at 0xfd0
+(ending at 0xffc) and at 0xf80 (84 bytes left), a fault at the next page on the master BIF,
+requestor 0x0008, type 1 (the VDM), then Busy; at 0xc00 (980 bytes left), none. So the VDM
+reads more than 84 bytes past the terminate and less than about 1 KiB. `libGLESv2` writes its
+streams into a circular buffer (`CBUF_CreateBuffer` adds no margin), so there is always mapped
+memory after its streams.
+
+`Scene::new` now allocates `VDM_READ_AHEAD` (512) bytes after every stream. Tested at the
+worst case, with the stream and those 512 bytes ending 4 bytes before an unmapped page (0x117dddd0):
+no fault, and every scene of the run pixel exact. The exact read-ahead (between 84 and 512
+bytes) was not measured: each faulting run hangs the phone until it is restarted by hand.

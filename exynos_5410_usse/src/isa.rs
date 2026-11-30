@@ -64,6 +64,8 @@ pub enum Op {
     Smp2dgrad,
     /// `smp3dgrad d, coord, state, grad, drc`: a sample with the gradients `grad` (the coordinates' derivatives in x and y).
     Smp3dgrad,
+    /// `wdf drc`: waits for the data a sample returns through the counter `drc`.
+    Wdf,
     /// `phas #a, #b`: a phase.
     Phas,
     /// `emitstate #a, #b`: emits the state (the MTE's).
@@ -93,7 +95,7 @@ pub enum Role {
 
 impl Op {
     /// All of them, in order.
-    pub const ALL: [Op; 31] = [
+    pub const ALL: [Op; 32] = [
         Op::Mov,
         Op::Limm,
         Op::Vmad,
@@ -122,6 +124,7 @@ impl Op {
         Op::Smp1dgrad,
         Op::Smp2dgrad,
         Op::Smp3dgrad,
+        Op::Wdf,
         Op::Phas,
         Op::Emitstate,
         Op::Emitvertex,
@@ -158,6 +161,7 @@ impl Op {
             Op::Smp1dgrad => "smp1dgrad",
             Op::Smp2dgrad => "smp2dgrad",
             Op::Smp3dgrad => "smp3dgrad",
+            Op::Wdf => "wdf",
             Op::Phas => "phas",
             Op::Emitstate => "emitstate",
             Op::Emitvertex => "emitvertex",
@@ -196,6 +200,7 @@ impl Op {
             | Op::Smp1dgrad
             | Op::Smp2dgrad
             | Op::Smp3dgrad => &[Dest, Src, Src, Src, Drc],
+            Op::Wdf => &[Drc],
             Op::Phas | Op::Emitstate | Op::Emitvertex => &[Imm, Imm],
         }
     }
@@ -417,13 +422,14 @@ pub struct Mods(pub u32);
 impl Mods {
     /// `.skipinv`: instances that are only padding do nothing.
     pub const SKIPINV: Mods = Mods(1 << 0);
-    /// `.end`: the program ends after this instruction.
-    pub const END: Mods = Mods(1 << 1);
+    /// `.f2`: `libusc`'s flags-1 bit 2, meaning unknown (once taken for the end, which on
+    /// this core it is not: measured, a pixel program that ends with it never ends).
+    pub const F2: Mods = Mods(1 << 1);
     /// `.nosched`: no task switch after it.
     pub const NOSCHED: Mods = Mods(1 << 2);
-    /// `.f17`: `libusc`'s flags-1 bit 17, meaning unknown; `libGLESv2`'s vertex programs end
-    /// with an `emitvertex.f17.freep`.
-    pub const F17: Mods = Mods(1 << 3);
+    /// `.end`: the program ends after this instruction (`libusc`'s flags-1 bit 17; the bit
+    /// `libGLESv2` sets on a program's last instruction, measured on the GPU).
+    pub const END: Mods = Mods(1 << 3);
     /// `.scale` (`vpck`): 0.0..1.0 to the integer range.
     pub const SCALE: Mods = Mods(1 << 4);
     /// `.f32` (`smp`): the sample returned as single-precision floats.
@@ -443,7 +449,7 @@ impl Mods {
     pub const NAMES: [(Mods, &'static str); 11] = [
         (Mods::SKIPINV, "skipinv"),
         (Mods::NOSCHED, "nosched"),
-        (Mods::F17, "f17"),
+        (Mods::F2, "f2"),
         (Mods::SCALE, "scale"),
         (Mods::F32, "f32"),
         (Mods::F16, "f16"),

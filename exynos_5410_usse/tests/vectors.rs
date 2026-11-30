@@ -83,7 +83,7 @@ fn first_programs() {
         [0xA01D_8002, 0x4080_0C3D]
     );
     assert_eq!(
-        words("vpcku8f32.skipinv.scale.end o0, pa0, pa2, xyzw"),
+        words("vpcku8f32.skipinv.scale.f2 o0, pa0, pa2, xyzw"),
         [0xA01D_8002, 0x4090_0C3D]
     );
     assert_eq!(
@@ -94,11 +94,14 @@ fn first_programs() {
         words("vpcku8f32.skipinv.scale pa1, pa6, r2, wzyx"),
         [0x8026_4383, 0x4080_0C3E]
     );
-    // The clear's emit (libGLESv2's words, which libusc's assembler gives too).
+    // The clear's emit (libGLESv2's words, which libusc's assembler gives too) and the
+    // end of its pixel program.
     assert_eq!(
-        words("emitvertex.f17.freep #0, #0"),
+        words("emitvertex.freep.end #0, #0"),
         [0xA020_0000, 0xFB27_5000]
     );
+    assert_eq!(words("mov.end o0, pa0"), [0xA000_0000, 0x5005_0009]);
+    assert_eq!(words("phas.end #0, #0"), [0xA000_0000, 0xFA4B_0000]);
 }
 
 #[test]

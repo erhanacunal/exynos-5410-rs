@@ -5,7 +5,7 @@
 //! ```
 //!
 //! - Predicate: `p0`, `p1`, `p2`, `p3`, `pn`, `!p0`, `!p1`, `!p2`.
-//! - Modifiers: `.skipinv`, `.end`, `.nosched`, `.f17`, `.scale`, `.f32`, `.f16`, `.data`,
+//! - Modifiers: `.skipinv`, `.end`, `.nosched`, `.f2`, `.scale`, `.f32`, `.f16`, `.data`,
 //!   `.info`, `.minpack`, `.freep`, `.rpt`*n*.
 //! - Registers: `r`*n* temporaries, `o`*n* outputs, `pa`*n* primary and `sa`*n* secondary
 //!   attributes, `c`*n* constants, `drc`*n*; `#`*v* an immediate (decimal, `0x` hexadecimal,

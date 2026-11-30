@@ -7,7 +7,15 @@
 //! pixels. Pixels within 2 of any triangle's edge are not checked, nor those where two depths
 //! are too close to call.
 
-use exynos_5410_rs::drivers::sgx_render::{Affine, ColourAffine, Compare, Depth, Shading, Triangle, Vertex, Viewport};
+use exynos_5410_rs::drivers::sgx_render::{Affine, ColourAffine, Compare, Depth, Shading, Surface, Triangle, Vertex, Viewport};
+
+/// The source pattern (`width` × `height`): red across, green down, blue squares of 64 pixels.
+pub fn pattern(x: u32, y: u32, width: u32, height: u32) -> u32 {
+    let r = x * 255 / width;
+    let g = y * 255 / height;
+    let b = if (x ^ y) & 0x40 != 0 { 0xFF } else { 0x20 };
+    r << 16 | g << 8 | b
+}
 
 /// The viewport the scenes that use one go through: not the whole screen, so that the
 /// transform shows.
@@ -32,6 +40,9 @@ pub struct Test {
     pub transform: Option<Affine>,
     /// A transform of the colour our own pixel program applies.
     pub colour: Option<ColourAffine>,
+    /// Whether the triangles sample the source (our own pixel program, `smp2d`), at the
+    /// coordinates their corner colours carry (red u, green v, in 1/255).
+    pub texture: bool,
 }
 
 /// Every channel as it is.
@@ -60,13 +71,18 @@ const FAR: [(f32, f32, f32, u32); 3] = [(880.0, 420.0, 0.5, BLUE), (900.0, 1400.
 /// so that the two intersect along a line.
 const TILTED: [(f32, f32, f32, u32); 3] = [(880.0, 420.0, -0.8, BLUE), (900.0, 1400.0, 0.8, BLUE), (150.0, 950.0, 0.0, BLUE)];
 
-pub const TESTS: [Test; 11] = [
+/// The red, green and blue triangle's corners with texture coordinates that mirror the source
+/// left to right: u = 1 − x / 1080, v = y / 1920, in 1/255.
+const MIRRORED: [(f32, f32, f32, u32); 3] = [(540.0, 400.0, 0.0, 128 | 53 << 8), (950.0, 1450.0, 0.0, 31 | 193 << 8), (130.0, 1450.0, 0.0, 224 | 193 << 8)];
+
+pub const TESTS: [Test; 13] = [
     Test {
         name: "flat, pixels",
         viewport: false,
         triangles: &[Spec { corners: RGB, shading: Shading::Flat, depth: Depth::OFF }],
         transform: None,
         colour: None,
+        texture: false,
     },
     Test {
         name: "Gouraud, pixels",
@@ -74,6 +90,7 @@ pub const TESTS: [Test; 11] = [
         triangles: &[Spec { corners: RGB, shading: Shading::Gouraud, depth: Depth::OFF }],
         transform: None,
         colour: None,
+        texture: false,
     },
     Test {
         name: "Gouraud, viewport",
@@ -81,6 +98,7 @@ pub const TESTS: [Test; 11] = [
         triangles: &[Spec { corners: RGB, shading: Shading::Gouraud, depth: Depth::OFF }],
         transform: None,
         colour: None,
+        texture: false,
     },
     Test {
         name: "near then far, no depth test (the far one on top)",
@@ -91,6 +109,7 @@ pub const TESTS: [Test; 11] = [
         ],
         transform: None,
         colour: None,
+        texture: false,
     },
     Test {
         name: "near then far, depth less (the near one on top)",
@@ -101,6 +120,7 @@ pub const TESTS: [Test; 11] = [
         ],
         transform: None,
         colour: None,
+        texture: false,
     },
     Test {
         name: "intersecting, depth less",
@@ -111,6 +131,7 @@ pub const TESTS: [Test; 11] = [
         ],
         transform: None,
         colour: None,
+        texture: false,
     },
     Test {
         name: "our vertex program: Gouraud, turned 30 degrees and scaled 0.7",
@@ -118,6 +139,7 @@ pub const TESTS: [Test; 11] = [
         triangles: &[Spec { corners: RGB, shading: Shading::Gouraud, depth: Depth::OFF }],
         transform: Some(TURN),
         colour: None,
+        texture: false,
     },
     Test {
         name: "our vertex program: intersecting, depth less, turned -20 degrees and scaled 0.9",
@@ -128,6 +150,7 @@ pub const TESTS: [Test; 11] = [
         ],
         transform: Some(TILT),
         colour: None,
+        texture: false,
     },
     Test {
         name: "our pixel program: Gouraud through floats, unchanged",
@@ -135,6 +158,7 @@ pub const TESTS: [Test; 11] = [
         triangles: &[Spec { corners: RGB, shading: Shading::Gouraud, depth: Depth::OFF }],
         transform: None,
         colour: Some(IDENTITY),
+        texture: false,
     },
     Test {
         name: "our pixel and vertex programs: Gouraud graded, turned 30 degrees",
@@ -142,6 +166,7 @@ pub const TESTS: [Test; 11] = [
         triangles: &[Spec { corners: RGB, shading: Shading::Gouraud, depth: Depth::OFF }],
         transform: Some(TURN),
         colour: Some(GRADE),
+        texture: false,
     },
     Test {
         name: "our pixel program: intersecting, depth less, inverted",
@@ -152,13 +177,30 @@ pub const TESTS: [Test; 11] = [
         ],
         transform: None,
         colour: Some(INVERT),
+        texture: false,
+    },
+    Test {
+        name: "our texture sample: the source mirrored",
+        viewport: true,
+        triangles: &[Spec { corners: MIRRORED, shading: Shading::Gouraud, depth: Depth::OFF }],
+        transform: None,
+        colour: None,
+        texture: true,
+    },
+    Test {
+        name: "our texture sample and vertex program: the source mirrored, turned 30 degrees",
+        viewport: true,
+        triangles: &[Spec { corners: MIRRORED, shading: Shading::Gouraud, depth: Depth::OFF }],
+        transform: Some(TURN),
+        colour: None,
+        texture: true,
     },
 ];
 
 /// The GPU's triangles for `test`: positions in pixels (depth as a window depth, 0.5 + z / 2,
 /// which the clear's MTE state takes as it is), or normalised device coordinates through
-/// [`VIEWPORT`].
-pub fn triangles(test: &Test) -> ([Triangle; 2], usize) {
+/// [`VIEWPORT`]; `source` the surface a textured test samples.
+pub fn triangles(test: &Test, source: &Surface) -> ([Triangle; 2], usize) {
     let none = Triangle {
         vertices: [Vertex { x: 0.0, y: 0.0, z: 0.0, colour: 0 }; 3],
         shading: Shading::Flat,
@@ -166,6 +208,7 @@ pub fn triangles(test: &Test) -> ([Triangle; 2], usize) {
         depth: Depth::OFF,
         transform: None,
         colour: None,
+        texture: None,
     };
     let mut out = [none; 2];
     for (slot, spec) in out.iter_mut().zip(test.triangles) {
@@ -184,6 +227,7 @@ pub fn triangles(test: &Test) -> ([Triangle; 2], usize) {
             depth: spec.depth,
             transform: test.transform,
             colour: test.colour,
+            texture: test.texture.then_some(*source),
         };
     }
     (out, test.triangles.len())
@@ -211,12 +255,11 @@ fn window_depth(z: f32) -> f32 {
     VIEWPORT.near + (1.0 + z) * (VIEWPORT.far - VIEWPORT.near) * 0.5
 }
 
-/// A square root without `std` (Newton's method; enough for edge lengths).
+/// A square root without `std`: the VFP's.
 fn sqrt(v: f32) -> f32 {
-    let mut r = if v > 1.0 { v } else { 1.0 };
-    for _ in 0..20 {
-        r = 0.5 * (r + v / r);
-    }
+    let r: f32;
+    // SAFETY: an arithmetic instruction, no memory or flags touched.
+    unsafe { core::arch::asm!("vsqrt.f32 {0}, {1}", out(sreg) r, in(sreg) v, options(pure, nomem, nostack, preserves_flags)) };
     r
 }
 
@@ -247,8 +290,10 @@ fn weights(c: &[(f32, f32, f32, u32); 3], x: f32, y: f32) -> [f32; 3] {
 
 /// The colour of `spec` at (`x`, `y`), 0xRRGGBB as the framebuffer holds it: the first
 /// corner's when flat, the corners blended by weight with Gouraud; then `grade` applied in
-/// 0.0..1.0 and clamped.
-fn colour(spec: &Spec, grade: Option<&ColourAffine>, x: f32, y: f32) -> u32 {
+/// 0.0..1.0 and clamped. With `texture` (the source's size), the source's pattern where the
+/// blended red and green point, or `None` within 1.5 texels of a blue square's edge (where
+/// the filter decides).
+fn colour(spec: &Spec, grade: Option<&ColourAffine>, texture: Option<(u32, u32)>, x: f32, y: f32) -> Option<u32> {
     let w = match spec.shading {
         Shading::Flat => [1.0, 0.0, 0.0],
         Shading::Gouraud => weights(&spec.corners, x, y),
@@ -259,13 +304,25 @@ fn colour(spec: &Spec, grade: Option<&ColourAffine>, x: f32, y: f32) -> u32 {
             *o += w * ((corner.3 >> (8 * i)) & 0xFF) as f32;
         }
     }
+    if let Some((width, height)) = texture {
+        let (u, v) = (out[0] / 255.0 * width as f32, out[1] / 255.0 * height as f32);
+        let edge = |t: f32| {
+            let m = t % 64.0;
+            m < 1.5 || m > 62.5
+        };
+        if edge(u) || edge(v) {
+            return None;
+        }
+        let (u, v) = ((u as u32).min(width - 1), (v as u32).min(height - 1));
+        return Some(pattern(u, v, width, height));
+    }
     if let Some(g) = grade {
         for (i, o) in out.iter_mut().enumerate() {
             *o = (g.scale[i] * (*o / 255.0) + g.bias[i]).clamp(0.0, 1.0) * 255.0;
         }
     }
     let [r, g, b] = out.map(|v| (v + 0.5).clamp(0.0, 255.0) as u32);
-    r << 16 | g << 8 | b
+    Some(r << 16 | g << 8 | b)
 }
 
 fn passes(compare: Compare, depth: f32, there: f32) -> bool {
@@ -283,8 +340,9 @@ fn passes(compare: Compare, depth: f32, there: f32) -> bool {
 
 /// What pixel (`x`, `y`) should be after drawing `specs` (as [`placed`] gives them):
 /// `Some(Some(colour))` a triangle's, `Some(None)` the source's, `None` not checked (near an
-/// edge, or two depths within 0.002), with `grade` the test's colour transform.
-pub fn expected(specs: &[Spec], grade: Option<&ColourAffine>, x: f32, y: f32) -> Option<Option<u32>> {
+/// edge, or two depths within 0.002), with `grade` the test's colour transform and `texture`
+/// the source's size if the triangles sample it.
+pub fn expected(specs: &[Spec], grade: Option<&ColourAffine>, texture: Option<(u32, u32)>, x: f32, y: f32) -> Option<Option<u32>> {
     let mut depth = 1.0; // ISPBgObjDepth: what the background object leaves
     let mut shown = None;
     for spec in specs {
@@ -301,7 +359,7 @@ pub fn expected(specs: &[Spec], grade: Option<&ColourAffine>, x: f32, y: f32) ->
             return None;
         }
         if passes(spec.depth.compare, z, depth) {
-            shown = Some(colour(spec, grade, x, y));
+            shown = Some(colour(spec, grade, texture, x, y)?);
             if spec.depth.write {
                 depth = z;
             }

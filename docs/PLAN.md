@@ -145,6 +145,8 @@ GPUs took teams years). Phases, each a stopping point:
    assembled from text.
    Done: the texture samples' bias, replace and gradient forms, their result and coordinate
    formats, data and info together (31 instructions, 100000 more random ones agreed).
+   Done: `wdf`, and a texture sampled by our own pixel program on the GPU (the TAG state in
+   secondary attributes); `.end` corrected to the bit the GPU ends on.
 2. Next, as the work needs them, each through `usse diff`: the instruction test and predicates (`setp`),
    branches and labels, the integer and bitwise instructions, the other packs and unpacks,
    dual issue; a disassembler (decode by the same tables, checked by round trips).

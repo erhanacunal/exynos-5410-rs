@@ -543,10 +543,15 @@ byte 0 up) with its float flag 0x100000: 0x0fd0a00f Gouraud, 0x03d0a00f flat. Th
   `vmad` and `vpck` alike.
 
 The temporaries go in the pixel PDS program's task control word as for a vertex program.
-The primary attributes and temporaries also set the DMS info in the MTE state's PDS words
-(`CalculatePixelDMSInfo`, run under the emulator with 0x8c0 attribute registers): `((P + T +
-3) >> 2) << 27 | 0x18000` without secondaries, so 0x08018000 for the clear (P + T up to 4)
-and 0x20018000 for 4 primaries and 12 temporaries.
+The primary attributes *P*, temporaries *T* and secondary attributes *S* also set the DMS
+info in the MTE state's PDS words (`CalculatePixelDMSInfo`, ported as it is to `pixel_dms`
+and checked against the blob under the emulator over 14400 combinations, with 0x8c0 attribute
+registers): the pixel's registers ((*P* + *T* + 3) & ~3) / 4 at bit 27, the pixels a USSE task
+takes at bit 22 (16 as 0), (*S* + 31) / 32 at bit 17, the blocks those pixels go in − 1 at bit
+15. 0x08018000 for the clear, 0x21818000 for 4 primaries and 12 temporaries, 0x08038000 for
+the texture program below. (The first port of this, `((P + T + 3) >> 2) << 27 | 0x18000`,
+came from a run where the emulator's integer division was a stub that returned its
+dividend: bits 22–26 were always 0, 16 pixels a task, which the colour program ran with.)
 
 The program (`colour_pixel_code`): the scale and bias by `limm` into r0..r7, `vmad r8.xy,
 pa0, r0, r4` and `vmad r10.xy, pa2, r2, r6`, `vpcku8f32.scale pa0, r8, r10`, then the clear's
@@ -554,3 +559,36 @@ pa0, r0, r4` and `vmad r10.xy, pa2, r2, r6`, `vpcku8f32.scale pa0, r8, r10`, the
 unchanged (as the 8-bit path, worst error 1), each channel graded differently together with
 our vertex program's 30° turn, and the intersecting depth pair inverted: every checked pixel
 right, 6.5 ms.
+
+## A texture sample of our own
+
+The USSE samples a texture itself (a dependent read) with `smp2d d, coord, state, drc`: the
+coordinates a pair of floats, the state four TAG words in registers, the texel back through a
+data-return counter that `wdf` waits on. `libGLESv2` puts those words in the secondary
+attributes (`WritePDSUSEShaderSAProgram`): each TAG word ANDed with `auMask` and ORed with
+`auWord` from the shader patcher (`CreateHWShader`), which change only the chunk format
+(word 1 bits 24–28), the extended format (word 0 bit 31), the swizzle (word 3 bits 28–30)
+and normalisation to float (word 3 bit 31). For a 32-bit texel returned as it is, the
+background object's TAG words serve unchanged.
+
+- **The secondary program** writes the words with the PDS's direct attribute writes
+  (`PDSGenerateStaticPixelShaderSAProgram`, run under the emulator, four words at offset 0
+  and the dummy USSE kick): data *U*(dummy), 0, 0, 0, then each word with its register << 8
+  (t0, 0x000, t1, 0x100, t2, 0x200, t3, 0x300); code 0x070001a5 0x070581a6 0x07601b06
+  0x070981a6 0x07602b06 0xaf000000; 48 bytes of data. It replaces the dummy secondary in the
+  MTE state's PDS words, and the DMS info counts 4 secondaries (`pixel_dms(4, 0, 4)`).
+- **The pixel program**: `phas`, `smp2d.skipinv pa0, pa0, sa0, drc0`, `wdf drc0`, the clear's
+  `mov o0, pa0`. The coordinates come from the colour iterator as floats (0x0fd0a00f): the
+  vertex colour's red and green bytes, 0 to 255 for 0.0 to 1.0, so the vertex side is
+  unchanged.
+- **The end of a program** is bit 18 of the last instruction's second word, what
+  `libGLESv2` ORs into a compiled shader's last instruction (0x40000, `SetupUSEFragmentShader`)
+  and what `libusc` sets for its flags-1 bit 17. Measured: the same program ending with
+  `libusc`'s bit 2 instead (bit 20, which the assembler first took for the end) never ends;
+  the TA completes, the 3D pass does not, and the next kick finds the GPU stuck.
+
+Measured: the source mirrored left to right onto the red, green and blue triangle, and the
+same turned 30° by our vertex program (the texture turns with it): every checked pixel the
+source's texel where the interpolated coordinates point, worst error 1 per channel (pixels
+within 1.5 texels of the pattern's blue squares' edges not checked: the filter is not known),
+6.3 ms a render.

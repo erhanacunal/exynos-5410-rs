@@ -59,16 +59,23 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
         | Op::Smp1dgrad
         | Op::Smp2dgrad
         | Op::Smp3dgrad => smp(i),
+        Op::Wdf => {
+            only(i, Mods::NOSCHED, Preds::None, 0)?;
+            if a[0].bank != Bank::Drc || a[0].num > 1 {
+                return at(0, err("drc0 or drc1"));
+            }
+            Ok([0, 0xF920_0000 | flag(i, Mods::NOSCHED, 11) | a[0].num])
+        }
         Op::Phas => {
-            only(i, Mods::NOSCHED.with(Mods::F17), Preds::None, 0)?;
+            only(i, Mods::NOSCHED.with(Mods::END), Preds::None, 0)?;
             let (x, y) = (at(0, imm(&a[0], 7))?, at(1, imm(&a[1], 7))?);
-            let w1 = 0xFA40_0000 | 3 << 16 | flag(i, Mods::NOSCHED, 11) | flag(i, Mods::F17, 19);
+            let w1 = 0xFA40_0000 | 3 << 16 | flag(i, Mods::NOSCHED, 11) | flag(i, Mods::END, 19);
             Ok([0xA000_0000 | x << 7 | y, w1])
         }
         Op::Emitstate | Op::Emitvertex => {
             only(
                 i,
-                Mods::NOSCHED.with(Mods::F17).with(Mods::FREEP),
+                Mods::NOSCHED.with(Mods::END).with(Mods::FREEP),
                 Preds::None,
                 0,
             )?;
@@ -83,7 +90,7 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
                 | 3 << 16
                 | vertex << 12
                 | flag(i, Mods::NOSCHED, 11)
-                | flag(i, Mods::F17, 18)
+                | flag(i, Mods::END, 18)
                 | x;
             Ok([0xA000_0000 | y | flag(i, Mods::FREEP, 21), w1])
         }
@@ -232,9 +239,9 @@ fn mov(i: &Inst) -> R<[u32; 2]> {
     only(
         i,
         Mods::SKIPINV
-            .with(Mods::END)
+            .with(Mods::F2)
             .with(Mods::NOSCHED)
-            .with(Mods::F17),
+            .with(Mods::END),
         Preds::Long,
         16,
     )?;
@@ -257,8 +264,8 @@ fn mov(i: &Inst) -> R<[u32; 2]> {
         | pred(i.pred, Preds::Long)? << 24
         | flag(i, Mods::SKIPINV, 23)
         | flag(i, Mods::NOSCHED, 22)
-        | flag(i, Mods::END, 20)
-        | flag(i, Mods::F17, 18)
+        | flag(i, Mods::F2, 20)
+        | flag(i, Mods::END, 18)
         | rpt
         | s1
         | db;
@@ -268,7 +275,7 @@ fn mov(i: &Inst) -> R<[u32; 2]> {
 fn limm(i: &Inst) -> R<[u32; 2]> {
     only(
         i,
-        Mods::SKIPINV.with(Mods::NOSCHED).with(Mods::F17),
+        Mods::SKIPINV.with(Mods::NOSCHED).with(Mods::END),
         Preds::Long,
         0,
     )?;
@@ -283,7 +290,7 @@ fn limm(i: &Inst) -> R<[u32; 2]> {
     let w1 = 0xFC20_0000
         | flag(i, Mods::SKIPINV, 23)
         | flag(i, Mods::NOSCHED, 22)
-        | flag(i, Mods::F17, 18)
+        | flag(i, Mods::END, 18)
         | (v >> 30) << 16
         | (v >> 26 & 0xF) << 12
         | pred(i.pred, Preds::Long)? << 9
@@ -342,7 +349,7 @@ fn vec_mask(d: &Operand) -> R<u32> {
 fn vmad(i: &Inst) -> R<[u32; 2]> {
     only(
         i,
-        Mods::SKIPINV.with(Mods::END).with(Mods::NOSCHED),
+        Mods::SKIPINV.with(Mods::F2).with(Mods::NOSCHED),
         Preds::Short,
         0,
     )?;
@@ -370,7 +377,7 @@ fn vmad(i: &Inst) -> R<[u32; 2]> {
     let w1 = pred(i.pred, Preds::Short)? << 24
         | flag(i, Mods::SKIPINV, 23)
         | (sa >> 2) << 21
-        | flag(i, Mods::END, 20)
+        | flag(i, Mods::F2, 20)
         | (a.abs as u32) << 18
         | b1
         | c1
@@ -390,7 +397,7 @@ fn vmad(i: &Inst) -> R<[u32; 2]> {
 fn vec2(i: &Inst) -> R<[u32; 2]> {
     only(
         i,
-        Mods::SKIPINV.with(Mods::END).with(Mods::NOSCHED),
+        Mods::SKIPINV.with(Mods::F2).with(Mods::NOSCHED),
         Preds::Vector,
         0,
     )?;
@@ -438,7 +445,7 @@ fn vec2(i: &Inst) -> R<[u32; 2]> {
         | pred(i.pred, Preds::Vector)? << 24
         | flag(i, Mods::SKIPINV, 23)
         | (l3 >> 1) << 21
-        | flag(i, Mods::END, 20)
+        | flag(i, Mods::F2, 20)
         | (l3 & 1) << 18
         | a1
         | b1
@@ -457,9 +464,9 @@ fn vcomplex(i: &Inst) -> R<[u32; 2]> {
     only(
         i,
         Mods::SKIPINV
-            .with(Mods::END)
+            .with(Mods::F2)
             .with(Mods::NOSCHED)
-            .with(Mods::F17),
+            .with(Mods::END),
         Preds::Long,
         16,
     )?;
@@ -487,8 +494,8 @@ fn vcomplex(i: &Inst) -> R<[u32; 2]> {
     let w1 = 0x3000_0000
         | pred(i.pred, Preds::Long)? << 24
         | flag(i, Mods::SKIPINV, 23)
-        | flag(i, Mods::END, 20)
-        | flag(i, Mods::F17, 18)
+        | flag(i, Mods::F2, 20)
+        | flag(i, Mods::END, 18)
         | s1
         | rpt
         | flag(i, Mods::NOSCHED, 11)
@@ -504,10 +511,10 @@ fn vpck(i: &Inst) -> R<[u32; 2]> {
     only(
         i,
         Mods::SKIPINV
-            .with(Mods::END)
+            .with(Mods::F2)
             .with(Mods::NOSCHED)
             .with(Mods::SCALE)
-            .with(Mods::F17),
+            .with(Mods::END),
         Preds::Long,
         16,
     )?;
@@ -572,8 +579,8 @@ fn vpck(i: &Inst) -> R<[u32; 2]> {
         | pred(i.pred, Preds::Long)? << 24
         | flag(i, Mods::SKIPINV, 23)
         | flag(i, Mods::NOSCHED, 22)
-        | flag(i, Mods::END, 20)
-        | flag(i, Mods::F17, 18)
+        | flag(i, Mods::F2, 20)
+        | flag(i, Mods::END, 18)
         | a1
         | b1
         | rpt
@@ -585,7 +592,7 @@ fn vpck(i: &Inst) -> R<[u32; 2]> {
 
 fn smp(i: &Inst) -> R<[u32; 2]> {
     let mods = Mods::SKIPINV
-        .with(Mods::END)
+        .with(Mods::F2)
         .with(Mods::NOSCHED)
         .with(Mods::F32)
         .with(Mods::F16)
@@ -660,7 +667,7 @@ fn smp(i: &Inst) -> R<[u32; 2]> {
         | pred(i.pred, Preds::Long)? << 24
         | flag(i, Mods::SKIPINV, 23)
         | flag(i, Mods::NOSCHED, 22)
-        | flag(i, Mods::END, 20)
+        | flag(i, Mods::F2, 20)
         | flag(i, Mods::MINPACK, 19)
         | rpt
         | s1

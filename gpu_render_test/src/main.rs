@@ -101,14 +101,6 @@ fn on_gpu(_id: u16) {
 const TA_DONE: u32 = 0x7A00_0001;
 const RENDER_DONE: u32 = 0x3D00_0001;
 
-/// The source pattern: red across, green down, blue squares of 64 pixels.
-fn pattern(x: u32, y: u32, width: u32, height: u32) -> u32 {
-    let r = x * 255 / width;
-    let g = y * 255 / height;
-    let b = if (x ^ y) & 0x40 != 0 { 0xFF } else { 0x20 };
-    r << 16 | g << 8 | b
-}
-
 struct Gpu {
     uk: Microkernel,
     context: RenderContext,
@@ -263,7 +255,7 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer) -
     let scene = Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT, &[]).map_err(|_| "scene")?;
     let mut triangles = [const { None }; scenes::TESTS.len()];
     for (slot, test) in triangles.iter_mut().zip(scenes::TESTS.iter()) {
-        let (list, count) = scenes::triangles(test);
+        let (list, count) = scenes::triangles(test, &source_surface);
         *slot = Some(Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT, &list[..count]).map_err(|_| "triangle scene")?);
     }
     let triangles = triangles.map(|scene| scene.expect("built"));
@@ -298,7 +290,7 @@ fn render(gpu: &Gpu, triangle: Option<usize>) {
         let line = (gpu.source.pa + y * s.stride) as *mut u32;
         for x in 0..s.width {
             // SAFETY: inside the source buffer, which is GPU memory only this code writes.
-            unsafe { line.add(x as usize).write_volatile(pattern(x, y, s.width, s.height)) };
+            unsafe { line.add(x as usize).write_volatile(scenes::pattern(x, y, s.width, s.height)) };
         }
     }
     mmu::clean_dcache_range(gpu.source.pa as usize, gpu.source.size as usize);
@@ -396,7 +388,8 @@ fn compare_scene(gpu: &Gpu, test: &scenes::Test) {
             let offset = y * s.stride + 4 * x;
             let got = gpu.destination.read(offset) & 0x00FF_FFFF;
             let want = gpu.source.read(offset) & 0x00FF_FFFF;
-            let wrong = match scenes::expected(specs, test.colour.as_ref(), x as f32 + 0.5, y as f32 + 0.5) {
+            let texture = test.texture.then_some((s.width, s.height));
+            let wrong = match scenes::expected(specs, test.colour.as_ref(), texture, x as f32 + 0.5, y as f32 + 0.5) {
                 None => {
                     skipped += 1;
                     None

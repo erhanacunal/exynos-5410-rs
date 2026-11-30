@@ -22,7 +22,8 @@ pub struct UseInst {
 /// `USEASM_OPFLAGS1_*`.
 pub mod flags1 {
     pub const SKIPINVALID: u32 = 1 << 0;
-    pub const END: u32 = 1 << 2;
+    /// Meaning unknown (`.f2`).
+    pub const BIT2: u32 = 1 << 2;
     pub const NOSCHED: u32 = 1 << 3;
     /// The repeat count, 0..16 (0 and 1 the same but for `smp`).
     pub const REPEAT_SHIFT: u32 = 4;
@@ -30,8 +31,8 @@ pub mod flags1 {
     pub const MASK_SHIFT: u32 = 9;
     /// `USEASM_PRED_*`.
     pub const PRED_SHIFT: u32 = 13;
-    /// Meaning unknown (`.f17`).
-    pub const BIT17: u32 = 1 << 17;
+    /// The end of the program (`.end`).
+    pub const END: u32 = 1 << 17;
 }
 
 /// `USEASM_OPFLAGS2_*`.
@@ -112,6 +113,7 @@ impl Op {
             Op::Smp1dgrad => 120,
             Op::Smp2dgrad => 121,
             Op::Smp3dgrad => 122,
+            Op::Wdf => 154,
             Op::Phas => 216,
             Op::Emitstate => 159,
             Op::Emitvertex => 160,
@@ -193,9 +195,9 @@ pub fn lower(i: &Inst) -> UseInst {
         }
     }
     u.flags1 = set(m.has(Mods::SKIPINV), flags1::SKIPINVALID)
-        | set(m.has(Mods::END), flags1::END)
+        | set(m.has(Mods::F2), flags1::BIT2)
         | set(m.has(Mods::NOSCHED), flags1::NOSCHED)
-        | set(m.has(Mods::F17), flags1::BIT17)
+        | set(m.has(Mods::END), flags1::END)
         | (i.repeat as u32) << flags1::REPEAT_SHIFT
         | mask << flags1::MASK_SHIFT
         | i.pred.useasm() << flags1::PRED_SHIFT;

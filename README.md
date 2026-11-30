@@ -592,10 +592,17 @@ core 1 started in 269 us
   `libusc`); its temporaries in the pixel PDS task control and the MTE state's DMS info.
   Unchanged, graded channel by channel together with our vertex program, and inverted over
   the depth test: every checked pixel as the reference rasteriser has it.
-- The assembler (`exynos_5410_usse`, on the host, no phone): 31 instructions (`mov`, `limm`,
+- A texture sample of our own: the pixel program samples the source with `smp2d` and waits
+  with `wdf`, the TAG state put in secondary attributes by a PDS program of direct writes,
+  the coordinates carried by the vertex colour. The source mirrored onto a triangle, and
+  turned 30° with it by our vertex program: every checked pixel the right texel (worst error
+  1), 6.3 ms a render. The end of a USSE program is `libusc`'s flags-1 bit 17, not bit 2 as
+  first named (a program ending with bit 2 hangs the 3D pass). The pixel DMS info is now
+  `CalculatePixelDMSInfo` ported as it is.
+- The assembler (`exynos_5410_usse`, on the host, no phone): 32 instructions (`mov`, `limm`,
   `vmad`, the two-source vector ones, `vrcp`/`vrsq`/`vlog`/`vexp`, `vpcku8f32`, the texture
   samples `smp1d/2d/3d` with their bias, replace and gradient forms and F16/C10 coordinates,
-  `phas`, `emitstate`, `emitvertex`) with predicates, modifiers, swizzles and repeats.
+  `wdf`, `phas`, `emitstate`, `emitvertex`) with predicates, modifiers, swizzles and repeats.
   Over 100000 random instructions per check through it and through `libusc`'s assembler:
   every one both accept encodes to the same words, none it accepts is rejected there, and
   each prints and parses back to itself. The two GPU programs above are now assembled from

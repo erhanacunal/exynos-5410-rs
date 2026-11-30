@@ -163,8 +163,8 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
     for (m, _) in Mods::NAMES {
         let p = match m {
             Mods::SKIPINV => 50,
-            Mods::END => 15,
-            Mods::NOSCHED | Mods::F17 => 10,
+            Mods::F2 => 15,
+            Mods::NOSCHED | Mods::END => 10,
             Mods::SCALE if op == Op::Vpcku8f32 => 50,
             Mods::F32 | Mods::F16 | Mods::DATA | Mods::INFO | Mods::MINPACK if is_smp(op) => 20,
             Mods::FREEP if matches!(op, Op::Emitstate | Op::Emitvertex) => 30,

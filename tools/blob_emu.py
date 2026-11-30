@@ -116,6 +116,14 @@ class Lib:
             uc.mem_write(r[0], bytes([r[1] & 0xFF]) * r[2])
         elif name in ("memcpy", "memmove"):
             uc.mem_write(r[0], bytes(uc.mem_read(r[1], r[2])))
+        elif name in ("__aeabi_uidiv", "__aeabi_uidivmod") and r[1]:
+            uc.reg_write(UC_ARM_REG_R0, r[0] // r[1])
+            uc.reg_write(UC_ARM_REG_R1, r[0] % r[1])
+        elif name in ("__aeabi_idiv", "__aeabi_idivmod") and r[1]:
+            a, b = (x - (1 << 32) if x >> 31 else x for x in (r[0], r[1]))
+            q = abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)
+            uc.reg_write(UC_ARM_REG_R0, q & 0xFFFFFFFF)
+            uc.reg_write(UC_ARM_REG_R1, (a - q * b) & 0xFFFFFFFF)
         elif not self.quiet:
             print("  [import called: %s]" % name, file=sys.stderr)
 

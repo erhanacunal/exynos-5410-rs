@@ -618,6 +618,10 @@ pub struct Triangle {
     /// A transform of the colour, done by a pixel program of this code's own (see
     /// [`colour_pixel_code`]); without one, the clear's, which writes it as it is iterated.
     pub colour: Option<ColourAffine>,
+    /// A surface sampled by the pixel program ([`TEXTURE_PIXEL_CORE`]) at the coordinates the
+    /// vertex colours carry: byte 0 (red) u, byte 1 (green) v, 0 to 255 for 0.0 to 1.0 across
+    /// the surface, interpolated between the vertices. It takes the place of `colour`.
+    pub texture: Option<Surface>,
 }
 
 /// A transform of each pixel's colour, in 0.0..1.0 per channel (red, green, blue, alpha):
@@ -659,6 +663,46 @@ pub fn colour_pixel_code(c: &ColourAffine) -> [u32; 26] {
     assemble_into(COLOUR_PIXEL_CORE, &mut code[18..24]);
     code[24..].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
     code
+}
+
+/// The temporaries [`TEXTURE_PIXEL_CORE`] uses: none, the texel goes back over the
+/// coordinates.
+const TEXTURE_TEMPS: u32 = 0;
+
+/// The pixel program of a [`Triangle`] with a texture after `phas`, assembled by [`usse`]:
+/// the FPU iterator leaves the colour as four floats in pa0..pa3, red and green the
+/// coordinates; the secondary program ([`texture_secondary_program`]) has put the TAG state
+/// in sa0..sa3. The texel comes back through data-return counter 0 as the surface packs it
+/// (the TAG words as the background object's, which a sample from USSE takes as they are).
+pub const TEXTURE_PIXEL_CORE: &str = "
+    smp2d.skipinv pa0, pa0, sa0, drc0
+    wdf drc0
+";
+
+/// `phas`, [`TEXTURE_PIXEL_CORE`], then the clear's `mov o0, pa0`, which ends the program
+/// (`libGLESv2`'s words; `libusc`'s `mov.skipinv.end` differs from them in bit 21 of the
+/// second word and has not been run).
+fn texture_pixel_code() -> [u32; 8] {
+    let mut code = [0; 8];
+    code[..2].copy_from_slice(&PHAS);
+    assemble_into(TEXTURE_PIXEL_CORE, &mut code[2..6]);
+    code[6..].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
+    code
+}
+
+/// The secondary pixel PDS program that writes the four `words` into secondary attributes
+/// sa0..sa3 and starts the USSE program at `code` (`PDSGenerateStaticPixelShaderSAProgram`
+/// with four DAW words at offset 0 and a USE kick, run under an emulator: the data is the
+/// task control, then each word and its register << 8). Returns the program and its data
+/// size in bytes.
+fn texture_secondary_program(code: u32, words: &[u32; 4]) -> ([u32; 18], u32) {
+    #[rustfmt::skip]
+    let program = [
+        code, 0, 0, 0,
+        words[0], 0x000, words[1], 0x100, words[2], 0x200, words[3], 0x300,
+        0x0700_01A5, 0x0705_81A6, 0x0760_1B06, 0x0709_81A6, 0x0760_2B06, 0xAF00_0000,
+    ];
+    (program, 48)
 }
 
 /// `limm.skipinv r<n>, #v`.
@@ -833,16 +877,55 @@ pub struct Scene {
     pub triangles: usize,
 }
 
+/// The USSE attribute registers of the core (`ui32NumUSEAttributeRegisters`,
+/// docs/gpu-srvinit.md).
+const ATTRIBUTE_REGISTERS: u32 = 0x8C0;
+
+/// `CalculatePixelDMSInfo` for a pixel program with `primaries` primary attributes,
+/// `temps` temporaries and `secondaries` secondary attributes, one sample a pixel, no extra
+/// output buffers: `libGLESv2`'s arithmetic as it is (checked against it under an emulator,
+/// docs/gpu-render.md). The pixel's registers in 4-register units at bit 27, the pixels a
+/// USSE task takes at bit 22 (16 as 0), the secondaries in 32-register units at bit 17, the
+/// blocks a task's pixels go in, − 1, at bit 15.
+pub const fn pixel_dms(primaries: u32, temps: u32, secondaries: u32) -> u32 {
+    let size = (primaries + temps + 3) & !3;
+    let sa_chunks = (secondaries + 31) >> 5;
+    let (per_block, instances) = if size == 0 {
+        (4, 16)
+    } else {
+        let bytes = size * 4;
+        let chunks = (ATTRIBUTE_REGISTERS >> 5).wrapping_sub(16).wrapping_sub(sa_chunks);
+        let thirds = chunks.wrapping_add(2) / 3;
+        let per_block = if thirds << 5 < size << 4 { (thirds << 5) / bytes } else { 4 };
+        let blocks = (bytes.wrapping_mul(per_block) + 31) >> 5;
+        let rest = chunks.wrapping_sub(blocks.wrapping_mul(2)).wrapping_add(2);
+        let mut n = per_block.wrapping_mul(rest / blocks) + ((rest % blocks) << 5) / bytes;
+        let limit = (chunks & 0x7FF_FFFF) * 8;
+        let mut clamp = true;
+        if limit <= bytes.wrapping_mul(n) && bytes.wrapping_mul(n) != limit {
+            if limit <= bytes {
+                n = 1;
+                clamp = false;
+            } else {
+                n = limit / bytes;
+            }
+        }
+        if clamp && n > 15 {
+            n = 16;
+        }
+        (per_block, n)
+    };
+    let instances = if instances > per_block << 2 { per_block << 2 } else { instances };
+    sa_chunks << 17 | (size >> 2) << 27 | per_block.wrapping_sub(1) << 15 | (instances & 0xF) << 22
+}
+
 /// The PDS state words that name a pixel program (primary) and its secondary program
 /// (`aui32SpecObject`, the MTE state's PDS words): each address shifted right by 4 with its
 /// data size in 16-byte units at bit 27, which of them lie in the upper half of the address
-/// space, and the DMS info of the program, which takes `registers` USSE registers a pixel
-/// (primary attributes and temporaries; `CalculatePixelDMSInfo` without secondaries: those
-/// in 4-register units at bit 27, 4 instances a block; measured under an emulator up to 32).
-fn pds_state(secondary: &Buffer, secondary_data: u32, primary: &Buffer, primary_data: u32, registers: u32) -> [u32; 3] {
+/// space, and the DMS info of the program ([`pixel_dms`]).
+fn pds_state(secondary: &Buffer, secondary_data: u32, primary: &Buffer, primary_data: u32, dms: u32) -> [u32; 3] {
     let data_size = |bytes: u32| (bytes >> 4) << 27;
     let high = |address: u32| address >= 0x8000_0000;
-    let dms = ((registers.max(1) + 3) >> 2) << 27 | 0x1_8000;
     [
         (secondary.va & 0x7FFF_FFFF) >> 4 | data_size(secondary_data),
         dms | (if high(secondary.va) { 0x4000 } else { 0 }) | if high(primary.va) { 0x2000 } else { 0 },
@@ -853,25 +936,40 @@ fn pds_state(secondary: &Buffer, secondary_data: u32, primary: &Buffer, primary_
 /// The VDM words that draw `triangle`, before the terminate: the MTE state update and the
 /// primitive block (`SendClearPrims`, `WriteMTEStateCopyPrograms`, `SetupStateUpdate`,
 /// `SetupVerticesAndShaderForClear`). Returns them and the vertex buffer.
-fn triangle_stream(memory: &mut Memory, triangle: &Triangle, secondary: &Buffer) -> Result<([u32; 8], Buffer), Error> {
+fn triangle_stream(memory: &mut Memory, triangle: &Triangle, secondary: &Buffer, dummy: u32) -> Result<([u32; 8], Buffer), Error> {
     let code = sgx_mem::PLAIN;
 
     // The pixel side: the program (colour mask 0xf) and its PDS program, one FPU iterator
     // (the vertex colour, packed; flat or Gouraud by `Shading`) and no texture (PDSGeneratePixelShaderProgram
     // as SetupFragmentShaderForClear asks for it, run under an emulator).
     // With a colour transform, our own program, the colour iterated as four floats.
-    let (pixel_use, iterator, temps, primaries) = match &triangle.colour {
-        Some(c) => (
+    // With a texture, the sample: the coordinates iterated as floats like the transformed
+    // colour, the TAG state put in by a secondary program of the triangle's own.
+    let mut secondary = *secondary;
+    let (mut secondary_data, mut secondaries) = (16, 0);
+    if let Some(texture) = &triangle.texture {
+        let (program, size) = texture_secondary_program(dummy, &tag_state(texture));
+        secondary = memory.alloc_words(PDS_PIXEL_HEAP, &program, 16, code)?;
+        (secondary_data, secondaries) = (size, 4);
+    }
+    let (pixel_use, iterator, temps, primaries) = match (&triangle.texture, &triangle.colour) {
+        (Some(_), _) => (
+            memory.alloc_words(PIXEL_USSE_HEAP, &texture_pixel_code(), 16, code)?,
+            triangle.shading.iterator() | FLOAT_ITERATION,
+            TEXTURE_TEMPS,
+            4,
+        ),
+        (None, Some(c)) => (
             memory.alloc_words(PIXEL_USSE_HEAP, &colour_pixel_code(c), 16, code)?,
             triangle.shading.iterator() | FLOAT_ITERATION,
             COLOUR_TEMPS,
             4,
         ),
-        None => (memory.alloc_words(PIXEL_USSE_HEAP, &CLEAR_PIXEL_CODE, 16, code)?, triangle.shading.iterator(), 0, 1),
+        (None, None) => (memory.alloc_words(PIXEL_USSE_HEAP, &CLEAR_PIXEL_CODE, 16, code)?, triangle.shading.iterator(), 0, 1),
     };
     let task = pixel_code(&pixel_use) | (temps + 3) >> 2 << 24;
     let pixel = memory.alloc_words(PDS_PIXEL_HEAP, &[task, 6, 0, iterator, 0x0700_01B5, 0x0704_0C02, 0xAF00_0000], 16, code)?;
-    let pds = pds_state(secondary, 16, &pixel, 16, primaries + temps);
+    let pds = pds_state(&secondary, secondary_data, &pixel, 16, pixel_dms(primaries, temps, secondaries));
 
     let (words, count) = mte_state(triangle, &pds);
     let state = memory.alloc_words(PDS_VERTEX_HEAP, &words[..count as usize], 16, code)?;
@@ -999,7 +1097,7 @@ impl Scene {
         let mut stream = [0; 8 * MAX_TRIANGLES + 11];
         let mut len = 0;
         for triangle in triangles {
-            let (words, _) = triangle_stream(memory, triangle, &secondary)?;
+            let (words, _) = triangle_stream(memory, triangle, &secondary, pixel_code(&dummy_fragment))?;
             stream[len..len + words.len()].copy_from_slice(&words);
             len += words.len();
         }
@@ -1069,7 +1167,7 @@ impl Scene {
             16,
             code,
         )?;
-        let spec_object = pds_state(&secondary, 16, &background, 32, 4);
+        let spec_object = pds_state(&secondary, 16, &background, 32, pixel_dms(4, 0, 0));
 
         Ok(Scene { vdm, pixel_event: event, spec_object, end_of_tile, background, triangles: triangles.len() })
     }

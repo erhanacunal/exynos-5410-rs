@@ -33,6 +33,17 @@ pub mod flags1 {
     pub const PRED_SHIFT: u32 = 13;
     /// The end of the program (`.end`).
     pub const END: u32 = 1 << 17;
+    /// A test: the instruction also writes a predicate (`USE_INST`'s `uTest` says how).
+    pub const TEST: u32 = 1 << 30;
+}
+
+/// `USE_INST`'s `uTest`: the sign test (`USEASM_TEST_SIGN_*`) in bits 0–1, the zero test
+/// (`USEASM_TEST_ZERO_*`) in 2–3, `USEASM_TEST_CRCOMB_AND` bit 4, the channel select
+/// (`USEASM_TEST_CHANSEL_*`) in 5–8, the mask type (`USEASM_TEST_MASK_*`) in 9–11.
+pub mod test {
+    pub const ZERO_SHIFT: u32 = 2;
+    pub const AND: u32 = 1 << 4;
+    pub const CHANSEL_SHIFT: u32 = 5;
 }
 
 /// `USEASM_OPFLAGS2_*`.
@@ -56,6 +67,8 @@ pub mod argflags {
     pub const ABSOLUTE: u32 = 1 << 1;
     /// The component a complex instruction reads.
     pub const COMP_SHIFT: u32 = 5;
+    /// A destination not written back (a test's).
+    pub const DISABLEWB: u32 = 1 << 16;
     /// The source's format (inferred names: F16, C10; a sample's coordinates).
     pub const FMTF16: u32 = 1 << 22;
     pub const FMTC10: u32 = 1 << 24;
@@ -70,6 +83,7 @@ pub mod regtype {
     pub const FPCONSTANT: u32 = 6;
     pub const IMMEDIATE: u32 = 8;
     pub const DRC: u32 = 0xA;
+    pub const PREDICATE: u32 = 0xC;
     pub const SWIZZLE: u32 = 0xF;
     pub const INTSRCSEL: u32 = 0x10;
 }
@@ -132,6 +146,8 @@ fn reg(o: &Operand) -> [u32; 4] {
         Bank::Imm => regtype::IMMEDIATE,
         Bank::Drc => regtype::DRC,
         Bank::Swizzle => regtype::SWIZZLE,
+        Bank::Pred => regtype::PREDICATE,
+        Bank::Discard => return [0, regtype::TEMP, argflags::DISABLEWB, 0],
     };
     let fmt = match o.format {
         Format::F32 => 0,
@@ -163,7 +179,7 @@ pub fn lower(i: &Inst) -> UseInst {
         u.args[u.nargs] = a;
         u.nargs += 1;
     };
-    for (o, role) in i.args.iter().zip(i.op.roles()) {
+    for (o, role) in i.args.iter().zip(i.roles()) {
         match role {
             Role::Dest => {
                 mask = o.mask as u32;
@@ -201,7 +217,15 @@ pub fn lower(i: &Inst) -> UseInst {
         | set(m.has(Mods::END), flags1::END)
         | (i.repeat as u32) << flags1::REPEAT_SHIFT
         | mask << flags1::MASK_SHIFT
-        | i.pred.useasm() << flags1::PRED_SHIFT;
+        | i.pred.useasm() << flags1::PRED_SHIFT
+        | set(i.test.is_some(), flags1::TEST);
+    if let Some(t) = i.test {
+        let (sign, zero, and) = t.cond.parts();
+        u.test = sign
+            | zero << test::ZERO_SHIFT
+            | set(and, test::AND)
+            | t.chan.useasm() << test::CHANSEL_SHIFT;
+    }
     u.flags2 = set(m.has(Mods::SCALE), flags2::SCALE);
     u.flags3 = match (m.has(Mods::DATA), m.has(Mods::INFO)) {
         (true, true) => flags3::SAMPLEDATAANDINFO,

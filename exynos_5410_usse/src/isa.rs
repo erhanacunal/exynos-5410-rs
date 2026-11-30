@@ -94,6 +94,8 @@ pub enum Role {
     Drc,
     /// A bare swizzle (`xyzw`).
     Swizzle,
+    /// The predicate a test writes (`p0`..`p3`).
+    PredDest,
 }
 
 impl Op {
@@ -297,6 +299,10 @@ pub enum Bank {
     Drc,
     /// A bare swizzle (its code in `num`).
     Swizzle,
+    /// p*n*: a predicate register, written by a test.
+    Pred,
+    /// `_`: a test's result not written back, only its predicate.
+    Discard,
 }
 
 impl Bank {
@@ -311,6 +317,8 @@ impl Bank {
             Bank::Imm => "#",
             Bank::Drc => "drc",
             Bank::Swizzle => "",
+            Bank::Pred => "p",
+            Bank::Discard => "_",
         }
     }
 }
@@ -362,6 +370,118 @@ impl Swizzle {
         }
         Some(Swizzle::new(sel))
     }
+}
+
+/// A test's condition on the instruction's result, as `libusc` builds its `setp`
+/// comparisons: a test of the sign and one of zero, combined. `vadd` with `-b` subtracts, so
+/// `vadd.tlt _, p0, r0, -r2` sets p0 where r0 < r2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cond {
+    /// `.tgt`: positive and not zero.
+    Gt,
+    /// `.tge`: positive or zero.
+    Ge,
+    /// `.teq`: zero.
+    Eq,
+    /// `.tlt`: negative and not zero.
+    Lt,
+    /// `.tle`: negative or zero.
+    Le,
+    /// `.tne`: not zero.
+    Ne,
+}
+
+impl Cond {
+    pub const ALL: [Cond; 6] = [Cond::Gt, Cond::Ge, Cond::Eq, Cond::Lt, Cond::Le, Cond::Ne];
+
+    /// The modifier.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Cond::Gt => "tgt",
+            Cond::Ge => "tge",
+            Cond::Eq => "teq",
+            Cond::Lt => "tlt",
+            Cond::Le => "tle",
+            Cond::Ne => "tne",
+        }
+    }
+
+    /// (`USEASM_TEST_SIGN_*`, `USEASM_TEST_ZERO_*`, combined with and): sign 0 any, 1
+    /// negative, 2 positive; zero 0 any, 1 zero, 2 not zero. libusc's `SETP*` use these.
+    pub const fn parts(self) -> (u32, u32, bool) {
+        match self {
+            Cond::Gt => (2, 2, true),
+            Cond::Ge => (2, 1, false),
+            Cond::Eq => (0, 1, true),
+            Cond::Lt => (1, 2, true),
+            Cond::Le => (1, 1, false),
+            Cond::Ne => (0, 2, true),
+        }
+    }
+}
+
+/// Which of the result's channels a test looks at (`USEASM_TEST_CHANSEL_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chan {
+    /// Channel 0, the default (no modifier).
+    C0,
+    /// `.c1`.
+    C1,
+    /// `.c2`.
+    C2,
+    /// `.c3`.
+    C3,
+    /// `.andall`: all of them.
+    AndAll,
+    /// `.orall`: any of them.
+    OrAll,
+    /// `.perchan`: each channel to its own predicate (the destination must be p0).
+    PerChan,
+}
+
+impl Chan {
+    pub const ALL: [Chan; 7] = [
+        Chan::C0,
+        Chan::C1,
+        Chan::C2,
+        Chan::C3,
+        Chan::AndAll,
+        Chan::OrAll,
+        Chan::PerChan,
+    ];
+
+    /// The modifier ("" for channel 0).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Chan::C0 => "",
+            Chan::C1 => "c1",
+            Chan::C2 => "c2",
+            Chan::C3 => "c3",
+            Chan::AndAll => "andall",
+            Chan::OrAll => "orall",
+            Chan::PerChan => "perchan",
+        }
+    }
+
+    /// `USEASM_TEST_CHANSEL_*`.
+    pub const fn useasm(self) -> u32 {
+        match self {
+            Chan::C0 => 0,
+            Chan::C1 => 1,
+            Chan::C2 => 2,
+            Chan::C3 => 3,
+            Chan::AndAll => 4,
+            Chan::OrAll => 5,
+            Chan::PerChan => 8,
+        }
+    }
+}
+
+/// An instruction's test: it also writes a predicate, from a condition on its result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Test {
+    pub cond: Cond,
+    pub chan: Chan,
 }
 
 /// An instruction's predicate: it runs only where the predicate register holds (or, with
@@ -532,6 +652,16 @@ impl Operand {
         Operand::new(Bank::Imm, v)
     }
 
+    /// p*n*, a test's predicate.
+    pub const fn p(n: u32) -> Operand {
+        Operand::new(Bank::Pred, n)
+    }
+
+    /// `_`: a test's result not written.
+    pub const fn discard() -> Operand {
+        Operand::new(Bank::Discard, 0)
+    }
+
     pub const fn neg(mut self) -> Operand {
         self.neg = !self.neg;
         self
@@ -571,6 +701,8 @@ pub struct Inst {
     pub mods: Mods,
     /// The repeat count (`.rpt4`: the instruction runs on four registers in turn); 0 none.
     pub repeat: u8,
+    /// A test: the operands are then the destination, the predicate written, the sources.
+    pub test: Option<Test>,
     pub args: [Operand; MAX_ARGS],
 }
 
@@ -588,7 +720,40 @@ impl Inst {
             pred: Pred::None,
             mods: Mods(0),
             repeat: 0,
+            test: None,
             args: a,
+        }
+    }
+
+    /// `op` with a test: `args` are the destination ([`Operand::discard`] for none), the
+    /// predicate written and the sources; the destination's default mask is x.
+    pub fn new_test(op: Op, test: Test, args: &[Operand]) -> Inst {
+        let mut i = Inst::new(op, &[]);
+        i.test = Some(test);
+        i.args[..args.len()].copy_from_slice(args);
+        if i.args[0].mask == 0 {
+            i.args[0].mask = 1;
+        }
+        i
+    }
+
+    /// Its operands' roles: the instruction's, and with a test, the predicate written after
+    /// the destination.
+    pub fn roles(&self) -> &'static [Role] {
+        use Role::*;
+        match (self.test, self.op.roles()) {
+            (Some(_), [Dest, VecSrc, VecSrc]) => &[Dest, PredDest, VecSrc, VecSrc],
+            (Some(_), [Dest, CompSrc]) => &[Dest, PredDest, CompSrc],
+            (_, r) => r,
+        }
+    }
+
+    /// The destination's write mask when the text gives none: a test writes x.
+    pub fn default_mask(&self) -> u8 {
+        if self.test.is_some() {
+            1
+        } else {
+            self.op.default_mask()
         }
     }
 
@@ -609,6 +774,6 @@ impl Inst {
 
     /// The operands in use.
     pub fn operands(&self) -> &[Operand] {
-        &self.args[..self.op.roles().len()]
+        &self.args[..self.roles().len()]
     }
 }

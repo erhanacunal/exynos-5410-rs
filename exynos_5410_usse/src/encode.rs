@@ -5,7 +5,7 @@
 //! is checked). Fields are named here by the bit they start at: `w1[24]` is bit 24 of the
 //! second word.
 
-use crate::isa::{Bank, Format, Inst, Mods, Op, Operand, Pred, SampleMode, Swizzle};
+use crate::isa::{Bank, Chan, Format, Inst, Mods, Op, Operand, Pred, SampleMode, Swizzle, Test};
 
 /// Why an instruction cannot be encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +37,9 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
         if o.format != Format::F32 && !(k == 1 && i.op.sample().is_some()) {
             return at(k, err("no data format here"));
         }
+    }
+    if let Some(t) = i.test {
+        return vtest(i, t);
     }
     match i.op {
         Op::Mov => mov(i),
@@ -460,6 +463,105 @@ fn vec2(i: &Inst) -> R<[u32; 2]> {
     Ok([w0, w1])
 }
 
+/// A two-source vector instruction with a test (01001): it writes the predicate, and its
+/// result unless the destination is `_`.
+fn vtest(i: &Inst, t: Test) -> R<[u32; 2]> {
+    only(
+        i,
+        Mods::SKIPINV.with(Mods::F2).with(Mods::NOSCHED),
+        Preds::Long,
+        4,
+    )?;
+    let [d, p, a, b, ..] = &i.args;
+    // The ALU operation at w0[17:14]; vadd with -b subtracts (libusc's VSUB).
+    let op2 = match i.op {
+        Op::Vadd if b.neg => 0xE,
+        Op::Vadd => 2,
+        Op::Vfrc => 3,
+        Op::Vdp => 8,
+        Op::Vmin => 9,
+        Op::Vmax => 0xA,
+        Op::Vdsx => 0xB,
+        Op::Vdsy => 0xC,
+        Op::Vmul => 0xD,
+        _ => return err("no test on this instruction (yet)"),
+    };
+    if d.mask != 1 {
+        return at(0, err("a test writes x: no mask"));
+    }
+    if p.bank != Bank::Pred || p.num > 3 {
+        return at(1, err("the predicate written: p0..p3"));
+    }
+    if (t.chan == Chan::PerChan || i.repeat > 1) && p.num != 0 {
+        return at(
+            1,
+            err("per channel or repeated, the predicate written is p0"),
+        );
+    }
+    if a.abs {
+        return at(2, err("no absolute value in a test"));
+    }
+    if b.abs {
+        return at(3, err("no absolute value in a test"));
+    }
+    if b.neg && i.op != Op::Vadd {
+        return at(3, err("negate the first source (vadd: -b subtracts)"));
+    }
+    if a.swizzle != Swizzle::XYZW {
+        return at(2, err("the first source of a test: no swizzle"));
+    }
+    let b_x = match b.swizzle {
+        Swizzle::XYZW => 0,
+        Swizzle::XXXX => 1,
+        _ => return at(3, err("the second source of a test: xyzw or xxxx")),
+    };
+    // The destination, or none: the bank bits of a special destination and no write-back.
+    let (dn, db, wb) = if d.bank == Bank::Discard {
+        if d.num != 0 {
+            return at(0, err("_ has no number"));
+        }
+        (0, 1 << 19 | 1, 0)
+    } else {
+        (at(0, number(d, 7, true))?, at(0, dest_bank(d))?, 1)
+    };
+    let an = at(2, number(a, 7, true))?;
+    let (a0, a1) = at(2, slot1(a, true))?;
+    if b.bank == Bank::Imm {
+        return at(3, err("no immediate as the second source"));
+    }
+    let bn = at(3, number(b, 7, true))?;
+    let (b0, b1) = at(3, slot2(b, true))?;
+    let rpt = if i.repeat > 1 {
+        (i.repeat as u32 - 1) << 12
+    } else {
+        0
+    };
+    let (sign, zero, and) = t.cond.parts();
+    let chan = match t.chan {
+        Chan::PerChan => 6,
+        c => c.useasm(),
+    };
+    let w0 = a0 | b0 | dn << 21 | wb << 20 | op2 << 14 | an << 7 | bn;
+    let w1 = 0x4800_0000
+        | pred(i.pred, Preds::Long)? << 24
+        | flag(i, Mods::SKIPINV, 23)
+        | flag(i, Mods::NOSCHED, 22)
+        | flag(i, Mods::F2, 20)
+        | (a.neg as u32) << 18
+        | a1
+        | b1
+        | 1 << 15 // F32
+        | b_x << 14
+        | rpt
+        | sign << 10
+        | zero << 8
+        | (and as u32) << 7
+        | chan << 4
+        | p.num << 2
+        | db;
+    Ok([w0, w1])
+}
+
 fn vcomplex(i: &Inst) -> R<[u32; 2]> {
     only(
         i,
@@ -583,7 +685,11 @@ fn vpck(i: &Inst) -> R<[u32; 2]> {
     }
     // Lane 0's select: its low bit w0[0], its high bit w0[7] (the pack), or in slot 2's
     // number field, w0[1] (the unpack).
-    let (bn, l0_high) = if unpack { (l[0] >> 1, odd) } else { (bn, l[0] >> 1) };
+    let (bn, l0_high) = if unpack {
+        (l[0] >> 1, odd)
+    } else {
+        (bn, l[0] >> 1)
+    };
     let w0 = a0
         | b0
         | dn << 21

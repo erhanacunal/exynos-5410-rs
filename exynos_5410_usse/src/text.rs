@@ -5,6 +5,9 @@
 //! ```
 //!
 //! - Predicate: `p0`, `p1`, `p2`, `p3`, `pn`, `!p0`, `!p1`, `!p2`.
+//! - A test (`vadd.tlt r0, p1, r2, r4`): a condition `.tgt .tge .teq .tlt .tle .tne` and a
+//!   channel select `.c1 .c2 .c3 .andall .orall .perchan` (channel 0 without); the operands
+//!   are then the destination (`_` for none), the predicate written (`p0`..`p3`), the sources.
 //! - Modifiers: `.skipinv`, `.end`, `.nosched`, `.f2`, `.scale`, `.f32`, `.f16`, `.data`,
 //!   `.info`, `.minpack`, `.freep`, `.rpt`*n*.
 //! - Registers: `r`*n* temporaries, `o`*n* outputs, `pa`*n* primary and `sa`*n* secondary
@@ -20,7 +23,7 @@
 use core::fmt;
 
 use crate::encode::{Error, encode};
-use crate::isa::{Bank, Format, Inst, Mods, Op, Operand, Pred, Role, Swizzle};
+use crate::isa::{Bank, Chan, Cond, Format, Inst, Mods, Op, Operand, Pred, Role, Swizzle, Test};
 
 fn bad<T>(what: &'static str) -> Result<T, Error> {
     Err(Error { what, arg: None })
@@ -57,8 +60,18 @@ pub fn parse(line: &str) -> Result<Option<Inst>, Error> {
     })?;
     let mut inst = Inst::new(op, &[]);
     inst.pred = pred;
+    let mut cond = None;
+    let mut chan = None;
     for m in parts {
-        if let Some(n) = m.strip_prefix("rpt") {
+        if let Some(c) = Cond::ALL.iter().find(|c| c.name() == m) {
+            if cond.replace(*c).is_some() {
+                return bad("one test condition");
+            }
+        } else if let Some(c) = Chan::ALL[1..].iter().find(|c| c.name() == m) {
+            if chan.replace(*c).is_some() {
+                return bad("one test channel select");
+            }
+        } else if let Some(n) = m.strip_prefix("rpt") {
             inst.repeat = n.parse().map_err(|_| Error {
                 what: "bad repeat count",
                 arg: None,
@@ -69,7 +82,16 @@ pub fn parse(line: &str) -> Result<Option<Inst>, Error> {
             return bad("unknown modifier");
         }
     }
-    let roles = op.roles();
+    inst.test = match (cond, chan) {
+        (Some(cond), chan) => Some(Test {
+            cond,
+            chan: chan.unwrap_or(Chan::C0),
+        }),
+        (None, Some(_)) => return bad("a channel select without a test"),
+        (None, None) => None,
+    };
+    let roles = inst.roles();
+    let default_mask = inst.default_mask();
     let mut n = 0;
     let rest = rest.trim();
     if !rest.is_empty() {
@@ -77,7 +99,7 @@ pub fn parse(line: &str) -> Result<Option<Inst>, Error> {
             if n == roles.len() {
                 return bad("too many operands");
             }
-            inst.args[n] = operand(op, roles[n], tok.trim()).map_err(|e| Error {
+            inst.args[n] = operand(default_mask, roles[n], tok.trim()).map_err(|e| Error {
                 arg: Some(n as u8),
                 ..e
             })?;
@@ -97,7 +119,7 @@ fn split_word(s: &str) -> (&str, &str) {
     }
 }
 
-fn operand(op: Op, role: Role, tok: &str) -> Result<Operand, Error> {
+fn operand(default_mask: u8, role: Role, tok: &str) -> Result<Operand, Error> {
     if role == Role::Swizzle {
         let sw = Swizzle::parse(tok).ok_or(Error {
             what: "bad swizzle",
@@ -107,6 +129,9 @@ fn operand(op: Op, role: Role, tok: &str) -> Result<Operand, Error> {
     }
     if let Some(v) = tok.strip_prefix('#') {
         return Ok(Operand::imm(immediate(v.trim())?));
+    }
+    if tok == "_" {
+        return Ok(Operand::discard().mask(default_mask));
     }
     let mut t = tok;
     let mut o = Operand::new(Bank::Temp, 0);
@@ -139,6 +164,7 @@ fn operand(op: Op, role: Role, tok: &str) -> Result<Operand, Error> {
         "sa" => Bank::Secondary,
         "c" => Bank::Const,
         "drc" => Bank::Drc,
+        "p" => Bank::Pred,
         _ => return bad("bad register"),
     };
     o.num = num.parse().map_err(|_| Error {
@@ -153,7 +179,7 @@ fn operand(op: Op, role: Role, tok: &str) -> Result<Operand, Error> {
     match role {
         Role::Dest => {
             o.mask = if suffix.is_empty() {
-                op.default_mask()
+                default_mask
             } else {
                 mask(suffix)?
             };
@@ -290,23 +316,30 @@ impl fmt::Display for Inst {
                 write!(f, ".{name}")?;
             }
         }
+        if let Some(t) = self.test {
+            write!(f, ".{}", t.cond.name())?;
+            if t.chan != Chan::C0 {
+                write!(f, ".{}", t.chan.name())?;
+            }
+        }
         if self.repeat != 0 {
             write!(f, ".rpt{}", self.repeat)?;
         }
         if self.mods.has(Mods::END) {
             f.write_str(".end")?;
         }
-        for (k, (o, role)) in self.args.iter().zip(self.op.roles()).enumerate() {
+        for (k, (o, role)) in self.args.iter().zip(self.roles()).enumerate() {
             f.write_str(if k == 0 { " " } else { ", " })?;
-            write_operand(f, self.op, *role, o)?;
+            write_operand(f, self.default_mask(), *role, o)?;
         }
         Ok(())
     }
 }
 
-fn write_operand(f: &mut fmt::Formatter, op: Op, role: Role, o: &Operand) -> fmt::Result {
+fn write_operand(f: &mut fmt::Formatter, default_mask: u8, role: Role, o: &Operand) -> fmt::Result {
     match o.bank {
         Bank::Swizzle => return write!(f, "{}", Swizzle(o.num as u16)),
+        Bank::Discard => return f.write_str("_"),
         Bank::Imm => {
             return if o.num < 0x100 {
                 write!(f, "#{}", o.num)
@@ -327,7 +360,7 @@ fn write_operand(f: &mut fmt::Formatter, op: Op, role: Role, o: &Operand) -> fmt
         f.write_str("|")?;
     }
     match role {
-        Role::Dest if o.mask != op.default_mask() => {
+        Role::Dest if o.mask != default_mask => {
             f.write_str(".")?;
             for (k, c) in ['x', 'y', 'z', 'w'].iter().enumerate() {
                 if o.mask >> k & 1 != 0 {

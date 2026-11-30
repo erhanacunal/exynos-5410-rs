@@ -20,7 +20,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 
 use exynos_5410_usse::{
-    assemble, encode, parse, useasm, Bank, Format, Inst, Mods, Op, Operand, Pred, Role, Swizzle,
+    assemble, encode, parse, useasm, Bank, Chan, Cond, Format, Inst, Mods, Op, Operand, Pred, Role,
+    Swizzle, Test,
 };
 
 fn main() -> ExitCode {
@@ -138,14 +139,26 @@ fn swizzle(r: &mut Rng) -> Swizzle {
     }
 }
 
+/// The instructions that take a test.
+fn testable(op: Op) -> bool {
+    matches!(op, Op::Vmul | Op::Vadd | Op::Vfrc | Op::Vdsx | Op::Vdsy | Op::Vmin | Op::Vmax | Op::Vdp)
+}
+
 fn random_inst(r: &mut Rng, op: Op) -> Inst {
+    let mut i = Inst::new(op, &[]);
+    if testable(op) && r.chance(40) {
+        i.test = Some(Test { cond: r.pick(&Cond::ALL), chan: if r.chance(60) { Chan::C0 } else { r.pick(&Chan::ALL) } });
+    }
+    let roles = i.roles();
     let mut args = [Operand::imm(0); exynos_5410_usse::MAX_ARGS];
-    for (k, role) in op.roles().iter().enumerate() {
+    for (k, role) in roles.iter().enumerate() {
         let mut o = Operand::new(Bank::Temp, number(r));
         match role {
+            Role::PredDest => o = Operand::p(if r.chance(90) { r.below(4) as u32 } else { 4 }),
+            Role::Dest if i.test.is_some() && r.chance(25) => o = Operand::discard().mask(1),
             Role::Dest => {
                 o.bank = bank(r, false);
-                let def = op.default_mask();
+                let def = i.default_mask();
                 o.mask = if r.chance(70) {
                     def
                 } else if def == 0 {
@@ -160,6 +173,9 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
                 o.abs = r.chance(15);
                 if *role == Role::VecSrc {
                     o.swizzle = swizzle(r);
+                    if i.test.is_some() && r.chance(50) {
+                        o.swizzle = Swizzle::XYZW;
+                    }
                 }
                 if *role == Role::CompSrc {
                     o.comp = r.below(4) as u8;
@@ -187,7 +203,7 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
         }
         args[k] = o;
     }
-    let mut i = Inst::new(op, &args[..op.roles().len()]);
+    i.args = args;
     if r.chance(40) {
         i.pred = r.pick(&Pred::ALL);
     }
@@ -292,13 +308,15 @@ fn cmd_diff(args: &[String]) -> Result<ExitCode, String> {
     let mut vectors = opt(args, "--vectors").map(|_| String::new());
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut oracle = Oracle::start()?;
-    let mut tally: BTreeMap<&'static str, Tally> = BTreeMap::new();
-    let mut shown: BTreeMap<(&'static str, &'static str), u32> = BTreeMap::new();
-    let mut report = |op: Op, kind: &'static str, msg: String| {
-        let n = shown.entry((op.name(), kind)).or_insert(0);
+    let mut tally: BTreeMap<String, Tally> = BTreeMap::new();
+    let mut shown: BTreeMap<(String, &'static str), u32> = BTreeMap::new();
+    // A test form counts apart from the plain one.
+    let key = |i: &Inst| if i.test.is_some() { format!("{}.t", i.op.name()) } else { i.op.name().to_string() };
+    let mut report = |k: &str, kind: &'static str, msg: String| {
+        let n = shown.entry((k.to_string(), kind)).or_insert(0);
         *n += 1;
         if *n <= show {
-            println!("{:<10} {kind:<11} {msg}", op.name());
+            println!("{k:<10} {kind:<11} {msg}");
         }
     };
     let hex = |w: &[u32]| w.iter().map(|x| format!("{x:08x}")).collect::<Vec<_>>().join(" ");
@@ -326,13 +344,14 @@ fn cmd_diff(args: &[String]) -> Result<ExitCode, String> {
         let lowered: Vec<useasm::UseInst> = insts.iter().map(useasm::lower).collect();
         let theirs = oracle.assemble(&lowered)?;
         for (i, t) in insts.iter().zip(theirs) {
-            let e = tally.entry(i.op.name()).or_default();
+            let k = key(i);
+            let e = tally.entry(k.clone()).or_default();
             let text = i.to_string();
             match parse(&text) {
                 Ok(Some(back)) if back == *i => {}
                 other => {
                     e.text += 1;
-                    report(i.op, "TEXT", format!("{text}  parses to {other:?}"));
+                    report(&k, "TEXT", format!("{text}  parses to {other:?}"));
                 }
             }
             match (encode(i), t) {
@@ -345,15 +364,15 @@ fn cmd_diff(args: &[String]) -> Result<ExitCode, String> {
                 (Ok(ours), Ok(theirs)) => {
                     e.differ += 1;
                     let x: Vec<u32> = ours.iter().zip(&theirs).map(|(a, b)| a ^ b).collect();
-                    report(i.op, "DIFFER", format!("{text}\n{:22}ours {}  libusc {}  xor {}", "", hex(&ours), hex(&theirs), hex(&x)));
+                    report(&k, "DIFFER", format!("{text}\n{:22}ours {}  libusc {}  xor {}", "", hex(&ours), hex(&theirs), hex(&x)));
                 }
                 (Ok(ours), Err(why)) => {
                     e.too_lax += 1;
-                    report(i.op, "TOO-LAX", format!("{text}\n{:22}ours {}  libusc: {why}", "", hex(&ours)));
+                    report(&k, "TOO-LAX", format!("{text}\n{:22}ours {}  libusc: {why}", "", hex(&ours)));
                 }
                 (Err(why), Ok(theirs)) => {
                     e.gap += 1;
-                    report(i.op, "gap", format!("{text}\n{:22}libusc {}  ours: {why}", "", hex(&theirs)));
+                    report(&k, "gap", format!("{text}\n{:22}libusc {}  ours: {why}", "", hex(&theirs)));
                 }
                 (Err(_), Err(_)) => e.both_reject += 1,
             }

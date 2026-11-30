@@ -29,5 +29,8 @@ mod text;
 pub mod useasm;
 
 pub use encode::{Error, encode};
-pub use isa::{Bank, Format, Inst, MAX_ARGS, Mods, Op, Operand, Pred, Role, SampleMode, Swizzle};
+pub use isa::{
+    Bank, Chan, Cond, Format, Inst, MAX_ARGS, Mods, Op, Operand, Pred, Role, SampleMode, Swizzle,
+    Test,
+};
 pub use text::{AsmError, assemble, parse};

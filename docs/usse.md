@@ -41,7 +41,8 @@ parse back to itself. Outcomes per opcode:
 
 It fails on any DIFFER, TOO-LAX or text mismatch. State when written: 33 instructions, 100 000
 random ones over two seeds (and 30 000 more of the samples alone), none of those; gaps only
-where noted below.
+where noted below. With the vector tests (counted apart, `vadd.t`): 100 000 more over two
+seeds and 40 000 of the eight testable instructions alone, none of those.
 
 ## Syntax
 
@@ -54,7 +55,8 @@ where noted below.
     smp2dbias.f32 r12, pa2.f16, sa0, r4, drc0
     vpcku8f32.skipinv.scale o0, r8, r10, xyzw
     wdf drc0
-    mov.skipinv.end o0, pa0
+    vadd.tlt _, p0, r2, -r4               ; p0 = r2 < r4
+    p0 mov.skipinv.end o0, pa0
 
 Banks `r` temporaries, `o` outputs, `pa` primary and `sa` secondary attributes, `c` constants,
 `drc` data-return counters, `#` immediates (decimal, `0x`, or float: `#1.5`). Source modifiers
@@ -63,6 +65,11 @@ A destination's suffix is its write mask, a vector source's its swizzle (four
 of `xyzw012h`, `h` = ½), a complex instruction's source its component. Predicates `p0`..`p3`,
 `pn`, `!p0`, `!p1`, `!p2`. Modifiers `.skipinv .end .nosched .f2 .scale .f32 .f16 .data .info
 .minpack .freep .rpt`*n*.
+
+A **test** (`vmul vadd vfrc vdsx vdsy vmin vmax vdp`): a condition `.tgt .tge .teq .tlt .tle
+.tne` on the result, and a channel select `.c1 .c2 .c3 .andall .orall .perchan` (channel 0
+without one). Its operands are the destination (`_`: not written back), the predicate written
+(`p0`..`p3`), then the two sources: `vadd.tge r0, p1, r2, r4`. The destination's mask is x.
 
 ## What libusc's `USE_INST` takes
 
@@ -75,7 +82,17 @@ named-register link). Flag bits found by probing:
   were first named the other way round; the GPU settled it (docs/gpu-render.md): a pixel
   program ending with bit 17's encoding ends, as `libGLESv2`'s own programs and its clear's
   `emitvertex` do, and one with bit 2's never does.
+  Bit 30 is a test: the instruction also writes a predicate, as `USE_INST`'s test word says.
 - flags 2: bit 8 scale (`vpck`).
+- the test word (`uTest`, its enumerations in the DWARF): the sign test (`USEASM_TEST_SIGN_*`:
+  any 0, negative 1, positive 2) in bits 1:0, the zero test (`USEASM_TEST_ZERO_*`: any 0, zero
+  1, not zero 2) in 3:2, the two combined with and (bit 4) or or, the channel select
+  (`USEASM_TEST_CHANSEL_*`: c0..c3, and-all 4, or-all 5, and02 6, or02 7, per channel 8) in 8:5,
+  the mask type (`USEASM_TEST_MASK_*`, none for a predicate) in 11:9. libusc's `SETPGT`..
+  `SETPNEQ` (170–175) are not instructions of this core: `UseAssembleInstruction` rewrites
+  them to `FSUB` with a test (which this core rejects) and so gives the conditions their
+  meaning: gt positive and not zero (0x1a), ge positive or zero (6), eq zero (0x14), lt negative
+  and not zero (0x19), le negative or zero (5), ne not zero (0x18). Those are `.tgt`.. `.tne`.
 - flags 3 (`USEASM_OPFLAGS3_*`, in the DWARF): `SAMPLEDATA`, `SAMPLEINFO`, `MINPACK`, `FREEP`.
 - argument flags: bit 0 negate, 1 absolute value, 5–6 the component (`vrcp` and the like),
   22 and 24 the data format: F16 and C10 by their position (the names are inferred; on a
@@ -148,6 +165,16 @@ pn 3).
   DRC w1[0]; dimensions − 1 w1[11:10]; mode w1[9:8] (none 0, bias 1, replace 2, gradient 3);
   result format w1[15:14] (none 0, F16 2, F32 3); data w1[5], info w1[6], minpack w1[19];
   repeat n: w1[21] | (n − 1) << 12, up to 4; no-schedule w1[22].
+- **Vector test** (01001, `EncodeTestInstruction`): the two-source vector instructions with a
+  test. The ALU operation w0[17:14]: `vadd` 2 (with −b 0xe, libusc's `VSUB`, which is otherwise
+  rejected), `vfrc` 3, `vdp` 8, `vmin` 9, `vmax` 0xa, `vdsx` 0xb, `vdsy` 0xc, `vmul` 0xd. Dest
+  pair w0[27:21] (7-bit pair fields, as the complex instructions'), written back w0[20]; `_`
+  is the bank bits w1[19] and w1[0] with w0[20] clear. a slot 1 pair w0[13:7], its swizzle
+  the identity only, −a w1[18]; b slot 2 pair w0[6:0] (no immediate), swizzle `xyzw` or
+  `xxxx` (w1[14]), −b only on `vadd`; no absolute values. F32 w1[15]. The test: sign w1[11:10],
+  zero w1[9:8], and w1[7], channel select w1[6:4] (per channel 6; and02 and or02 rejected), the
+  predicate written w1[3:2]. Long predicate at w1[26:24]; no `.end`; repeat − 1 at w1[13:12]
+  up to 4; repeated or per channel, the predicate written must be p0; mask x only.
 - **`phas`** (11111 0x7a): two immediates in slots 1 (w0[13:7]) and 2 (w0[6:0]); w1 =
   0xfa430000, no-schedule w1[11], end w1[19].
 - **`wdf drc`** (11111 0x79): waits for a sample's data; w0 = 0, w1 = 0xf9200000 | drc,
@@ -161,7 +188,12 @@ pn 3).
 - `libGLESv2`'s hand-written code sets bits libusc's assembler never does (its clear program's
   `mov o0, pa0` is 0x50a50009 where libusc's `mov.skipinv.end` gives 0x50850009, bit 21):
   those words cannot be written in this syntax and are kept as data.
-- Not covered yet: dual issue, the instruction test (`SETP`, `.test`), branches and labels,
+- Tests: the complex instructions' (`vrcp` and the like take one too) and the integer and
+  bitwise ones', the test mask forms (`USEASM_TEST_MASK_BYTE/PREC/NUM`: opcode 01111, a mask
+  written instead of a predicate), the flags-2 bit 0 a test takes (w1[21], meaning unknown).
+  What each condition does is libusc's reading; a predicated program on the GPU has not
+  checked it yet.
+- Not covered yet: dual issue, branches and labels,
   integer and bitwise instructions, the other packs and unpacks, data formats other than F32
   (but a sample's coordinates), index registers, globals and internal
   registers. libusc also lets a sample write r124–r127, which `encode` refuses.

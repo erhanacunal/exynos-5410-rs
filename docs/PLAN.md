@@ -166,7 +166,10 @@ GPUs took teams years). Phases, each a stopping point:
    formats, data and info together (31 instructions, 100000 more random ones agreed).
    Done: `wdf`, and a texture sampled by our own pixel program on the GPU (the TAG state in
    secondary attributes); `.end` corrected to the bit the GPU ends on.
-2. Next, as the work needs them, each through `usse diff`: the instruction test and predicates (`setp`),
+2. Done: the vector instructions' test, writing a predicate (`vadd.tlt _, p0, r2, -r4`, the
+   conditions of libusc's `setp`; `setp` itself is no instruction of this core), 100 000 more
+   random ones agreed. Not yet run on the GPU.
+   Next, as the work needs them, each through `usse diff`: a predicated program on the GPU,
    branches and labels, the integer and bitwise instructions, the other packs and unpacks,
    dual issue; a disassembler (decode by the same tables, checked by round trips).
 3. The compiler: a small shading language (or a Rust embedded one) to these instructions,

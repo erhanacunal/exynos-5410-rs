@@ -4,7 +4,9 @@
 //!
 //!     cargo test -p exynos_5410_usse --target host-tuple
 
-use exynos_5410_usse::{Bank, Inst, Op, Operand, Swizzle, assemble, encode, parse};
+use exynos_5410_usse::{
+    Bank, Chan, Cond, Inst, Op, Operand, Swizzle, Test, assemble, encode, parse,
+};
 
 fn words(text: &str) -> [u32; 2] {
     let inst = parse(text)
@@ -79,11 +81,26 @@ fn first_programs() {
     );
     // vmad with uniforms in the secondary attributes (`usse check`: libusc's words).
     let uniforms = [
-        ("vmad.skipinv r0.xy, pa0.xxxx, sa0, sa4", [0xF000_0002, 0x0080_9184]),
-        ("vmad.skipinv o0.xy, pa0.yyyy, sa2, r0", [0xC004_0040, 0x0080_9185]),
-        ("vmad.skipinv r0.xy, pa0, sa0, sa4", [0xF000_0002, 0x00A0_9184]),
-        ("vmad.skipinv r2.xy, pa2, sa2, sa6", [0xF040_1043, 0x00A0_9184]),
-        ("vpcku8f32.skipinv.scale pa0, r0, r2, xyzw", [0x001D_8002, 0x4080_0C3E]),
+        (
+            "vmad.skipinv r0.xy, pa0.xxxx, sa0, sa4",
+            [0xF000_0002, 0x0080_9184],
+        ),
+        (
+            "vmad.skipinv o0.xy, pa0.yyyy, sa2, r0",
+            [0xC004_0040, 0x0080_9185],
+        ),
+        (
+            "vmad.skipinv r0.xy, pa0, sa0, sa4",
+            [0xF000_0002, 0x00A0_9184],
+        ),
+        (
+            "vmad.skipinv r2.xy, pa2, sa2, sa6",
+            [0xF040_1043, 0x00A0_9184],
+        ),
+        (
+            "vpcku8f32.skipinv.scale pa0, r0, r2, xyzw",
+            [0x001D_8002, 0x4080_0C3E],
+        ),
     ];
     for (text, w) in uniforms {
         assert_eq!(words(text), w, "{text}");
@@ -119,19 +136,58 @@ fn first_programs() {
 fn samples() {
     // From the probes of libusc's assembler (docs/usse.md).
     let cases = [
-        ("smp2d.skipinv r0, pa0, sa0, drc0", [0xE000_0000, 0xE081_0404]),
-        ("smp2d.skipinv.f32 r0, pa0, sa0, drc0", [0xE000_0000, 0xE081_C404]),
-        ("smp2d.skipinv.f16 r0, pa0, sa0, drc0", [0xE000_0000, 0xE081_8404]),
-        ("smp2d.skipinv r0, pa0.f16, sa0, drc0", [0xE000_0000, 0xE081_040C]),
-        ("smp2d.skipinv r0, pa0.c10, sa0, drc0", [0xE000_0000, 0xE081_0414]),
-        ("smp1d.skipinv r0, pa0, sa0, drc0", [0xE000_0000, 0xE081_0004]),
-        ("smp3d.skipinv r0, pa0, sa0, drc0", [0xE000_0000, 0xE081_0804]),
-        ("smp2dbias.skipinv r0, pa0, sa0, r0, drc0", [0xC000_0000, 0xE080_0504]),
-        ("smp2dreplace.skipinv r0, pa0, sa0, r0, drc0", [0xC000_0000, 0xE080_0604]),
-        ("smp2dgrad.skipinv r0, pa0, sa0, r0, drc0", [0xC000_0000, 0xE080_0704]),
-        ("smp2dbias.skipinv r0, pa0, sa0, pa0, drc0", [0xE000_0000, 0xE080_0504]),
-        ("smp2dbias.skipinv r0, pa0, sa0, #0, drc0", [0xE000_0000, 0xE081_0504]),
-        ("smp2d.skipinv.data.info r0, pa0, sa0, drc0", [0xE000_0000, 0xE081_0464]),
+        (
+            "smp2d.skipinv r0, pa0, sa0, drc0",
+            [0xE000_0000, 0xE081_0404],
+        ),
+        (
+            "smp2d.skipinv.f32 r0, pa0, sa0, drc0",
+            [0xE000_0000, 0xE081_C404],
+        ),
+        (
+            "smp2d.skipinv.f16 r0, pa0, sa0, drc0",
+            [0xE000_0000, 0xE081_8404],
+        ),
+        (
+            "smp2d.skipinv r0, pa0.f16, sa0, drc0",
+            [0xE000_0000, 0xE081_040C],
+        ),
+        (
+            "smp2d.skipinv r0, pa0.c10, sa0, drc0",
+            [0xE000_0000, 0xE081_0414],
+        ),
+        (
+            "smp1d.skipinv r0, pa0, sa0, drc0",
+            [0xE000_0000, 0xE081_0004],
+        ),
+        (
+            "smp3d.skipinv r0, pa0, sa0, drc0",
+            [0xE000_0000, 0xE081_0804],
+        ),
+        (
+            "smp2dbias.skipinv r0, pa0, sa0, r0, drc0",
+            [0xC000_0000, 0xE080_0504],
+        ),
+        (
+            "smp2dreplace.skipinv r0, pa0, sa0, r0, drc0",
+            [0xC000_0000, 0xE080_0604],
+        ),
+        (
+            "smp2dgrad.skipinv r0, pa0, sa0, r0, drc0",
+            [0xC000_0000, 0xE080_0704],
+        ),
+        (
+            "smp2dbias.skipinv r0, pa0, sa0, pa0, drc0",
+            [0xE000_0000, 0xE080_0504],
+        ),
+        (
+            "smp2dbias.skipinv r0, pa0, sa0, #0, drc0",
+            [0xE000_0000, 0xE081_0504],
+        ),
+        (
+            "smp2d.skipinv.data.info r0, pa0, sa0, drc0",
+            [0xE000_0000, 0xE081_0464],
+        ),
     ];
     for (text, w) in cases {
         assert_eq!(words(text), w, "{text}");
@@ -171,4 +227,30 @@ fn whole_program() {
     assert_eq!(out[4..6], [0x001D_840A, 0x4080_0C3E]);
     let e = assemble("vmad r9, r0, r0, r0", &mut out).unwrap_err();
     assert_eq!((e.line, e.error.arg), (1, Some(0)));
+}
+
+#[test]
+fn tests() {
+    // Probed from libusc: vadd's test, its result written and the predicate p0.
+    assert_eq!(words("vadd.tgt r0, p0, r2, r4"), [0x0010_8082, 0x4800_8A80]);
+    // r2 < r4 into p0, the difference not written (vadd with -b is libusc's VSUB).
+    assert_eq!(words("vadd.tlt _, p0, r2, -r4"), [0x0003_8082, 0x4808_8681]);
+    let built = Inst::new_test(
+        Op::Vadd,
+        Test {
+            cond: Cond::Lt,
+            chan: Chan::C0,
+        },
+        &[
+            Operand::discard(),
+            Operand::p(0),
+            Operand::r(2),
+            Operand::r(4).neg(),
+        ],
+    );
+    assert_eq!(parse("vadd.tlt _, p0, r2, -r4").unwrap(), Some(built));
+    assert_eq!(built.to_string(), "vadd.tlt _, p0, r2, -r4");
+    // Each channel to its own predicate: only into p0.
+    assert!(encode(&parse("vmul.teq.perchan r0, p1, r2, r4").unwrap().unwrap()).is_err());
+    assert!(parse("vmul.perchan r0, r2, r4").is_err());
 }

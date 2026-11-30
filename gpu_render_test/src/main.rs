@@ -347,6 +347,10 @@ fn render(gpu: &Gpu, triangle: Option<usize>) {
         None => println!("  no render status in 2 s (word {:#010x})", gpu.status.read(4)),
     }
     mct.delay_us(10_000);
+    // The checks read the framebuffer through the cache: drop whatever lines of it the cache
+    // took since the clear (speculative fetches), so that the reads come from what the GPU
+    // wrote. The source the GPU only read: its lines are still what the CPU drew.
+    mmu::invalidate_dcache_range(gpu.destination.pa as usize, gpu.destination.size as usize);
     // What the TA left: the first region headers of each core, the tail pointers.
     let t = &gpu.target;
     for core in 0..3 {
@@ -374,6 +378,16 @@ fn render(gpu: &Gpu, triangle: Option<usize>) {
     report(gpu);
 }
 
+/// The word at byte `offset` of `buffer` through the cached view of DRAM (its physical
+/// address, identity mapped write-back): many times faster than [`Buffer::read`]'s uncached
+/// view for reading whole surfaces. Only for what the cache holds no stale lines of: the
+/// source after the CPU drew it, the framebuffer after [`render`] invalidated it.
+fn cached(buffer: &Buffer, offset: u32) -> u32 {
+    assert!(offset + 4 <= buffer.size, "read past a buffer");
+    // SAFETY: inside the buffer, DRAM no Rust object occupies, mapped by `mmu::enable`.
+    unsafe { ((buffer.pa + offset) as *const u32).read() }
+}
+
 /// The largest difference of one channel between two 0xRRGGBB colours.
 fn channel_error(a: u32, b: u32) -> u32 {
     (0..3).map(|i| (((a >> (8 * i)) & 0xFF) as i32 - ((b >> (8 * i)) & 0xFF) as i32).unsigned_abs()).max().unwrap_or(0)
@@ -397,8 +411,8 @@ fn compare_scene(gpu: &Gpu, test: &scenes::Test) {
         let specs = &line[..n];
         for x in 0..s.width {
             let offset = y * s.stride + 4 * x;
-            let got = gpu.destination.read(offset) & 0x00FF_FFFF;
-            let want = gpu.source.read(offset) & 0x00FF_FFFF;
+            let got = cached(&gpu.destination, offset) & 0x00FF_FFFF;
+            let want = cached(&gpu.source, offset) & 0x00FF_FFFF;
             let texture = test.texture.then_some((s.width, s.height));
             let wrong = match scenes::expected(specs, test.colour.as_ref(), texture, x as f32 + 0.5, y as f32 + 0.5) {
                 None => {
@@ -456,8 +470,8 @@ fn compare(gpu: &Gpu) {
     for y in 0..s.height {
         for x in 0..s.width {
             let offset = y * s.stride + 4 * x;
-            let got = gpu.destination.read(offset) & 0x00FF_FFFF;
-            let want = gpu.source.read(offset) & 0x00FF_FFFF;
+            let got = cached(&gpu.destination, offset) & 0x00FF_FFFF;
+            let want = cached(&gpu.source, offset) & 0x00FF_FFFF;
             if got == want {
                 same += 1;
             } else {

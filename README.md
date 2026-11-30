@@ -540,8 +540,9 @@ core 1 started in 269 us
   physical addresses; through DRAM's uncached view at 0xc0000000 nothing arrives, as that view
   exists only in the MMU's table. `gpu_render_test` turns the MMU and caches on and reaches
   the buffers through that view: the same renders, the source drawn and the framebuffer
-  cleared in 51 ms instead of 2.6 s, each scene's pixel check 1 to 2.4 s, the whole run 27 s
-  instead of minutes.
+  cleared in 51 ms instead of 2.6 s. The checks read both surfaces through the cache (the
+  framebuffer's lines invalidated after the render): 0.3 to 0.7 s a scene, 1.4 to 1.8 s with
+  96 triangles, the whole run 16 s instead of minutes.
 
 `gpu_render_test` (phase G2, a render, `drivers::sgx_render`, [gpu-render.md](docs/gpu-render.md)):
 

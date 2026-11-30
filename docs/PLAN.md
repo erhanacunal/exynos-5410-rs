@@ -132,9 +132,11 @@ GPUs took teams years). Phases, each a stopping point:
   and several triangles per kick, measured pixel exact against a reference rasteriser
   (README). A vertex program of our own (`drivers::usse`: `limm`, `mov`, `vmad`, checked
   against `libusc`), a 2D transform, and a pixel program of our own (float colour, `vmad`,
-  `vpcku8f32`), measured pixel exact (README). Next: textures through the TAG for triangles, more primitives per block (one
-  state, many indices), uniforms as secondary attributes instead of immediates; later depth
-  kept across renders (a depth buffer through `ZLSCtl`, the Z load/store).
+  `vpcku8f32`), measured pixel exact (README). A texture sampled by our own pixel program
+  (`smp2d`, the TAG state in secondary attributes), measured (README). Next: more primitives
+  per block (one state, many indices), uniforms as secondary attributes instead of
+  immediates, texture coordinates as their own varying; later depth kept across renders (a
+  depth buffer through `ZLSCtl`, the Z load/store).
 - **G3: a usable 3D path.** Only if G2 succeeds.
 
 **Our own shader compiler**, in steps, each usable on its own:

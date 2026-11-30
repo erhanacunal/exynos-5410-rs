@@ -616,6 +616,13 @@ core 1 started in 269 us
   vertex transform and the colour transform are now one program each for any values, with 2
   and 4 temporaries instead of 8 and 12. All 16 scenes as before: every checked pixel right,
   the same pixel counts, worst error 1.
+- Texture coordinates as their own varying, as GLES2 links them: a vertex of x, y, z, colour,
+  u, v (24 bytes), the vertex program writing u and v after the position, the MTE state's
+  output and texture coordinate selects for one 2D coordinate, and an FPU iterator for it on
+  the pixel side, which the `smp2d` samples at. With the vertex colours scrambled so that a
+  sample at the colour would show: the mirrored source, the same turned 30°, and the whole
+  source mapped over the 96-triangle grid turned 30°, every checked pixel the right texel
+  (worst error 1); the other 14 scenes as before.
 - The assembler (`exynos_5410_usse`, on the host, no phone): 32 instructions (`mov`, `limm`,
   `vmad`, the two-source vector ones, `vrcp`/`vrsq`/`vlog`/`vexp`, `vpcku8f32`, the texture
   samples `smp1d/2d/3d` with their bias, replace and gradient forms and F16/C10 coordinates,

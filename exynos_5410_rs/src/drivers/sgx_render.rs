@@ -486,7 +486,16 @@ pub struct Vertex {
     /// The colour, four 8-bit channels, byte 0 red (measured), byte 3 alpha; the vertex
     /// program unpacks byte *i* into output 4 + *i*.
     pub colour: u32,
+    /// The texture coordinates, 0.0 to 1.0 across the texture (a mesh with a texture only;
+    /// iterated as their own varying, texture coordinate 0).
+    pub u: f32,
+    /// See [`Vertex::u`]; 0.0 the top line.
+    pub v: f32,
 }
+
+/// The bytes of a [`Vertex`] in GPU memory: x, y, z, colour, u, v; the vertex PDS program DMAs
+/// them into primary attributes pa0..pa5.
+const VERTEX_SIZE: u32 = 24;
 
 /// How the colour is iterated across a triangle: the pixel program's FPU iterator word
 /// (`SetupIteratorsAndTextureLookups` for the colour varying, `SetupFragmentShaderForClear`):
@@ -621,9 +630,9 @@ pub struct Triangle {
     /// A transform of the colour, done by a pixel program of this code's own (see
     /// [`colour_pixel_code`]); without one, the clear's, which writes it as it is iterated.
     pub colour: Option<ColourAffine>,
-    /// A surface sampled by the pixel program ([`TEXTURE_PIXEL_CORE`]) at the coordinates the
-    /// vertex colours carry: byte 0 (red) u, byte 1 (green) v, 0 to 255 for 0.0 to 1.0 across
-    /// the surface, interpolated between the vertices. It takes the place of `colour`.
+    /// A surface sampled by the pixel program ([`TEXTURE_PIXEL_CORE`]) at the vertices'
+    /// texture coordinates ([`Vertex::u`], [`Vertex::v`]), interpolated between them as texture
+    /// coordinate 0. It takes the place of the colour (and of `colour` and `shading`).
     pub texture: Option<Surface>,
 }
 
@@ -707,10 +716,17 @@ fn uniforms(memory: &mut Memory, heap: u32, words: &[u32], dummy: u32) -> Result
 /// coordinates.
 const TEXTURE_TEMPS: u32 = 0;
 
+/// The FPU iterator of texture coordinate 0 (`SetupIteratorsAndTextureLookups` for a
+/// `USP_HW_PSINPUT_COORD_TC0` iteration): its iterator position (0) at bit 12, 0xf, 0x01000000,
+/// two dimensions ((2 − 1) << 22), F32 (no format bit: a coordinate is a float unless asked
+/// for F16 0x20000000 or C10 0x10000000), GLES's 0x0c000000 always, and the last iterator's
+/// 0x02000000.
+const TEXCOORD0_ITERATOR: u32 = 0x0F40_000F;
+
 /// The pixel program of a [`Triangle`] with a texture after `phas`, assembled by [`usse`]:
-/// the FPU iterator leaves the colour as four floats in pa0..pa3, red and green the
-/// coordinates; the secondary program ([`texture_secondary_program`]) has put the TAG state
-/// in sa0..sa3. The texel comes back through data-return counter 0 as the surface packs it
+/// the FPU iterator ([`TEXCOORD0_ITERATOR`]) leaves texture coordinate 0 as two floats in
+/// pa0, pa1; the secondary program ([`texture_secondary_program`]) has put the TAG state in
+/// sa0..sa3. The texel comes back through data-return counter 0 as the surface packs it
 /// (the TAG words as the background object's, which a sample from USSE takes as they are).
 pub const TEXTURE_PIXEL_CORE: &str = "
     smp2d.skipinv pa0, pa0, sa0, drc0
@@ -823,12 +839,59 @@ pub fn transform_vertex_code() -> [u32; 20] {
     code
 }
 
+/// The texture coordinates' copy in a vertex program of a mesh with a texture: u and v (pa4,
+/// pa5) to texture coordinate 0, outputs o4 and o5, right after the position.
+pub const TEXCOORD_VERTEX_CORE: &str = "
+    mov.skipinv o4, pa4
+    mov.skipinv o5, pa5
+";
+
+/// The vertex program of `mesh`, and how many words of it there are: the clear's
+/// ([`CLEAR_VERTEX_CODE`]) with the copy of the position replaced by the transform
+/// ([`transform_vertex_code`]) if the mesh has one, and with a texture the texture coordinates
+/// ([`TEXCOORD_VERTEX_CORE`]) in place of the colour.
+///
+///     phas
+///     mov o0..2, pa0..2  or  TRANSFORM_VERTEX_CORE
+///     mov o3, 1.0
+///     the colour unpacked to o4..o7  or  TEXCOORD_VERTEX_CORE
+///     emitvertex, end
+fn vertex_program(mesh: &Mesh) -> ([u32; 20], usize) {
+    let mut code = [0; 20];
+    let mut n = 0;
+    let mut put = |words: &[u32]| {
+        code[n..n + words.len()].copy_from_slice(words);
+        n += words.len();
+    };
+    put(&CLEAR_VERTEX_CODE[..2]);
+    if mesh.transform.is_some() {
+        put(&transform_vertex_code()[2..8]);
+    } else {
+        put(&CLEAR_VERTEX_CODE[2..4]);
+    }
+    put(&CLEAR_VERTEX_CODE[4..6]);
+    if mesh.texture.is_some() {
+        let mut texcoords = [0; 4];
+        assemble_into(TEXCOORD_VERTEX_CORE, &mut texcoords);
+        put(&texcoords);
+    } else {
+        put(&CLEAR_VERTEX_CODE[6..14]);
+    }
+    put(&CLEAR_VERTEX_CODE[14..]);
+    (code, n)
+}
+
+/// The primary attributes a vertex program has: a [`Vertex`], pa0..pa5.
+const VERTEX_PRIMARIES: u32 = VERTEX_SIZE / 4;
+
 /// The last word of a primitive block for a vertex program with `temps` temporaries
-/// (`CalculateVertexDMSInfo`: 4 primary attributes, 8 outputs, no secondaries), without the
-/// PDS data size: the output size in 128-bit words, the USSE registers a vertex takes
-/// (primaries and temporaries) in 128-bit units, the output partition.
+/// (`CalculateVertexDMSInfo`, checked under an emulator: [`VERTEX_PRIMARIES`] primary
+/// attributes, at most 8 outputs; the secondaries change only word 2's vertex count, and not
+/// for so few), without the PDS data size: the output size in 128-bit words, the USSE
+/// registers a vertex takes (primaries and temporaries) in 128-bit units, the output
+/// partition.
 fn dms_word5(temps: u32) -> u32 {
-    let mut registers = 4 + temps;
+    let mut registers = VERTEX_PRIMARIES + temps;
     if (registers + 3) & 0xC == 0 {
         registers += 4;
     }
@@ -886,12 +949,18 @@ fn mte_state(mesh: &Mesh, pds: &[u32; 3]) -> ([u32; 16], u32) {
         body[n..n + 6].copy_from_slice(&viewport.words());
         n += 6;
     }
-    body[n] = 0x0800_1800; // output selects: 8 words a vertex, position and the colour (V0)
+    // Output selects (LinkVertexFragmentPrograms): the words a vertex, 0x1000 the position;
+    // the clear's 8 words, the position and the colour (V0, 0x800), or as GLES2 links a
+    // texture coordinate varying, 6 words, the position and texture coordinate 0, its
+    // dimensions in the texture coordinate selects (1 << 3n for two), its precision bit (1 << n)
+    // clear for high (F32).
+    let (outputs, texcoords) = if mesh.texture.is_some() { (0x0600_1000, 1) } else { (0x0800_1800, 0) };
+    body[n] = outputs;
     // MTE control: the clear's 0x10000 (positions in pixels), or a draw's 0x88000 without
     // culling (ValidateState; 0x88001 and 0x88002 cull one winding or the other).
     body[n + 1] = if mesh.viewport.is_some() { 0x8_8000 } else { 0x1_0000 };
-    body[n + 2] = 0; // no texture coordinates
-    body[n + 3] = 0;
+    body[n + 2] = texcoords; // texture coordinate selects
+    body[n + 3] = 0; // their precision
     n += 4;
     words[0] = header;
     words[1..=n].copy_from_slice(&body[..n]);
@@ -1055,12 +1124,7 @@ fn mesh_stream(
         secondaries = COLOUR_SECONDARIES;
     }
     let (pixel_use, iterator, temps, primaries) = match (&mesh.texture, &mesh.colour) {
-        (Some(_), _) => (
-            memory.alloc_words(PIXEL_USSE_HEAP, &texture_pixel_code(), 16, code)?,
-            mesh.shading.iterator() | FLOAT_ITERATION,
-            TEXTURE_TEMPS,
-            4,
-        ),
+        (Some(_), _) => (memory.alloc_words(PIXEL_USSE_HEAP, &texture_pixel_code(), 16, code)?, TEXCOORD0_ITERATOR, TEXTURE_TEMPS, 2),
         (None, Some(_)) => (
             memory.alloc_words(PIXEL_USSE_HEAP, &colour_pixel_code(), 16, code)?,
             mesh.shading.iterator() | FLOAT_ITERATION,
@@ -1085,10 +1149,11 @@ fn mesh_stream(
         code,
     )?;
 
-    // The vertices: x, y, z, colour; 16 bytes each. The indices, 16 bits, two a word.
-    let vertices = memory.alloc(GENERAL_HEAP, 16 * mesh.vertices.len() as u32, 16, sgx_mem::PLAIN)?;
+    // The vertices: x, y, z, colour, u, v; 24 bytes each. The indices, 16 bits, two a word.
+    let vertices = memory.alloc(GENERAL_HEAP, VERTEX_SIZE * mesh.vertices.len() as u32, 16, sgx_mem::PLAIN)?;
     for (i, v) in mesh.vertices.iter().enumerate() {
-        vertices.write_words(16 * i as u32, &[v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), v.colour]);
+        let words = [v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), v.colour, v.u.to_bits(), v.v.to_bits()];
+        vertices.write_words(VERTEX_SIZE * i as u32, &words);
     }
     let indices = memory.alloc(GENERAL_HEAP, (2 * index_count as u32).next_multiple_of(4), 16, sgx_mem::PLAIN)?;
     for (i, pair) in mesh.indices.chunks(2).enumerate() {
@@ -1096,28 +1161,28 @@ fn mesh_stream(
         indices.write(4 * i as u32, pair[0] as u32 | (high as u32) << 16);
     }
 
-    // The vertex program, and the PDS program that DMAs each vertex (one stream, stride 16,
-    // one element of 16 bytes to attribute 0) and starts it (PDSGenerateVertexShaderProgram,
-    // run under an emulator).
+    // The vertex program, and the PDS program that DMAs each vertex (one stream, stride 24,
+    // one element of 24 bytes to attribute 0: its size in words − 1, the stride) and starts
+    // it (PDSGenerateVertexShaderProgram, run under an emulator).
     // With a transform, our own program; its temporaries go in the task control word
     // (`(temps + 3) >> 2 << 24`, WritePDSVertexShaderProgramWithVAO), its uniforms in the
     // vertex secondary attributes, loaded by a secondary update in the VDM stream before the
     // primitive block (SetupStateUpdate without an MTE state: 0xe100, the secondaries in
     // 4-register units).
     let mut sa_update = None;
-    let (vertex_use, temps) = match &mesh.transform {
-        Some(t) => {
-            let words = t.uniforms();
-            let (program, data) = uniforms(memory, PDS_VERTEX_HEAP, &words, dummy_vertex)?;
-            sa_update = Some([program.va >> 4 | 0x4000_0000, data_size(data) | 0xE100 | (words.len() as u32 + 3) >> 2]);
-            (memory.alloc_words(VERTEX_USSE_HEAP, &transform_vertex_code(), 16, code)?, TRANSFORM_TEMPS)
-        }
-        None => (memory.alloc_words(VERTEX_USSE_HEAP, &CLEAR_VERTEX_CODE, 16, code)?, 0),
-    };
+    let mut temps = 0;
+    if let Some(t) = &mesh.transform {
+        let words = t.uniforms();
+        let (program, data) = uniforms(memory, PDS_VERTEX_HEAP, &words, dummy_vertex)?;
+        sa_update = Some([program.va >> 4 | 0x4000_0000, data_size(data) | 0xE100 | (words.len() as u32 + 3) >> 2]);
+        temps = TRANSFORM_TEMPS;
+    }
+    let (program, program_len) = vertex_program(mesh);
+    let vertex_use = memory.alloc_words(VERTEX_USSE_HEAP, &program[..program_len], 16, code)?;
     let task = vertex_code(&vertex_use) | (temps + 3) >> 2 << 24;
     let vertex = memory.alloc_words(
         PDS_VERTEX_HEAP,
-        &[vertices.va, 3, 16, 0, task, 0, 0, 0, 0x6780_0072, 0x2F01_91A3, 0x0304_01F5, 0xAF00_0000],
+        &[vertices.va, VERTEX_PRIMARIES - 1, VERTEX_SIZE, 0, task, 0, 0, 0, 0x6780_0072, 0x2F01_91A3, 0x0304_01F5, 0xAF00_0000],
         16,
         code,
     )?;

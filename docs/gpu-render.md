@@ -653,3 +653,35 @@ the colour as `vmad r0.xy, pa0, sa0, sa4`, `vmad r2.xy, pa2, sa2, sa6`, `vpcku8f
 r0, r2` (sa0..sa3 the scale, sa4..sa7 the bias), 4 temporaries; each line checked against
 `libusc` (`usse check`). One program each, whatever the values. Measured: all 16 scenes as
 before, every checked pixel right with the same counts (worst error 1), 6.1 to 6.5 ms a render.
+
+## Texture coordinates as a varying
+
+GLES2 hands a vertex shader's varyings to the pixel side as texture coordinates, never as the
+colours V0 and V1 the clear uses. `LinkVertexFragmentPrograms` sets the MTE state's words for
+them: output selects `0x1000 | size << 24`, the size 4 for the position plus each texture
+coordinate's dimensions (0x100 and one more word with a point size); texture coordinate
+selects, for coordinate *n*, 1 (two dimensions), 5 or 3 (three), 7 (four) at bit 3*n*; the
+precision word bit *n* set for medium or low precision, clear for high (F32). The vertex
+program writes the coordinates after the position, *n* in order.
+
+On the pixel side (`SetupIteratorsAndTextureLookups`, inlined in `SetupUSEFragmentShader`)
+an iteration of texture coordinate *n* is the FPU iterator `position << 12 | 0x0100000f |
+(dimensions − 1) << 22`, the position the varying's index among those linked; F32 has no
+format bit (F16 0x20000000, C10 0x10000000), then GLES's 0x0c000000, and 0x02000000 on the
+last. Texture coordinate 0 in two dimensions: 0x0f40000f, into pa0 and pa1.
+
+The vertex PDS program (`PDSGenerateVertexShaderProgram` under the emulator) takes a wider
+vertex in the same code: one element of 24 bytes is data words `vertices, 5, 24` (the size in
+words − 1, the stride) where 16 bytes were `3, 16`. `CalculateVertexDMSInfo` under the
+emulator for 6 primaries: word 5 `0x05800000 | ((4R + 15) >> 4) << 9` as before with *R* the
+primaries and temporaries; the output size (6 words) gives the same 0x05800000 as 8.
+
+Bare metal: every vertex is now x, y, z, colour, u, v (24 bytes, pa0..pa5). A mesh with a
+texture has a vertex program that writes the position and then `mov o4, pa4`, `mov o5, pa5`
+(output selects 0x06001000, texture coordinate selects 1), and the texture pixel program as
+before with the iterator 0x0f40000f in place of the colour's. Measured, with the colours handed
+to the GPU inverted so that a sample where the colour points would show: the source mirrored
+onto the triangle, the same turned 30°, and the whole source mapped over the grid of 96
+triangles turned 30° (one primitive block, coordinates i/6, j/8 at the grid's vertices): every
+checked pixel the right texel (328120 on the grid, worst error 1); the other 14 scenes as
+before, 6.1 to 6.5 ms a render.

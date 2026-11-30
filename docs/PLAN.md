@@ -137,9 +137,11 @@ GPUs took teams years). Phases, each a stopping point:
   primitive block (one state, 288 indices over 63 shared vertices, `Mesh`), measured pixel
   exact; the iterators sample at the pixel's corner (README). Uniforms as secondary attributes
   instead of immediates, loaded by a PDS DMA as GLES does (the pixel secondary program, a VDM
-  secondary update for the vertex program): the same 16 scenes measured right (README). Next:
-  texture coordinates as their own varying; later depth kept across renders (a depth buffer
-  through `ZLSCtl`, the Z load/store).
+  secondary update for the vertex program): the same 16 scenes measured right (README). Texture
+  coordinates as their own varying (GLES2's output and texture coordinate selects, an FPU
+  iterator for TC0): measured (README). Next: depth kept across renders (a depth buffer
+  through `ZLSCtl`, the Z load/store); with it, or before, the colour and a texture together
+  (two iterators: the pixel PDS program for more than one).
 - **G3: a usable 3D path.** Only if G2 succeeds.
 
 **Our own shader compiler**, in steps, each usable on its own:

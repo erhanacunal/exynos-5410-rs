@@ -43,8 +43,10 @@ pub struct Test {
     pub transform: Option<Affine>,
     /// A transform of the colour our own pixel program applies.
     pub colour: Option<ColourAffine>,
-    /// Whether the triangles sample the source (our own pixel program, `smp2d`), at the
-    /// coordinates their corner colours carry (red u, green v, in 1/255).
+    /// Whether the triangles sample the source (our own pixel program, `smp2d`), at texture
+    /// coordinates of their own (a varying): here those the corner colours give (red u, green
+    /// v, in 1/255), while the colours handed to the GPU are inverted, so that sampling where
+    /// the colour points would show.
     pub texture: bool,
 }
 
@@ -145,7 +147,7 @@ const TILTED: [(f32, f32, f32, u32); 3] = [(880.0, 420.0, -0.8, BLUE), (900.0, 1
 /// left to right: u = 1 − x / 1080, v = y / 1920, in 1/255.
 const MIRRORED: [(f32, f32, f32, u32); 3] = [(540.0, 400.0, 0.0, 128 | 53 << 8), (950.0, 1450.0, 0.0, 31 | 193 << 8), (130.0, 1450.0, 0.0, 224 | 193 << 8)];
 
-pub const TESTS: [Test; 16] = [
+pub const TESTS: [Test; 17] = [
     Test {
         name: "flat, pixels",
         viewport: false,
@@ -297,6 +299,15 @@ pub const TESTS: [Test; 16] = [
         texture: false,
     },
     Test {
+        name: "texture coordinates as a varying: the source over the grid, turned 30 degrees",
+        viewport: true,
+        grid: Some(GRID),
+        triangles: &[],
+        transform: Some(TURN),
+        colour: None,
+        texture: true,
+    },
+    Test {
         name: "one primitive block: the grid sloping in depth, then the near triangle, depth less",
         viewport: true,
         grid: Some(SLOPE),
@@ -313,14 +324,20 @@ pub const TESTS: [Test; 16] = [
 /// the surface a textured test samples.
 pub fn with_meshes<R>(test: &Test, source: &Surface, f: impl FnOnce(&[Mesh]) -> R) -> R {
     let vertex = |(x, y, z, colour): (f32, f32, f32, u32)| {
+        // Textured: the coordinates from red and green, the colour itself scrambled.
+        let (u, v, colour) = if test.texture {
+            ((colour & 0xFF) as f32 / 255.0, ((colour >> 8) & 0xFF) as f32 / 255.0, !colour)
+        } else {
+            (0.0, 0.0, colour)
+        };
         if test.viewport {
             let (x, y) = VIEWPORT.from_pixels(x, y);
-            Vertex { x, y, z, colour }
+            Vertex { x, y, z, colour, u, v }
         } else {
-            Vertex { x, y, z: window_depth(z), colour }
+            Vertex { x, y, z: window_depth(z), colour, u, v }
         }
     };
-    let zero = Vertex { x: 0.0, y: 0.0, z: 0.0, colour: 0 };
+    let zero = Vertex { x: 0.0, y: 0.0, z: 0.0, colour: 0, u: 0.0, v: 0.0 };
     let mut grid_vertices = [zero; GRID_VERTICES];
     let mut grid_indices = [0u16; GRID_INDICES];
     let mut triangle_vertices = [[zero; 3]; 2];
@@ -446,12 +463,12 @@ fn weights(c: &[(f32, f32, f32, u32); 3], x: f32, y: f32) -> [f32; 3] {
 /// The colour of `spec` at (`x`, `y`), 0xRRGGBB as the framebuffer holds it: the first
 /// corner's when flat, the corners blended by weight with Gouraud; then `grade` applied in
 /// 0.0..1.0 and clamped. With `texture` (the source's size), the source's pattern where the
-/// blended red and green point, or `None` within 1.5 texels of a blue square's edge (where
-/// the filter decides).
+/// texture coordinates (the corners' red and green, always interpolated) point, or `None`
+/// within 1.5 texels of a blue square's edge (where the filter decides).
 fn colour(spec: &Spec, grade: Option<&ColourAffine>, texture: Option<(u32, u32)>, x: f32, y: f32) -> Option<u32> {
     let w = match spec.shading {
-        Shading::Flat => [1.0, 0.0, 0.0],
-        Shading::Gouraud => weights(&spec.corners, x, y),
+        Shading::Flat if texture.is_none() => [1.0, 0.0, 0.0],
+        _ => weights(&spec.corners, x, y),
     };
     let mut out = [0.0f32; 3];
     for (corner, w) in spec.corners.iter().zip(w) {

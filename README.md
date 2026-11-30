@@ -599,6 +599,12 @@ core 1 started in 269 us
   1), 6.3 ms a render. The end of a USSE program is `libusc`'s flags-1 bit 17, not bit 2 as
   first named (a program ending with bit 2 hangs the 3D pass). The pixel DMS info is now
   `CalculatePixelDMSInfo` ported as it is.
+- Many triangles in one primitive block, as `glDrawElements` draws them: one state update and
+  one block of 288 16-bit indices over 63 shared vertices (a 6 × 8 grid of quads, `Mesh`).
+  The grid, the grid turned 30° by our vertex program, and the grid sloping in depth under the
+  near triangle: every checked pixel right (worst error 1), 6.5 ms a render. The colour is
+  iterated at each pixel's top left corner, not its centre (the reference rasteriser off by 3
+  where the colour changes 2.7 a pixel, exact at the corner).
 - The assembler (`exynos_5410_usse`, on the host, no phone): 32 instructions (`mov`, `limm`,
   `vmad`, the two-source vector ones, `vrcp`/`vrsq`/`vlog`/`vexp`, `vpcku8f32`, the texture
   samples `smp1d/2d/3d` with their bias, replace and gradient forms and F16/C10 coordinates,

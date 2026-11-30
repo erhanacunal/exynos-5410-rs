@@ -7,7 +7,7 @@
 //! pixels. Pixels within 2 of any triangle's edge are not checked, nor those where two depths
 //! are too close to call.
 
-use exynos_5410_rs::drivers::sgx_render::{Affine, ColourAffine, Compare, Depth, Shading, Surface, Triangle, Vertex, Viewport};
+use exynos_5410_rs::drivers::sgx_render::{Affine, ColourAffine, Compare, Depth, Mesh, Shading, Surface, Vertex, Viewport};
 
 /// The source pattern (`width` × `height`): red across, green down, blue squares of 64 pixels.
 pub fn pattern(x: u32, y: u32, width: u32, height: u32) -> u32 {
@@ -36,6 +36,9 @@ pub struct Spec {
 pub struct Test {
     pub name: &'static str,
     pub viewport: bool,
+    /// A grid drawn first, as one mesh: one state, one primitive block.
+    pub grid: Option<Grid>,
+    /// Then each of these, its own state and primitive block.
     pub triangles: &'static [Spec],
     pub transform: Option<Affine>,
     /// A transform of the colour our own pixel program applies.
@@ -44,6 +47,73 @@ pub struct Test {
     /// coordinates their corner colours carry (red u, green v, in 1/255).
     pub texture: bool,
 }
+
+/// A grid of `columns` × `rows` quads, two triangles each, over a rectangle in pixels: the
+/// vertices shared between the quads that meet at them, the whole drawn by one primitive block
+/// of 6 × `columns` × `rows` indices. Vertex (i, j) has red i / `columns`, green j / `rows`,
+/// and blue on every other vertex, so that a triangle given the wrong corners shows in the wrong
+/// colours; with `slope` its depth runs from −0.8 at the left edge to 0.8 at the right.
+#[derive(Clone, Copy)]
+pub struct Grid {
+    pub columns: usize,
+    pub rows: usize,
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+    pub slope: bool,
+    pub depth: Depth,
+}
+
+/// The most quads across and down a [`Grid`] has.
+const GRID_MAX: usize = 8;
+/// Its most vertices and indices.
+const GRID_VERTICES: usize = (GRID_MAX + 1) * (GRID_MAX + 1);
+const GRID_INDICES: usize = 6 * GRID_MAX * GRID_MAX;
+/// The most triangles a test draws, all told.
+pub const MAX_SPECS: usize = 2 * GRID_MAX * GRID_MAX + 2;
+
+impl Grid {
+    /// Vertex (`i`, `j`), `i` across: its position in pixels, depth, colour.
+    fn corner(&self, i: usize, j: usize) -> (f32, f32, f32, u32) {
+        let x = self.left + self.width * i as f32 / self.columns as f32;
+        let y = self.top + self.height * j as f32 / self.rows as f32;
+        let z = if self.slope { -0.8 + 1.6 * i as f32 / self.columns as f32 } else { 0.0 };
+        let r = (i * 255 / self.columns) as u32;
+        let g = (j * 255 / self.rows) as u32;
+        let b = if (i + j) % 2 == 1 { 0xFF } else { 0 };
+        (x, y, z, 0xFF00_0000 | b << 16 | g << 8 | r)
+    }
+
+    /// The vertices in index order: row by row.
+    fn vertices(&self) -> impl Iterator<Item = (f32, f32, f32, u32)> + '_ {
+        (0..=self.rows).flat_map(move |j| (0..=self.columns).map(move |i| self.corner(i, j)))
+    }
+
+    /// The indices, three a triangle: each quad's top left, top right, bottom left, then top
+    /// right, bottom right, bottom left.
+    fn indices(&self) -> impl Iterator<Item = u16> + '_ {
+        let n = move |i: usize, j: usize| (j * (self.columns + 1) + i) as u16;
+        (0..self.rows).flat_map(move |j| {
+            (0..self.columns).flat_map(move |i| [n(i, j), n(i + 1, j), n(i, j + 1), n(i + 1, j), n(i + 1, j + 1), n(i, j + 1)])
+        })
+    }
+
+    /// Its triangles as the check sees them, in drawing order.
+    fn specs(&self) -> impl Iterator<Item = Spec> + '_ {
+        let mut indices = self.indices();
+        let across = self.columns + 1;
+        core::iter::from_fn(move || {
+            let mut corner = || indices.next().map(|k| self.corner(k as usize % across, k as usize / across));
+            Some(Spec { corners: [corner()?, corner()?, corner()?], shading: Shading::Gouraud, depth: self.depth })
+        })
+    }
+}
+
+/// 6 × 8 quads, 96 triangles from 63 vertices, over most of the viewport.
+const GRID: Grid = Grid { columns: 6, rows: 8, left: 140.0, top: 360.0, width: 800.0, height: 1080.0, slope: false, depth: Depth::OFF };
+/// The same with its depth sloping from near on the left to far on the right.
+const SLOPE: Grid = Grid { slope: true, depth: Depth::LESS, ..GRID };
 
 /// Every channel as it is.
 const IDENTITY: ColourAffine = ColourAffine { scale: [1.0; 4], bias: [0.0; 4] };
@@ -75,10 +145,11 @@ const TILTED: [(f32, f32, f32, u32); 3] = [(880.0, 420.0, -0.8, BLUE), (900.0, 1
 /// left to right: u = 1 − x / 1080, v = y / 1920, in 1/255.
 const MIRRORED: [(f32, f32, f32, u32); 3] = [(540.0, 400.0, 0.0, 128 | 53 << 8), (950.0, 1450.0, 0.0, 31 | 193 << 8), (130.0, 1450.0, 0.0, 224 | 193 << 8)];
 
-pub const TESTS: [Test; 13] = [
+pub const TESTS: [Test; 16] = [
     Test {
         name: "flat, pixels",
         viewport: false,
+        grid: None,
         triangles: &[Spec { corners: RGB, shading: Shading::Flat, depth: Depth::OFF }],
         transform: None,
         colour: None,
@@ -87,6 +158,7 @@ pub const TESTS: [Test; 13] = [
     Test {
         name: "Gouraud, pixels",
         viewport: false,
+        grid: None,
         triangles: &[Spec { corners: RGB, shading: Shading::Gouraud, depth: Depth::OFF }],
         transform: None,
         colour: None,
@@ -95,6 +167,7 @@ pub const TESTS: [Test; 13] = [
     Test {
         name: "Gouraud, viewport",
         viewport: true,
+        grid: None,
         triangles: &[Spec { corners: RGB, shading: Shading::Gouraud, depth: Depth::OFF }],
         transform: None,
         colour: None,
@@ -103,6 +176,7 @@ pub const TESTS: [Test; 13] = [
     Test {
         name: "near then far, no depth test (the far one on top)",
         viewport: true,
+        grid: None,
         triangles: &[
             Spec { corners: NEAR, shading: Shading::Flat, depth: Depth::OFF },
             Spec { corners: FAR, shading: Shading::Flat, depth: Depth::OFF },
@@ -114,6 +188,7 @@ pub const TESTS: [Test; 13] = [
     Test {
         name: "near then far, depth less (the near one on top)",
         viewport: true,
+        grid: None,
         triangles: &[
             Spec { corners: NEAR, shading: Shading::Flat, depth: Depth::LESS },
             Spec { corners: FAR, shading: Shading::Flat, depth: Depth::LESS },
@@ -125,6 +200,7 @@ pub const TESTS: [Test; 13] = [
     Test {
         name: "intersecting, depth less",
         viewport: true,
+        grid: None,
         triangles: &[
             Spec { corners: NEAR, shading: Shading::Flat, depth: Depth::LESS },
             Spec { corners: TILTED, shading: Shading::Flat, depth: Depth::LESS },
@@ -136,6 +212,7 @@ pub const TESTS: [Test; 13] = [
     Test {
         name: "our vertex program: Gouraud, turned 30 degrees and scaled 0.7",
         viewport: true,
+        grid: None,
         triangles: &[Spec { corners: RGB, shading: Shading::Gouraud, depth: Depth::OFF }],
         transform: Some(TURN),
         colour: None,
@@ -144,6 +221,7 @@ pub const TESTS: [Test; 13] = [
     Test {
         name: "our vertex program: intersecting, depth less, turned -20 degrees and scaled 0.9",
         viewport: true,
+        grid: None,
         triangles: &[
             Spec { corners: NEAR, shading: Shading::Flat, depth: Depth::LESS },
             Spec { corners: TILTED, shading: Shading::Flat, depth: Depth::LESS },
@@ -155,6 +233,7 @@ pub const TESTS: [Test; 13] = [
     Test {
         name: "our pixel program: Gouraud through floats, unchanged",
         viewport: true,
+        grid: None,
         triangles: &[Spec { corners: RGB, shading: Shading::Gouraud, depth: Depth::OFF }],
         transform: None,
         colour: Some(IDENTITY),
@@ -163,6 +242,7 @@ pub const TESTS: [Test; 13] = [
     Test {
         name: "our pixel and vertex programs: Gouraud graded, turned 30 degrees",
         viewport: true,
+        grid: None,
         triangles: &[Spec { corners: RGB, shading: Shading::Gouraud, depth: Depth::OFF }],
         transform: Some(TURN),
         colour: Some(GRADE),
@@ -171,6 +251,7 @@ pub const TESTS: [Test; 13] = [
     Test {
         name: "our pixel program: intersecting, depth less, inverted",
         viewport: true,
+        grid: None,
         triangles: &[
             Spec { corners: NEAR, shading: Shading::Flat, depth: Depth::LESS },
             Spec { corners: TILTED, shading: Shading::Flat, depth: Depth::LESS },
@@ -182,6 +263,7 @@ pub const TESTS: [Test; 13] = [
     Test {
         name: "our texture sample: the source mirrored",
         viewport: true,
+        grid: None,
         triangles: &[Spec { corners: MIRRORED, shading: Shading::Gouraud, depth: Depth::OFF }],
         transform: None,
         colour: None,
@@ -190,55 +272,105 @@ pub const TESTS: [Test; 13] = [
     Test {
         name: "our texture sample and vertex program: the source mirrored, turned 30 degrees",
         viewport: true,
+        grid: None,
         triangles: &[Spec { corners: MIRRORED, shading: Shading::Gouraud, depth: Depth::OFF }],
         transform: Some(TURN),
         colour: None,
         texture: true,
     },
-];
-
-/// The GPU's triangles for `test`: positions in pixels (depth as a window depth, 0.5 + z / 2,
-/// which the clear's MTE state takes as it is), or normalised device coordinates through
-/// [`VIEWPORT`]; `source` the surface a textured test samples.
-pub fn triangles(test: &Test, source: &Surface) -> ([Triangle; 2], usize) {
-    let none = Triangle {
-        vertices: [Vertex { x: 0.0, y: 0.0, z: 0.0, colour: 0 }; 3],
-        shading: Shading::Flat,
-        viewport: None,
-        depth: Depth::OFF,
+    Test {
+        name: "one primitive block: a grid of 96 triangles from 63 shared vertices",
+        viewport: true,
+        grid: Some(GRID),
+        triangles: &[],
         transform: None,
         colour: None,
-        texture: None,
+        texture: false,
+    },
+    Test {
+        name: "one primitive block and our vertex program: the grid turned 30 degrees",
+        viewport: true,
+        grid: Some(GRID),
+        triangles: &[],
+        transform: Some(TURN),
+        colour: None,
+        texture: false,
+    },
+    Test {
+        name: "one primitive block: the grid sloping in depth, then the near triangle, depth less",
+        viewport: true,
+        grid: Some(SLOPE),
+        triangles: &[Spec { corners: NEAR, shading: Shading::Flat, depth: Depth::LESS }],
+        transform: None,
+        colour: None,
+        texture: false,
+    },
+];
+
+/// Calls `f` with the GPU's meshes for `test`: the grid as one, then each triangle as one of
+/// three indices; positions in pixels (depth as a window depth, 0.5 + z / 2, which the clear's
+/// MTE state takes as it is), or normalised device coordinates through [`VIEWPORT`]; `source`
+/// the surface a textured test samples.
+pub fn with_meshes<R>(test: &Test, source: &Surface, f: impl FnOnce(&[Mesh]) -> R) -> R {
+    let vertex = |(x, y, z, colour): (f32, f32, f32, u32)| {
+        if test.viewport {
+            let (x, y) = VIEWPORT.from_pixels(x, y);
+            Vertex { x, y, z, colour }
+        } else {
+            Vertex { x, y, z: window_depth(z), colour }
+        }
     };
-    let mut out = [none; 2];
-    for (slot, spec) in out.iter_mut().zip(test.triangles) {
-        let vertices = spec.corners.map(|(x, y, z, colour)| {
-            if test.viewport {
-                let (x, y) = VIEWPORT.from_pixels(x, y);
-                Vertex { x, y, z, colour }
-            } else {
-                Vertex { x, y, z: window_depth(z), colour }
-            }
-        });
-        *slot = Triangle {
-            vertices,
-            shading: spec.shading,
-            viewport: test.viewport.then_some(VIEWPORT),
-            depth: spec.depth,
-            transform: test.transform,
-            colour: test.colour,
-            texture: test.texture.then_some(*source),
-        };
+    let zero = Vertex { x: 0.0, y: 0.0, z: 0.0, colour: 0 };
+    let mut grid_vertices = [zero; GRID_VERTICES];
+    let mut grid_indices = [0u16; GRID_INDICES];
+    let mut triangle_vertices = [[zero; 3]; 2];
+    for (slot, spec) in triangle_vertices.iter_mut().zip(test.triangles) {
+        *slot = spec.corners.map(vertex);
     }
-    (out, test.triangles.len())
+    let mut v = 0;
+    let mut k = 0;
+    if let Some(grid) = &test.grid {
+        for (slot, corner) in grid_vertices.iter_mut().zip(grid.vertices()) {
+            *slot = vertex(corner);
+            v += 1;
+        }
+        for (slot, index) in grid_indices.iter_mut().zip(grid.indices()) {
+            *slot = index;
+            k += 1;
+        }
+    }
+    let mesh = |vertices, indices, shading, depth| Mesh {
+        vertices,
+        indices,
+        shading,
+        viewport: test.viewport.then_some(VIEWPORT),
+        depth,
+        transform: test.transform,
+        colour: test.colour,
+        texture: test.texture.then_some(*source),
+    };
+    let mut meshes = [mesh(&[], &[], Shading::Flat, Depth::OFF); 3];
+    let mut n = 0;
+    if let Some(grid) = &test.grid {
+        meshes[0] = mesh(&grid_vertices[..v], &grid_indices[..k], Shading::Gouraud, grid.depth);
+        n = 1;
+    }
+    for (vertices, spec) in triangle_vertices.iter().zip(test.triangles) {
+        meshes[n] = mesh(vertices, &[0, 1, 2], spec.shading, spec.depth);
+        n += 1;
+    }
+    f(&meshes[..n])
 }
 
-/// `test`'s triangles where they should land on screen: with the transform applied to the
-/// corners (through normalised device coordinates).
-pub fn placed(test: &Test) -> ([Spec; 2], usize) {
-    let mut out = [test.triangles[0]; 2];
-    for (slot, spec) in out.iter_mut().zip(test.triangles) {
-        *slot = *spec;
+/// `test`'s triangles in drawing order (the grid's, then the others) where they should land on
+/// screen: with the transform applied to the corners (through normalised device coordinates).
+pub fn placed(test: &Test) -> ([Spec; MAX_SPECS], usize) {
+    let blank = Spec { corners: [(0.0, 0.0, 0.0, 0); 3], shading: Shading::Flat, depth: Depth::OFF };
+    let mut out = [blank; MAX_SPECS];
+    let grid = test.grid.iter().flat_map(|g| g.specs());
+    let mut n = 0;
+    for (slot, spec) in out.iter_mut().zip(grid.chain(test.triangles.iter().copied())) {
+        *slot = spec;
         if let Some(t) = &test.transform {
             for c in slot.corners.iter_mut() {
                 let (x, y) = VIEWPORT.from_pixels(c.0, c.1);
@@ -246,8 +378,24 @@ pub fn placed(test: &Test) -> ([Spec; 2], usize) {
                 (c.0, c.1) = VIEWPORT.to_pixels(x, y);
             }
         }
+        n += 1;
     }
-    (out, test.triangles.len())
+    (out, n)
+}
+
+/// Copies into `out`, in order, those of `specs` that reach within 3 pixels of line `y` (those
+/// [`expected`] can find a pixel of the line inside or near); returns how many.
+pub fn reaching(specs: &[Spec], y: f32, out: &mut [Spec; MAX_SPECS]) -> usize {
+    let mut n = 0;
+    for spec in specs {
+        let c = &spec.corners;
+        let (y0, y1) = (c[0].1.min(c[1].1).min(c[2].1), c[0].1.max(c[1].1).max(c[2].1));
+        if y >= y0 - 3.0 && y <= y1 + 3.0 {
+            out[n] = *spec;
+            n += 1;
+        }
+    }
+    n
 }
 
 /// The depth a normalised device z gives with [`VIEWPORT`]'s range.
@@ -266,6 +414,13 @@ fn sqrt(v: f32) -> f32 {
 /// How far (`x`, `y`) lies inside the triangle, in pixels: the smallest distance to its edges,
 /// negative outside.
 fn inside(c: &[(f32, f32, f32, u32); 3], x: f32, y: f32) -> f32 {
+    // Well outside the bounding box: no need for the distances (only the sign and whether
+    // within 2 of an edge matter).
+    let (x0, x1) = (c[0].0.min(c[1].0).min(c[2].0), c[0].0.max(c[1].0).max(c[2].0));
+    let (y0, y1) = (c[0].1.min(c[1].1).min(c[2].1), c[0].1.max(c[1].1).max(c[2].1));
+    if x < x0 - 3.0 || x > x1 + 3.0 || y < y0 - 3.0 || y > y1 + 3.0 {
+        return -3.0;
+    }
     let area = (c[1].0 - c[0].0) * (c[2].1 - c[0].1) - (c[2].0 - c[0].0) * (c[1].1 - c[0].1);
     let mut least = f32::MAX;
     for i in 0..3 {
@@ -359,7 +514,10 @@ pub fn expected(specs: &[Spec], grade: Option<&ColourAffine>, texture: Option<(u
             return None;
         }
         if passes(spec.depth.compare, z, depth) {
-            shown = Some(colour(spec, grade, texture, x, y)?);
+            // The iterators give the colour at the pixel's top left corner, not its centre
+            // (measured: the grid turned 30 degrees, where blue changes 2.7 a pixel, matched
+            // exactly at the corner and off by 3 at the centre); coverage is at the centre.
+            shown = Some(colour(spec, grade, texture, x - 0.5, y - 0.5)?);
             if spec.depth.write {
                 depth = z;
             }

@@ -133,8 +133,9 @@ GPUs took teams years). Phases, each a stopping point:
   (README). A vertex program of our own (`drivers::usse`: `limm`, `mov`, `vmad`, checked
   against `libusc`), a 2D transform, and a pixel program of our own (float colour, `vmad`,
   `vpcku8f32`), measured pixel exact (README). A texture sampled by our own pixel program
-  (`smp2d`, the TAG state in secondary attributes), measured (README). Next: more primitives
-  per block (one state, many indices), uniforms as secondary attributes instead of
+  (`smp2d`, the TAG state in secondary attributes), measured (README). Many triangles in one
+  primitive block (one state, 288 indices over 63 shared vertices, `Mesh`), measured pixel
+  exact; the iterators sample at the pixel's corner (README). Next: uniforms as secondary attributes instead of
   immediates, texture coordinates as their own varying; later depth kept across renders (a
   depth buffer through `ZLSCtl`, the Z load/store).
 - **G3: a usable 3D path.** Only if G2 succeeds.

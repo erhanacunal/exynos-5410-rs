@@ -592,3 +592,31 @@ same turned 30° by our vertex program (the texture turns with it): every checke
 source's texel where the interpolated coordinates point, worst error 1 per channel (pixels
 within 1.5 texels of the pattern's blue squares' edges not checked: the filter is not known),
 6.3 ms a render.
+
+## Many triangles in one primitive block
+
+`glDrawElements` (`DrawElementsIndexBO`, `GLES2EmitState`) draws any number of triangles with
+the same 6-word block as the clear's single one: word 0 `count | 0x81c00000 | VDM primitive
+type` (`aui32GLES2PrimToVDMPrim`; the count field 22 bits, and GLES splits a draw into
+batches of at most 0x3fffff indices), word 1 the index address (`& ~1` for 16-bit indices,
+`& ~3` for 32-bit), word 2 the index offset ORed with the DMS word (0x01000000 more for 32-bit
+indices, which GLES also takes when offset + count passes 0x10000), word 3 0x3fffff, words 4
+and 5 the vertex PDS program as before. One MTE state update before it serves every triangle.
+The vertex PDS program is unchanged: its DMA count (3, four words a vertex) is per vertex, and
+the vertex program runs once for each vertex an index names.
+
+Bare metal (`Mesh`, `Scene::new` takes meshes; a `Triangle` is a mesh of indices 0, 1, 2): a
+grid of 6 × 8 quads, 96 triangles from 63 shared vertices, 288 16-bit indices in one block.
+Vertex (*i*, *j*) has red *i*/6, green *j*/8 and blue on every other vertex, so that a triangle
+given the wrong corners shows in the wrong colours. Measured through the viewport: the grid,
+the grid turned 30° by our vertex program, and the grid sloping in depth (−0.8 to 0.8) with the
+near triangle drawn after it, depth less. Every checked pixel as the reference rasteriser has
+it (778240, 359808 and 767004 pixels drawn, worst error 1 per channel), 6.5 ms a render, the
+region headers written by all three cores.
+
+**Where the iterators sample.** The ISP decides coverage at the pixel's centre, but the colour
+(and so a sample's texture coordinates) is iterated at its top left corner, (*x*, *y*) rather
+than (*x* + ½, *y* + ½). With the turned grid, where blue changes 2.7 a pixel, a reference at the
+centre was off by 3 on 77% of the pixels; at the corner, six printed pixels matched exactly and
+every pixel is within 1. The earlier scenes' colours change at most 2 a pixel, inside the
+check's tolerance, so they never showed it.

@@ -43,8 +43,11 @@ pub enum Error {
     Template,
     /// A surface larger than this code handles (2048 pixels either way; no 4K render).
     Size,
-    /// More triangles in a scene than [`MAX_TRIANGLES`].
-    TooManyTriangles,
+    /// More meshes in a scene than [`MAX_MESHES`].
+    TooManyMeshes,
+    /// A mesh whose indices are not whole triangles, are none or more than [`MAX_INDICES`], or
+    /// name a vertex it does not have.
+    Indices,
 }
 
 impl From<sgx_mem::Error> for Error {
@@ -798,8 +801,8 @@ fn dms_word5(temps: u32) -> u32 {
     0x0580_0000 | ((registers * 4 + 15) >> 4) << 9
 }
 
-/// The most triangles a [`Scene`] draws.
-pub const MAX_TRIANGLES: usize = 16;
+/// The most meshes (each a state update and a primitive block) a [`Scene`] draws.
+pub const MAX_MESHES: usize = 16;
 
 /// The state emit USSE program for `count` words (`USEGenWriteStateEmitProgram`, as
 /// `InitSpecialUSECodeBlocks` writes 1 to 16 of them): `phas`, one `mov` of the words from
@@ -833,18 +836,18 @@ const CLEAR_PIXEL_CODE: [u32; 4] = [PHAS[0], PHAS[1], 0xA000_0000, 0x50A5_0009];
 /// viewport (8), the output selects (10), the MTE control (12), the texture coordinate
 /// selects and precision (14, 15). Colour written, no stencil, no region clip.
 /// Returns the words and how many there are.
-fn mte_state(triangle: &Triangle, pds: &[u32; 3]) -> ([u32; 16], u32) {
+fn mte_state(mesh: &Mesh, pds: &[u32; 3]) -> ([u32; 16], u32) {
     let mut words = [0; 16];
     let mut header = 0xD443;
     let mut body = [0; 15];
     let mut n = 0;
     // ISP A: the depth test, an opaque triangle (pass type 0, primitive type 0), ISP B follows.
-    body[n] = triangle.depth.isp_a() | 0x200;
+    body[n] = mesh.depth.isp_a() | 0x200;
     body[n + 1] = 0xF << 12; // ISP B: colour mask
     n += 2;
     body[n..n + 3].copy_from_slice(pds);
     n += 3;
-    if let Some(viewport) = &triangle.viewport {
+    if let Some(viewport) = &mesh.viewport {
         header |= 0x100;
         body[n..n + 6].copy_from_slice(&viewport.words());
         n += 6;
@@ -852,13 +855,60 @@ fn mte_state(triangle: &Triangle, pds: &[u32; 3]) -> ([u32; 16], u32) {
     body[n] = 0x0800_1800; // output selects: 8 words a vertex, position and the colour (V0)
     // MTE control: the clear's 0x10000 (positions in pixels), or a draw's 0x88000 without
     // culling (ValidateState; 0x88001 and 0x88002 cull one winding or the other).
-    body[n + 1] = if triangle.viewport.is_some() { 0x8_8000 } else { 0x1_0000 };
+    body[n + 1] = if mesh.viewport.is_some() { 0x8_8000 } else { 0x1_0000 };
     body[n + 2] = 0; // no texture coordinates
     body[n + 3] = 0;
     n += 4;
     words[0] = header;
     words[1..=n].copy_from_slice(&body[..n]);
     (words, n as u32 + 1)
+}
+
+/// Indices of [`Triangle::mesh`].
+static TRIANGLE_INDICES: [u16; 3] = [0, 1, 2];
+
+impl Triangle {
+    /// The triangle as a [`Mesh`] of one: indices 0, 1, 2.
+    pub fn mesh(&self) -> Mesh<'_> {
+        Mesh {
+            vertices: &self.vertices,
+            indices: &TRIANGLE_INDICES,
+            shading: self.shading,
+            viewport: self.viewport,
+            depth: self.depth,
+            transform: self.transform,
+            colour: self.colour,
+            texture: self.texture,
+        }
+    }
+}
+
+/// The most indices one primitive block takes (`DrawElementsIndexBO` splits a draw into
+/// batches of at most 0x3fffff; the count field of the block's first word is 22 bits).
+pub const MAX_INDICES: usize = 0x3F_FFFF;
+
+/// Triangles that share one state, drawn as `glDrawElements(GL_TRIANGLES, ...)` draws them
+/// (`DrawElementsIndexBO`, `GLES2EmitState`): one MTE state update, then one VDM primitive
+/// block over all the indices (16-bit, a triangle list), each three a triangle in order. The
+/// vertex program runs once for each vertex an index names, so shared corners are shared.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mesh<'a> {
+    /// The vertices, as [`Triangle`]'s.
+    pub vertices: &'a [Vertex],
+    /// Three a triangle, each below `vertices.len()`; at most [`MAX_INDICES`].
+    pub indices: &'a [u16],
+    /// As [`Triangle::shading`].
+    pub shading: Shading,
+    /// As [`Triangle::viewport`].
+    pub viewport: Option<Viewport>,
+    /// As [`Triangle::depth`].
+    pub depth: Depth,
+    /// As [`Triangle::transform`].
+    pub transform: Option<Affine>,
+    /// As [`Triangle::colour`].
+    pub colour: Option<ColourAffine>,
+    /// As [`Triangle::texture`].
+    pub texture: Option<Surface>,
 }
 
 /// What a frame's kick needs: the programs and the values they are reached by.
@@ -873,8 +923,8 @@ pub struct Scene {
     pub end_of_tile: Buffer,
     /// The background object's pixel PDS program (with the TAG state).
     pub background: Buffer,
-    /// How many triangles it draws.
-    pub triangles: usize,
+    /// How many meshes it draws.
+    pub meshes: usize,
 }
 
 /// The USSE attribute registers of the core (`ui32NumUSEAttributeRegisters`,
@@ -933,45 +983,49 @@ fn pds_state(secondary: &Buffer, secondary_data: u32, primary: &Buffer, primary_
     ]
 }
 
-/// The VDM words that draw `triangle`, before the terminate: the MTE state update and the
+/// The VDM words that draw `mesh`, before the terminate: the MTE state update and the
 /// primitive block (`SendClearPrims`, `WriteMTEStateCopyPrograms`, `SetupStateUpdate`,
-/// `SetupVerticesAndShaderForClear`). Returns them and the vertex buffer.
-fn triangle_stream(memory: &mut Memory, triangle: &Triangle, secondary: &Buffer, dummy: u32) -> Result<([u32; 8], Buffer), Error> {
+/// `SetupVerticesAndShaderForClear`, `GLES2EmitState`). Returns them and the vertex buffer.
+fn mesh_stream(memory: &mut Memory, mesh: &Mesh, secondary: &Buffer, dummy: u32) -> Result<([u32; 8], Buffer), Error> {
     let code = sgx_mem::PLAIN;
+    let index_count = mesh.indices.len();
+    if index_count == 0 || index_count % 3 != 0 || index_count > MAX_INDICES || mesh.indices.iter().any(|&i| i as usize >= mesh.vertices.len()) {
+        return Err(Error::Indices);
+    }
 
     // The pixel side: the program (colour mask 0xf) and its PDS program, one FPU iterator
     // (the vertex colour, packed; flat or Gouraud by `Shading`) and no texture (PDSGeneratePixelShaderProgram
     // as SetupFragmentShaderForClear asks for it, run under an emulator).
     // With a colour transform, our own program, the colour iterated as four floats.
     // With a texture, the sample: the coordinates iterated as floats like the transformed
-    // colour, the TAG state put in by a secondary program of the triangle's own.
+    // colour, the TAG state put in by a secondary program of the mesh's own.
     let mut secondary = *secondary;
     let (mut secondary_data, mut secondaries) = (16, 0);
-    if let Some(texture) = &triangle.texture {
+    if let Some(texture) = &mesh.texture {
         let (program, size) = texture_secondary_program(dummy, &tag_state(texture));
         secondary = memory.alloc_words(PDS_PIXEL_HEAP, &program, 16, code)?;
         (secondary_data, secondaries) = (size, 4);
     }
-    let (pixel_use, iterator, temps, primaries) = match (&triangle.texture, &triangle.colour) {
+    let (pixel_use, iterator, temps, primaries) = match (&mesh.texture, &mesh.colour) {
         (Some(_), _) => (
             memory.alloc_words(PIXEL_USSE_HEAP, &texture_pixel_code(), 16, code)?,
-            triangle.shading.iterator() | FLOAT_ITERATION,
+            mesh.shading.iterator() | FLOAT_ITERATION,
             TEXTURE_TEMPS,
             4,
         ),
         (None, Some(c)) => (
             memory.alloc_words(PIXEL_USSE_HEAP, &colour_pixel_code(c), 16, code)?,
-            triangle.shading.iterator() | FLOAT_ITERATION,
+            mesh.shading.iterator() | FLOAT_ITERATION,
             COLOUR_TEMPS,
             4,
         ),
-        (None, None) => (memory.alloc_words(PIXEL_USSE_HEAP, &CLEAR_PIXEL_CODE, 16, code)?, triangle.shading.iterator(), 0, 1),
+        (None, None) => (memory.alloc_words(PIXEL_USSE_HEAP, &CLEAR_PIXEL_CODE, 16, code)?, mesh.shading.iterator(), 0, 1),
     };
     let task = pixel_code(&pixel_use) | (temps + 3) >> 2 << 24;
     let pixel = memory.alloc_words(PDS_PIXEL_HEAP, &[task, 6, 0, iterator, 0x0700_01B5, 0x0704_0C02, 0xAF00_0000], 16, code)?;
     let pds = pds_state(&secondary, secondary_data, &pixel, 16, pixel_dms(primaries, temps, secondaries));
 
-    let (words, count) = mte_state(triangle, &pds);
+    let (words, count) = mte_state(mesh, &pds);
     let state = memory.alloc_words(PDS_VERTEX_HEAP, &words[..count as usize], 16, code)?;
     // Copied into the MTE by a PDS program that DMAs the words into the primary attributes
     // (EncodeDmaBurst: address, count − 1 | destination << 8) and the state emit program.
@@ -983,20 +1037,23 @@ fn triangle_stream(memory: &mut Memory, triangle: &Triangle, secondary: &Buffer,
         code,
     )?;
 
-    // The vertices: x, y, z, colour; 16 bytes each. The indices: 0, 1, 2 (16 bits).
-    let mut words = [0; 12];
-    for (i, v) in triangle.vertices.iter().enumerate() {
-        words[4 * i..4 * i + 4].copy_from_slice(&[v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), v.colour]);
+    // The vertices: x, y, z, colour; 16 bytes each. The indices, 16 bits, two a word.
+    let vertices = memory.alloc(GENERAL_HEAP, 16 * mesh.vertices.len() as u32, 16, sgx_mem::PLAIN)?;
+    for (i, v) in mesh.vertices.iter().enumerate() {
+        vertices.write_words(16 * i as u32, &[v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), v.colour]);
     }
-    let vertices = memory.alloc_words(GENERAL_HEAP, &words, 16, sgx_mem::PLAIN)?;
-    let indices = memory.alloc_words(GENERAL_HEAP, &[1 << 16, 2], 16, sgx_mem::PLAIN)?;
+    let indices = memory.alloc(GENERAL_HEAP, (2 * index_count as u32).next_multiple_of(4), 16, sgx_mem::PLAIN)?;
+    for (i, pair) in mesh.indices.chunks(2).enumerate() {
+        let high = pair.get(1).copied().unwrap_or(0);
+        indices.write(4 * i as u32, pair[0] as u32 | (high as u32) << 16);
+    }
 
     // The vertex program, and the PDS program that DMAs each vertex (one stream, stride 16,
     // one element of 16 bytes to attribute 0) and starts it (PDSGenerateVertexShaderProgram,
     // run under an emulator).
     // With a transform, our own program; its temporaries go in the task control word
     // (`(temps + 3) >> 2 << 24`, WritePDSVertexShaderProgramWithVAO).
-    let (vertex_use, temps) = match &triangle.transform {
+    let (vertex_use, temps) = match &mesh.transform {
         Some(t) => (memory.alloc_words(VERTEX_USSE_HEAP, &transform_vertex_code(t), 16, code)?, TRANSFORM_TEMPS),
         None => (memory.alloc_words(VERTEX_USSE_HEAP, &CLEAR_VERTEX_CODE, 16, code)?, 0),
     };
@@ -1014,8 +1071,9 @@ fn triangle_stream(memory: &mut Memory, triangle: &Triangle, secondary: &Buffer,
             // State update: the MTE state copy on USE pipe 0, its attributes in 4-word units.
             copy.va >> 4 | 0x4000_0000,
             data_size(32) | 0x0202_2200 | (count + 3) >> 2,
-            // Primitive block: 3 indices, a triangle list, 16-bit indices, the vertex PDS program.
-            0x81C0_0003,
+            // Primitive block (GLES2EmitState): the index count, a triangle list (VDM primitive
+            // type 0), 16-bit indices, the vertex PDS program.
+            0x81C0_0000 | index_count as u32,
             indices.va & !1,
             0x7000_0000,
             0x003F_FFFF,
@@ -1071,21 +1129,21 @@ fn tag_state(source: &Surface) -> [u32; 4] {
 
 impl Scene {
     /// The programs that make the 3D pass copy `source` to `destination` (both `target`'s
-    /// size), then draw `triangles` over it in order (at most [`MAX_TRIANGLES`]), with
-    /// `pixel_event` the template from `libsrv_um.so`.
+    /// size), then draw `meshes` over it in order (at most [`MAX_MESHES`]; a [`Triangle`] is
+    /// drawn as [`Triangle::mesh`]), with `pixel_event` the template from `libsrv_um.so`.
     pub fn new(
         memory: &mut Memory,
         target: &RenderTarget,
         source: &Surface,
         destination: &Surface,
         pixel_event: &[u8],
-        triangles: &[Triangle],
+        meshes: &[Mesh],
     ) -> Result<Scene, Error> {
         if pixel_event.len() != PIXEL_EVENT_SIZE {
             return Err(Error::Template);
         }
-        if triangles.len() > MAX_TRIANGLES {
-            return Err(Error::TooManyTriangles);
+        if meshes.len() > MAX_MESHES {
+            return Err(Error::TooManyMeshes);
         }
         let code = sgx_mem::PLAIN;
 
@@ -1093,11 +1151,11 @@ impl Scene {
         let dummy_fragment = memory.alloc_words(PIXEL_USSE_HEAP, &NOP_END, 8, code)?;
         let secondary = memory.alloc_words(PDS_PIXEL_HEAP, &[pixel_code(&dummy_fragment), 0, 0, 0, 0x0700_01A5, 0xAF00_0000], 16, code)?;
 
-        // The triangles, each its state update and primitive block, before the terminate.
-        let mut stream = [0; 8 * MAX_TRIANGLES + 11];
+        // The meshes, each its state update and primitive block, before the terminate.
+        let mut stream = [0; 8 * MAX_MESHES + 11];
         let mut len = 0;
-        for triangle in triangles {
-            let (words, _) = triangle_stream(memory, triangle, &secondary, pixel_code(&dummy_fragment))?;
+        for mesh in meshes {
+            let (words, _) = mesh_stream(memory, mesh, &secondary, pixel_code(&dummy_fragment))?;
             stream[len..len + words.len()].copy_from_slice(&words);
             len += words.len();
         }
@@ -1169,7 +1227,7 @@ impl Scene {
         )?;
         let spec_object = pds_state(&secondary, 16, &background, 32, pixel_dms(4, 0, 0));
 
-        Ok(Scene { vdm, pixel_event: event, spec_object, end_of_tile, background, triangles: triangles.len() })
+        Ok(Scene { vdm, pixel_event: event, spec_object, end_of_tile, background, meshes: meshes.len() })
     }
 }
 

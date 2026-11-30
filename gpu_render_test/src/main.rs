@@ -255,8 +255,8 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer) -
     let scene = Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT, &[]).map_err(|_| "scene")?;
     let mut triangles = [const { None }; scenes::TESTS.len()];
     for (slot, test) in triangles.iter_mut().zip(scenes::TESTS.iter()) {
-        let (list, count) = scenes::triangles(test, &source_surface);
-        *slot = Some(Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT, &list[..count]).map_err(|_| "triangle scene")?);
+        let scene = scenes::with_meshes(test, &source_surface, |meshes| Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT, meshes));
+        *slot = Some(scene.map_err(|_| "triangle scene")?);
     }
     let triangles = triangles.map(|scene| scene.expect("built"));
     let status = memory.alloc(GENERAL_HEAP, 16, 0x10, sgx_mem::CONSISTENT).map_err(|_| "status")?;
@@ -383,7 +383,12 @@ fn compare_scene(gpu: &Gpu, test: &scenes::Test) {
     let (mut drawn, mut drawn_right, mut source, mut source_right, mut skipped) = (0u32, 0u32, 0u32, 0u32, 0u32);
     let mut worst = 0;
     let mut shown = 0;
+    // Each line checked against only the triangles that reach it (a few of a grid's 96), in
+    // drawing order: the check of every pixel against every triangle took minutes.
+    let mut line = [specs[0]; scenes::MAX_SPECS];
     for y in 0..s.height {
+        let n = scenes::reaching(specs, y as f32 + 0.5, &mut line);
+        let specs = &line[..n];
         for x in 0..s.width {
             let offset = y * s.stride + 4 * x;
             let got = gpu.destination.read(offset) & 0x00FF_FFFF;

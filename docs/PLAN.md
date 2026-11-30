@@ -176,7 +176,12 @@ GPUs took teams years). Phases, each a stopping point:
    Done: the bitwise instructions (`and or xor shl shr asr rol`, `~` on the second source,
    immediates of 16 bits rotated), 134 000 random ones agreed; on the GPU, all seven in one
    pixel program, pixel exact (README).
-   Next, as the work needs them, each through `usse diff`: the integer instructions, the other packs and unpacks,
+   Done: the integer multiply-adds `ima16` (two 16-bit lanes; libusc's shorthands `iadd16`,
+   `isub16`, `imul16` and their unsigned forms) and `imae` (16 × 16 + a half or 32 bits, 32
+   bits out), 116 000 random ones agreed; on the GPU, each measured with constants, and one
+   pixel program from the colour, pixel exact (README). Carry in/out and the byte formats not
+   yet.
+   Next, as the work needs them, each through `usse diff`: the other packs and unpacks,
    dual issue; a disassembler (decode by the same tables, checked by round trips).
 3. The compiler: a small shading language (or a Rust embedded one) to these instructions,
    with register allocation over temporaries and pairs; checked on the phone against the

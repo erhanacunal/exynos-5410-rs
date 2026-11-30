@@ -183,7 +183,7 @@ const TILTED: [(f32, f32, f32, u32); 3] = [(880.0, 420.0, -0.8, BLUE), (900.0, 1
 /// left to right: u = 1 − x / 1080, v = y / 1920, in 1/255.
 const MIRRORED: [(f32, f32, f32, u32); 3] = [(540.0, 400.0, 0.0, 128 | 53 << 8), (950.0, 1450.0, 0.0, 31 | 193 << 8), (130.0, 1450.0, 0.0, 224 | 193 << 8)];
 
-pub const TESTS: [Test; 31] = [
+pub const TESTS: [Test; 32] = [
     Test {
         name: "flat, pixels",
         viewport: false,
@@ -422,6 +422,20 @@ pub const TESTS: [Test; 31] = [
         texture: false,
         modulate: false,
         own: Some(OwnPixel::Bitwise),
+    },
+    Test {
+        name: "integer: red, blue 0xff − each (isubu16), green 3 × (green >> 2) (imul16), joined by imae",
+        viewport: false,
+        grid: None,
+        triangles: &[
+            Spec { corners: SIGNED, shading: Shading::Gouraud, depth: Depth::OFF },
+            Spec { corners: LEVEL, shading: Shading::Flat, depth: Depth::OFF },
+        ],
+        transform: None,
+        colour: None,
+        texture: false,
+        modulate: false,
+        own: Some(OwnPixel::Integer),
     },
 ];
 
@@ -666,6 +680,11 @@ fn colour(spec: &Spec, grade: Option<&ColourAffine>, texture: Option<(u32, u32, 
         let [r, _, b] = out.map(|v| (v + 0.5).clamp(0.0, 255.0) as u32);
         let top = if b >= 0x80 { 0xFF } else { 0 };
         return Some(r << 16 | (0xFF - b) << 8 | top);
+    }
+    if own == Some(OwnPixel::Integer) {
+        // sgx_render::INTEGER_PIXEL_CORE. Green is exact (0 across the Gouraud triangle).
+        let [r, g, b] = out.map(|v| (v + 0.5).clamp(0.0, 255.0) as u32);
+        return Some((0xFF - r) << 16 | 3 * (g >> 2) << 8 | (0xFF - b));
     }
     if let Some(OwnPixel::Predicate(Predicate { cond, .. })) = own {
         // red − blue in 1/255; interpolated, not checked within 2 of zero (the iterator's

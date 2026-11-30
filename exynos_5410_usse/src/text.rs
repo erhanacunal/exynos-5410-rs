@@ -27,7 +27,9 @@
 use core::fmt;
 
 use crate::encode::{Error, encode};
-use crate::isa::{Bank, Chan, Cond, Format, Inst, Mods, Op, Operand, Pred, Role, Swizzle, Test};
+use crate::isa::{
+    Bank, Chan, Cond, Format, Half, Inst, Mods, Op, Operand, Pred, Role, Swizzle, Test,
+};
 
 fn bad<T>(what: &'static str) -> Result<T, Error> {
     Err(Error { what, arg: None })
@@ -278,6 +280,13 @@ fn operand(
                 _ => return bad("bad component"),
             };
         }
+        Role::HalfSrc if !suffix.is_empty() => {
+            o.half = match suffix {
+                "lo" => Half::Lo,
+                "hi" => Half::Hi,
+                _ => return bad("bad half (lo or hi)"),
+            };
+        }
         Role::Src if !suffix.is_empty() => {
             o.format = match suffix {
                 "f16" => Format::F16,
@@ -487,6 +496,8 @@ fn write_operand(f: &mut fmt::Formatter, default_mask: u8, role: Role, o: &Opera
         Role::Src if o.format == Format::F16 => f.write_str(".f16"),
         Role::Src if o.format == Format::C10 => f.write_str(".c10"),
         Role::CompSrc if o.comp != 0 => write!(f, ".{}", ['x', 'y', 'z', 'w'][o.comp as usize & 3]),
+        _ if o.half == Half::Lo => f.write_str(".lo"),
+        _ if o.half == Half::Hi => f.write_str(".hi"),
         _ => Ok(()),
     }
 }

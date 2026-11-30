@@ -5,7 +5,9 @@
 //! is checked). Fields are named here by the bit they start at: `w1[24]` is bit 24 of the
 //! second word.
 
-use crate::isa::{Bank, Chan, Format, Inst, Mods, Op, Operand, Pred, SampleMode, Swizzle, Test};
+use crate::isa::{
+    Bank, Chan, Format, Half, Inst, Mods, Op, Operand, Pred, SampleMode, Swizzle, Test,
+};
 
 /// Why an instruction cannot be encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,10 +40,13 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
             return at(k, err("no data format here"));
         }
     }
-    // The complement only on a bitwise instruction's second source.
+    // The complement only on a bitwise instruction's second source; a half only on imae's.
     for (k, o) in i.operands().iter().enumerate() {
         if o.inv && !(k == 2 && i.op.bitwise()) {
             return at(k, err("no ~ here"));
+        }
+        if o.half != Half::Whole && i.op != Op::Imae {
+            return at(k, err("no half here"));
         }
     }
     if let Some(t) = i.test {
@@ -104,8 +109,205 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
             Ok([0xA000_0000 | y | flag(i, Mods::FREEP, 21), w1])
         }
         Op::Br | Op::Ba => branch(i),
+        Op::Ima16
+        | Op::Iadd16
+        | Op::Isub16
+        | Op::Imul16
+        | Op::Iaddu16
+        | Op::Isubu16
+        | Op::Imulu16 => ima16(i),
+        Op::Imae => imae(i),
         _ => bitwise(i),
     }
+}
+
+/// Source slot 0 (`ima16`, `imae`): a temporary, or a primary (w1[2]); number at w0[20:14].
+fn slot0(o: &Operand) -> R<u32> {
+    match o.bank {
+        Bank::Temp => Ok(0),
+        Bank::Primary => Ok(1 << 2),
+        _ => err("source bank not encodable (r or pa)"),
+    }
+}
+
+/// A register number, or an immediate of 7 bits: −64..63 if `signed` (two's complement), else
+/// 0..127 (`ima16`'s b and c, `imae`'s c: signed; `imae`'s b: as the instruction).
+fn int_number(o: &Operand, signed: bool) -> R<u32> {
+    if o.bank != Bank::Imm {
+        return number(o, 7, false);
+    }
+    let v = o.num;
+    let fits = if signed {
+        v <= 63 || v >= 0xFFFF_FFC0
+    } else {
+        v <= 127
+    };
+    if !fits {
+        return err(if signed {
+            "immediate out of range (-64..63)"
+        } else {
+            "immediate out of range (0..127)"
+        });
+    }
+    Ok(v & 0x7F)
+}
+
+/// The repeat count's field of the integer instructions: count − 1 at w1[14:12], up to 8.
+fn int_repeat(i: &Inst) -> u32 {
+    if i.repeat > 1 {
+        (i.repeat as u32 - 1) << 12
+    } else {
+        0
+    }
+}
+
+/// `ima16` (10100, `EncodeIMA16Instruction`): d = a × b + c, 16 bits. a slot 0, b slot 1
+/// (w0[13:7]), c slot 2 (w0[6:0]), each a register or (b, c) an immediate; −c w1[21]; signed
+/// w1[11]; short predicate w1[26:25]; skip-invalid w1[23], no-schedule w1[22], end w1[18];
+/// repeat up to 8. The shorthands are libusc's: `iadd16` a × #1 + b, `isub16` a × #1 − b,
+/// `imul16` a × b + #0, each signed; the `u` ones unsigned.
+fn ima16(i: &Inst) -> R<[u32; 2]> {
+    let short = i.op != Op::Ima16;
+    let mods = Mods::SKIPINV.with(Mods::NOSCHED).with(Mods::END);
+    only(
+        i,
+        if short { mods } else { mods.with(Mods::SIGNED) },
+        Preds::Int,
+        8,
+    )?;
+    let one = Operand::imm(1);
+    let zero = Operand::imm(0);
+    let (a, b, c, signed) = match i.op {
+        Op::Iadd16 | Op::Iaddu16 => (i.args[1], one, i.args[2], i.op == Op::Iadd16),
+        Op::Isub16 | Op::Isubu16 => {
+            // libusc negates b: −b given, it adds.
+            let mut c = i.args[2];
+            c.neg = !c.neg;
+            (i.args[1], one, c, i.op == Op::Isub16)
+        }
+        Op::Imul16 | Op::Imulu16 => (i.args[1], i.args[2], zero, i.op == Op::Imul16),
+        _ => (i.args[1], i.args[2], i.args[3], i.mods.has(Mods::SIGNED)),
+    };
+    // Which of the written operands each source came from (for the errors).
+    let (ka, kb, kc) = match i.op {
+        Op::Iadd16 | Op::Iaddu16 | Op::Isub16 | Op::Isubu16 => (1, 1, 2),
+        Op::Imul16 | Op::Imulu16 => (1, 2, 2),
+        _ => (1, 2, 3),
+    };
+    let d = &i.args[0];
+    if d.mask > 1 {
+        return at(0, err("one register written: no mask"));
+    }
+    at(ka, plain(&a))?;
+    at(kb, plain(&b))?;
+    if c.abs {
+        return at(kc, err("no absolute value here"));
+    }
+    let dn = at(0, number(d, 7, false))?;
+    let db = at(0, dest_bank(d))?;
+    let an = at(ka, number(&a, 7, false))?;
+    let a1 = at(ka, slot0(&a))?;
+    let bn = at(kb, int_number(&b, true))?;
+    let (b0, b1) = at(kb, slot1(&b, true))?;
+    let cn = at(kc, int_number(&c, true))?;
+    let (c0, c1) = at(kc, slot2(&c, true))?;
+    let w0 = dn << 21 | an << 14 | bn << 7 | cn | b0 | c0;
+    let w1 = 0xA000_0000
+        | pred(i.pred, Preds::Int)? << 25
+        | flag(i, Mods::SKIPINV, 23)
+        | flag(i, Mods::NOSCHED, 22)
+        | (c.neg as u32) << 21
+        | flag(i, Mods::END, 18)
+        | b1
+        | c1
+        | int_repeat(i)
+        | (signed as u32) << 11
+        | a1
+        | db;
+    Ok([w0, w1])
+}
+
+/// `imae` (10101, `EncodeIMAEInstruction`): d = a × b + c, a and b 16-bit halves (`.hi`: a
+/// w1[24], b w1[21]; b may be an immediate), c a half (`.hi` w1[20]) zero-extended, or with
+/// `.s16` sign-extended (w1[7:6] 1), or with `.u32` all 32 bits (2; then an immediate too).
+/// Slots as `ima16`'s; signed w1[11]; short predicate w1[26:25]; repeat up to 8. No carry in
+/// or out (w1[9], w1[8], the carry register w1[15]: not covered).
+fn imae(i: &Inst) -> R<[u32; 2]> {
+    only(
+        i,
+        Mods::SKIPINV
+            .with(Mods::NOSCHED)
+            .with(Mods::END)
+            .with(Mods::SIGNED)
+            .with(Mods::S16)
+            .with(Mods::U32),
+        Preds::Int,
+        8,
+    )?;
+    let (d, a, b, c) = (&i.args[0], &i.args[1], &i.args[2], &i.args[3]);
+    let fmt = match (i.mods.has(Mods::S16), i.mods.has(Mods::U32)) {
+        (false, false) => 0,
+        (true, false) => 1,
+        (false, true) => 2,
+        (true, true) => return err(".s16 or .u32, not both"),
+    };
+    if d.mask > 1 {
+        return at(0, err("one register written: no mask"));
+    }
+    if d.half != Half::Whole {
+        return at(0, err("no half here"));
+    }
+    for (k, o) in [(1, a), (2, b), (3, c)] {
+        at(k, plain(o))?;
+        let whole = o.half == Half::Whole;
+        // An immediate has no half; a register a half, but c with .u32 none.
+        let ok = if o.bank == Bank::Imm {
+            whole
+        } else if k == 3 && fmt == 2 {
+            whole
+        } else {
+            !whole
+        };
+        if !ok {
+            return at(
+                k,
+                err(if whole {
+                    "a half is wanted (.lo or .hi)"
+                } else {
+                    "no half here"
+                }),
+            );
+        }
+    }
+    if c.bank == Bank::Imm && fmt != 2 {
+        return at(3, err("an immediate c only with .u32"));
+    }
+    let hi = |o: &Operand| (o.half == Half::Hi) as u32;
+    let dn = at(0, number(d, 7, false))?;
+    let db = at(0, dest_bank(d))?;
+    let an = at(1, number(a, 7, false))?;
+    let a1 = at(1, slot0(a))?;
+    let bn = at(2, int_number(b, i.mods.has(Mods::SIGNED)))?;
+    let (b0, b1) = at(2, slot1(b, true))?;
+    let cn = at(3, int_number(c, true))?;
+    let (c0, c1) = at(3, slot2(c, true))?;
+    let w0 = dn << 21 | an << 14 | bn << 7 | cn | b0 | c0;
+    let w1 = 0xA800_0000
+        | pred(i.pred, Preds::Int)? << 25
+        | hi(a) << 24
+        | flag(i, Mods::SKIPINV, 23)
+        | flag(i, Mods::NOSCHED, 22)
+        | hi(b) << 21
+        | hi(c) << 20
+        | flag(i, Mods::END, 18)
+        | b1
+        | c1
+        | int_repeat(i)
+        | flag(i, Mods::SIGNED, 11)
+        | fmt << 6
+        | a1
+        | db;
+    Ok([w0, w1])
 }
 
 /// A bitwise instruction's second source as an immediate, as libusc puts it: 16 bits, rotated
@@ -244,6 +446,8 @@ enum Preds {
     Vector,
     /// Two bits (`vmad`): p0 1, !p0 2, pn 3.
     Short,
+    /// Two bits, the integer instructions' (`ima16`, `imae`): p0 1, p1 2, !p0 3.
+    Int,
 }
 
 fn pred(p: Pred, kind: Preds) -> R<u32> {
@@ -268,6 +472,9 @@ fn pred(p: Pred, kind: Preds) -> R<u32> {
         (Preds::Short, P0) => Some(1),
         (Preds::Short, NotP0) => Some(2),
         (Preds::Short, Pn) => Some(3),
+        (Preds::Int, P0) => Some(1),
+        (Preds::Int, P1) => Some(2),
+        (Preds::Int, NotP0) => Some(3),
         _ => Option::None,
     };
     code.ok_or(Error {

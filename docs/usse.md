@@ -44,7 +44,8 @@ random ones over two seeds (and 30 000 more of the samples alone), none of those
 where noted below. With the vector tests (counted apart, `vadd.t`): 100 000 more over two
 seeds and 40 000 of the eight testable instructions alone, none of those. With `br` and `ba`
 (35 instructions): 100 000 more over two seeds, and 6000 of the branches alone, none. With
-the seven bitwise instructions (42): 60 000 more, and 74 000 of them alone, none.
+the seven bitwise instructions (42): 60 000 more, and 74 000 of them alone, none. With the
+integer ones (50): 60 000 more, and 56 000 of the eight alone, none.
 
 A branch's target goes to libusc as a label: the oracle's context answers label 0's address
 (`pfnGetLabelAddress`), and places a `br` at instruction 2^19 of the program (`puInst` −
@@ -71,7 +72,7 @@ done:
 Banks `r` temporaries, `o` outputs, `pa` primary and `sa` secondary attributes, `c` constants,
 `drc` data-return counters, `#` immediates (decimal, `0x`, or float: `#1.5`). Source modifiers
 `-` and `|...|`, and `~` (the complement: a bitwise instruction's second source, `~r2`,
-`~#0xffff`). A sample's coordinates take a format suffix, `.f16` or `.c10` (F32 without).
+`~#0xffff`), and `.lo`/`.hi` (a 16-bit half: `imae`'s sources). A sample's coordinates take a format suffix, `.f16` or `.c10` (F32 without).
 A destination's suffix is its write mask, a vector source's its swizzle (four
 of `xyzw012h`, `h` = ½), a complex instruction's source its component. Predicates `p0`..`p3`,
 `pn`, `!p0`, `!p1`, `!p2`. Modifiers `.skipinv .end .nosched .f2 .scale .f32 .f16 .data .info
@@ -211,6 +212,24 @@ pn 3).
   w1[26:24], skip-invalid w1[23], no-schedule w1[22], `.f2` w1[20], end w1[18], repeat − 1
   w1[15:12] (up to 16). No mask. Measured on the GPU, all seven: a shift by an immediate or
   a register, the count from b, the value from a (docs/gpu-render.md, "Bitwise").
+- **`ima16`** (10100, `EncodeIMA16Instruction`): d = a × b + c in two 16-bit lanes (measured:
+  0x00030002 × 0x00050007 gives 0x000f000e; no carry between the lanes, no saturation). a
+  slot 0 (w0[20:14]; r or pa, pa at w1[2]), b slot 1, c slot 2; b and c immediates of 7
+  bits, −64..63, applied to both lanes; −c w1[21]; `.signed` (flags-2 0x1000) w1[11];
+  predicate w1[26:25] (p0 1, p1 2, !p0 3: neither `vmad`'s nor the long ones); skip-invalid
+  w1[23], no-schedule w1[22], end w1[18]; repeat − 1 w1[14:12], up to 8. libusc's
+  shorthands encode as it: `iadd16 d, a, b` (a × #1 + b), `isub16` (a × #1 − b; −b given,
+  it adds), `imul16` (a × b + #0), signed; `iaddu16`, `isubu16`, `imulu16` unsigned.
+  Not covered: the byte formats of b and c (U8, S8, O8 at w1[7:6], w1[9:8], with a byte
+  select w1[20], w1[5]), flags-2 0x400 (w1[10]), the destination's flag 2 (w1[24]), the
+  flags-2 field at bits 15..16 (w1[4:3]; libusc names it a destination shift).
+- **`imae`** (10101, `EncodeIMAEInstruction`): d = a × b + c, 32 bits, a and b 16-bit halves
+  (`.hi`: a w1[24], b w1[21]; b may be an immediate, 0..127, −64..63 with `.signed`), c a
+  half (`.hi` w1[20]) zero-extended, `.s16` sign-extended, or `.u32` all 32 bits (or an
+  immediate, −64..63, sign-extended); the format at w1[7:6] (0, 1, 2). `.signed` w1[11]
+  (measured: 0xfffe × 3 gives −6, 0x2fffa without). Slots, predicate, repeat as `ima16`'s.
+  Not covered: carry out (w1[8]) and in (w1[9]) with their internal register (i0/i1,
+  w1[15]); flags-2 0x400 (w1[10]); the shift at w1[5:3].
 - **`phas`** (11111 0x7a): two immediates in slots 1 (w0[13:7]) and 2 (w0[6:0]); w1 =
   0xfa430000, no-schedule w1[11], end w1[19].
 - **`wdf drc`** (11111 0x79): waits for a sample's data; w0 = 0, w1 = 0xf9200000 | drc,
@@ -231,7 +250,8 @@ pn 3).
   channel 0 (docs/gpu-render.md, "A predicate"); the other channel selects are not.
 - Not covered yet: dual issue, the branches' other flags (above), labels resolved by libusc
   (its fixups: the oracle answers every label at once),
-  integer instructions, the other packs and unpacks, data formats other than F32
+  the integer instructions above and `ima8`, `ima32`, `adif`, the 8-bit and 32-bit
+  shorthands (`iadd8`, `isub32`), the other packs and unpacks, data formats other than F32
   (but a sample's coordinates), index registers, globals and internal
   registers. libusc also lets a sample write r124–r127, which `encode` refuses.
 

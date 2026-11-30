@@ -987,3 +987,28 @@ Measured on the way, with programs of one instruction each:
 The animation, which runs none of these programs, rendered 206.9 frames a second one at a
 time with this program first in the cache's build (one primary), 198.8 with two: the rate
 moves with the program cache by some 4 % either way (above), still not understood.
+
+## Integer
+
+Each instruction first on constants (`limm` into r0..r2, the result into pa0, read back at
+three pixels; the program declared two primaries):
+
+- `ima16 pa0, r0, r1, #0` with 0x00030002, 0x00050007: 0x000f000e, two 16-bit lanes.
+  `iadd16`: 0x00080009; `isub16`: 0xfffefffb; `iaddu16` 0xffff + 1: 0 (no carry into the
+  high lane); `iadd16` 0x7fff + 0x7fff: 0xfffe (no saturation); `imul16` and `imulu16`
+  0xfffe × 7: 0xfff2 (the low 16 bits either way); `ima16 pa0, r0, #-1, #5`: 0x00020003 (the
+  immediates in both lanes).
+- `imae.u32` r0.lo × r1.lo + 0x10000000: 0x1000000e; r0.hi × r1.lo + 0xfff0.lo: 0x00010005
+  (zero-extended), with `.s16` 5 (sign-extended); `.signed` 0xfffe × 3: 0xfffffffa, unsigned
+  0x0002fffa; `.u32` with `#-1`: 14 (the immediate sign-extended); `.signed` with a.hi
+  0xfffe: −2 × 5 = 0xfffffff6; `imae pa0, pa0.lo, #1, pa0.hi` on the colour: low half + high.
+
+Then `OwnPixel::Integer`, `INTEGER_PIXEL_CORE` over the predicate scenes' triangles: red and
+blue 0xff − each in the lanes of `isubu16` (against 0x00ff00ff), green 3 × (green >> 2) by
+`imul16`, joined by `imae.u32` (a 32-bit add). 489980 of 489980 triangle pixels right, worst
+channel error 1.
+
+With 16 programs of this kind at once in the cache (32 more pixel programs, 64 in all), the
+first render after `build` (the copy) took a BIF fault at 0x117da000 and every kick after it
+was Busy, on two runs; with 8 (56 in all) everything ran. Not investigated: a limit to find
+before the compiler makes programs freely.

@@ -4,7 +4,7 @@
 //! differential tester (`tools/usse`) sends this to the stock assembler and compares the
 //! words with [`encode`](crate::encode)'s.
 
-use crate::isa::{Bank, Format, Inst, Mods, Op, Operand, Role};
+use crate::isa::{Bank, Format, Half, Inst, Mods, Op, Operand, Role};
 
 /// `USE_INST` in short: the opcode, the three flag words, the test word and the arguments
 /// (number, type, flags, index each).
@@ -53,6 +53,8 @@ pub mod test {
 pub mod flags2 {
     /// `vpck`'s scale to the integer range.
     pub const SCALE: u32 = 1 << 8;
+    /// `ima16`, `imae`: signed (w1[11]).
+    pub const SIGNED: u32 = 1 << 12;
 }
 
 /// `USEASM_OPFLAGS3_*` (these are in the DWARF).
@@ -74,6 +76,9 @@ pub mod argflags {
     pub const COMP_SHIFT: u32 = 5;
     /// The bitwise complement (a bitwise instruction's second source).
     pub const INVERT: u32 = 1 << 11;
+    /// A 16-bit half (`imae`'s sources).
+    pub const LOW: u32 = 1 << 12;
+    pub const HIGH: u32 = 1 << 13;
     /// A destination not written back (a test's).
     pub const DISABLEWB: u32 = 1 << 16;
     /// The source's format (inferred names: F16, C10; a sample's coordinates).
@@ -93,6 +98,7 @@ pub mod regtype {
     pub const LABEL: u32 = 0xB;
     pub const PREDICATE: u32 = 0xC;
     pub const SWIZZLE: u32 = 0xF;
+    pub const FPINTERNAL: u32 = 7;
     pub const INTSRCSEL: u32 = 0x10;
 }
 
@@ -101,6 +107,12 @@ pub mod intsrcsel {
     pub const NONE: u32 = 0x15;
     pub const F32: u32 = 0x4E;
     pub const F16: u32 = 0x4F;
+    /// `imae`'s third source: a half zero- or sign-extended, or 32 bits.
+    pub const Z16: u32 = 0x27;
+    pub const S16: u32 = 0x28;
+    pub const U32: u32 = 0x29;
+    /// `ima16`'s second and third sources: 16 bits.
+    pub const U16: u32 = 0x2C;
 }
 
 impl Op {
@@ -149,6 +161,14 @@ impl Op {
             Op::Shr => 83,
             Op::Asr => 84,
             Op::Rol => 85,
+            Op::Ima16 => 99,
+            Op::Imae => 100,
+            Op::Iadd16 => 228,
+            Op::Isub16 => 229,
+            Op::Imul16 => 230,
+            Op::Iaddu16 => 231,
+            Op::Isubu16 => 232,
+            Op::Imulu16 => 233,
         }
     }
 }
@@ -175,6 +195,11 @@ fn reg(o: &Operand) -> [u32; 4] {
         | (o.abs as u32) * argflags::ABSOLUTE
         | (o.inv as u32) * argflags::INVERT
         | (o.comp as u32) << argflags::COMP_SHIFT
+        | match o.half {
+            Half::Whole => 0,
+            Half::Lo => argflags::LOW,
+            Half::Hi => argflags::HIGH,
+        }
         | fmt;
     [o.num, t, f, 0]
 }
@@ -234,6 +259,24 @@ pub fn lower(i: &Inst) -> UseInst {
             mask = 1;
         }
     }
+    if i.op == Op::Ima16 {
+        // The second and third sources' formats: 16 bits.
+        push(&mut u, [intsrcsel::U16, regtype::INTSRCSEL, 0, 0]);
+        push(&mut u, [intsrcsel::U16, regtype::INTSRCSEL, 0, 0]);
+    }
+    if i.op == Op::Imae {
+        // c's format (both: a value libusc rejects), no carry out or in, the carry register.
+        let f = match (m.has(Mods::S16), m.has(Mods::U32)) {
+            (false, false) => intsrcsel::Z16,
+            (true, false) => intsrcsel::S16,
+            (false, true) => intsrcsel::U32,
+            (true, true) => intsrcsel::NONE,
+        };
+        push(&mut u, [f, regtype::INTSRCSEL, 0, 0]);
+        push(&mut u, [intsrcsel::NONE, regtype::INTSRCSEL, 0, 0]);
+        push(&mut u, [intsrcsel::NONE, regtype::INTSRCSEL, 0, 0]);
+        push(&mut u, [0, regtype::FPINTERNAL, 0, 0]);
+    }
     u.flags1 = set(m.has(Mods::SKIPINV), flags1::SKIPINVALID)
         | set(m.has(Mods::F2), flags1::BIT2)
         | set(m.has(Mods::NOSCHED), flags1::NOSCHED)
@@ -249,7 +292,7 @@ pub fn lower(i: &Inst) -> UseInst {
             | set(and, test::AND)
             | t.chan.useasm() << test::CHANSEL_SHIFT;
     }
-    u.flags2 = set(m.has(Mods::SCALE), flags2::SCALE);
+    u.flags2 = set(m.has(Mods::SCALE), flags2::SCALE) | set(m.has(Mods::SIGNED), flags2::SIGNED);
     u.flags3 = match (m.has(Mods::DATA), m.has(Mods::INFO)) {
         (true, true) => flags3::SAMPLEDATAANDINFO,
         (d, i) => set(d, flags3::SAMPLEDATA) | set(i, flags3::SAMPLEINFO),

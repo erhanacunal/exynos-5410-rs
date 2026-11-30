@@ -20,7 +20,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 
 use exynos_5410_usse::{
-    assemble, encode, parse, useasm, Bank, Chan, Cond, Format, Inst, Mods, Op, Operand, Pred, Role,
+    assemble, encode, parse, useasm, Bank, Chan, Cond, Format, Half, Inst, Mods, Op, Operand, Pred, Role,
     Swizzle, Test,
 };
 
@@ -167,7 +167,7 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
                     1 + r.below(15) as u8
                 };
             }
-            Role::Src | Role::VecSrc | Role::CompSrc => {
+            Role::Src | Role::VecSrc | Role::CompSrc | Role::HalfSrc => {
                 o.bank = bank(r, true);
                 o.neg = r.chance(15);
                 o.abs = r.chance(15);
@@ -180,6 +180,13 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
                 }
                 if *role == Role::CompSrc {
                     o.comp = r.below(4) as u8;
+                }
+                if *role == Role::HalfSrc {
+                    o.half = r.pick(&[Half::Whole, Half::Lo, Half::Hi, Half::Lo, Half::Hi]);
+                }
+                if op == Op::Imae {
+                    o.neg = r.chance(3);
+                    o.abs = r.chance(3);
                 }
                 if *role == Role::Src && r.chance(if k == 1 && is_smp(op) { 30 } else { 3 }) {
                     o.format = r.pick(&[Format::F16, Format::C10]);
@@ -195,6 +202,9 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
                             2 => !v.rotate_left(r.below(32) as u32),
                             _ => r.next() as u32,
                         }
+                    } else if matches!(op, Op::Ima16 | Op::Imae) || op.int16() {
+                        // Signed 7 bits, or 0..127: both edges.
+                        (r.below(220) as i32 - 80) as u32
                     } else {
                         r.below(140) as u32
                     });
@@ -239,6 +249,8 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
             Mods::F32 | Mods::F16 | Mods::DATA | Mods::INFO | Mods::MINPACK if is_smp(op) => 20,
             Mods::FREEP if matches!(op, Op::Emitstate | Op::Emitvertex) => 30,
             Mods::ALLINST | Mods::ANYINST if matches!(op, Op::Br | Op::Ba) => 20,
+            Mods::SIGNED if matches!(op, Op::Ima16 | Op::Imae) => 40,
+            Mods::S16 | Mods::U32 if op == Op::Imae => 35,
             // The others have no meaning on this instruction, for either assembler.
             _ => 0,
         };

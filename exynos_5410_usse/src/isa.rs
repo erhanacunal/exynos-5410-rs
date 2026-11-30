@@ -94,6 +94,22 @@ pub enum Op {
     Asr,
     /// `rol d, a, b`: a rotated left by b.
     Rol,
+    /// `ima16 d, a, b, c`: a × b + c on 16-bit integers (`.signed`; c may be negated).
+    Ima16,
+    /// `imae d, a.lo, b.hi, c`: a × b + c, a and b 16-bit halves, c a half (`.s16`, zero-extended without) or 32 bits (`.u32`).
+    Imae,
+    /// `iadd16 d, a, b`: `ima16.signed d, a, #1, b`.
+    Iadd16,
+    /// `isub16 d, a, b`: `ima16.signed d, a, #1, -b`.
+    Isub16,
+    /// `imul16 d, a, b`: `ima16.signed d, a, b, #0`.
+    Imul16,
+    /// `iaddu16 d, a, b`: `ima16 d, a, #1, b`.
+    Iaddu16,
+    /// `isubu16 d, a, b`: `ima16 d, a, #1, -b`.
+    Isubu16,
+    /// `imulu16 d, a, b`: `ima16 d, a, b, #0`.
+    Imulu16,
 }
 
 /// What each operand of an instruction is.
@@ -117,9 +133,20 @@ pub enum Role {
     PredDest,
     /// A branch's target: a label, or an immediate (relative for `br`, absolute for `ba`).
     Target,
+    /// A register read, one 16-bit half of it (`r0.lo`, `r0.hi`) or the whole; or an
+    /// immediate (`imae`'s sources).
+    HalfSrc,
 }
 
 impl Op {
+    /// Whether it is one of `ima16`'s shorthands (`iadd16` .. `imulu16`).
+    pub const fn int16(self) -> bool {
+        matches!(
+            self,
+            Op::Iadd16 | Op::Isub16 | Op::Imul16 | Op::Iaddu16 | Op::Isubu16 | Op::Imulu16
+        )
+    }
+
     /// Whether it is one of the bitwise instructions (`and` .. `rol`).
     pub const fn bitwise(self) -> bool {
         matches!(
@@ -129,7 +156,7 @@ impl Op {
     }
 
     /// All of them, in order.
-    pub const ALL: [Op; 42] = [
+    pub const ALL: [Op; 50] = [
         Op::Mov,
         Op::Limm,
         Op::Vmad,
@@ -172,6 +199,14 @@ impl Op {
         Op::Shr,
         Op::Asr,
         Op::Rol,
+        Op::Ima16,
+        Op::Imae,
+        Op::Iadd16,
+        Op::Isub16,
+        Op::Imul16,
+        Op::Iaddu16,
+        Op::Isubu16,
+        Op::Imulu16,
     ];
 
     /// The mnemonic.
@@ -219,6 +254,14 @@ impl Op {
             Op::Shr => "shr",
             Op::Asr => "asr",
             Op::Rol => "rol",
+            Op::Ima16 => "ima16",
+            Op::Imae => "imae",
+            Op::Iadd16 => "iadd16",
+            Op::Isub16 => "isub16",
+            Op::Imul16 => "imul16",
+            Op::Iaddu16 => "iaddu16",
+            Op::Isubu16 => "isubu16",
+            Op::Imulu16 => "imulu16",
         }
     }
 
@@ -259,6 +302,11 @@ impl Op {
             Op::Phas | Op::Emitstate | Op::Emitvertex => &[Imm, Imm],
             Op::Br | Op::Ba => &[Target],
             Op::And | Op::Or | Op::Xor | Op::Shl | Op::Shr | Op::Asr | Op::Rol => &[Dest, Src, Src],
+            Op::Ima16 => &[Dest, Src, Src, Src],
+            Op::Imae => &[Dest, HalfSrc, HalfSrc, HalfSrc],
+            Op::Iadd16 | Op::Isub16 | Op::Imul16 | Op::Iaddu16 | Op::Isubu16 | Op::Imulu16 => {
+                &[Dest, Src, Src]
+            }
         }
     }
 
@@ -625,9 +673,15 @@ impl Mods {
     pub const ALLINST: Mods = Mods(1 << 11);
     /// `.anyinst` (a branch): `USEASM_OPFLAGS3_ANYINSTANCES`.
     pub const ANYINST: Mods = Mods(1 << 12);
+    /// `.signed` (`ima16`, `imae`): `USEASM_OPFLAGS2` 0x1000, w1[11].
+    pub const SIGNED: Mods = Mods(1 << 13);
+    /// `.s16` (`imae`): c a signed half (zero-extended without).
+    pub const S16: Mods = Mods(1 << 14);
+    /// `.u32` (`imae`): c all 32 bits.
+    pub const U32: Mods = Mods(1 << 15);
 
     /// Each with its name, in printing order.
-    pub const NAMES: [(Mods, &'static str); 13] = [
+    pub const NAMES: [(Mods, &'static str); 16] = [
         (Mods::SKIPINV, "skipinv"),
         (Mods::NOSCHED, "nosched"),
         (Mods::F2, "f2"),
@@ -640,6 +694,9 @@ impl Mods {
         (Mods::FREEP, "freep"),
         (Mods::ALLINST, "allinst"),
         (Mods::ANYINST, "anyinst"),
+        (Mods::SIGNED, "signed"),
+        (Mods::S16, "s16"),
+        (Mods::U32, "u32"),
         (Mods::END, "end"),
     ];
 
@@ -672,6 +729,19 @@ pub struct Operand {
     pub mask: u8,
     /// A source's data format (`pa2.f16`).
     pub format: Format,
+    /// A 16-bit half (`r0.lo`, `r0.hi`; `imae`'s sources).
+    pub half: Half,
+}
+
+/// [`Operand::half`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Half {
+    /// The whole register (no suffix).
+    Whole,
+    /// Bits 15..0 (`.lo`).
+    Lo,
+    /// Bits 31..16 (`.hi`).
+    Hi,
 }
 
 impl Operand {
@@ -683,6 +753,7 @@ impl Operand {
             neg: false,
             abs: false,
             inv: false,
+            half: Half::Whole,
             swizzle: Swizzle::XYZW,
             comp: 0,
             mask: 0,
@@ -727,6 +798,11 @@ impl Operand {
 
     pub const fn abs(mut self) -> Operand {
         self.abs = true;
+        self
+    }
+
+    pub const fn half(mut self, half: Half) -> Operand {
+        self.half = half;
         self
     }
 

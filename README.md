@@ -707,6 +707,13 @@ core 1 started in 269 us
   and with one primary a program's r2 is its pa0. The animation's rate moves with the
   program cache though it runs none of the new programs: 206.9 frames a second with this
   program's first build, 198.8 with the last (one primary more).
+- The integer instructions: `ima16` (a × b + c in two 16-bit lanes) with `libusc`'s
+  `iadd16`, `isub16`, `imul16` and unsigned forms, and `imae` (a 16-bit half × a half + a
+  half or 32 bits, 32 bits out), 116000 random ones the same as `libusc`'s. On the GPU, each
+  measured on constants (lanes without carry, wrapping; zero- and sign-extension; signed
+  products), then one pixel program from the colour (red and blue 255 − each by `isubu16`,
+  green 3 × (green >> 2) by `imul16`, joined by a 32-bit `imae`): 489980 of 489980 pixels
+  right, worst error 1. The animation: 206.5 frames a second one at a time.
 
 `pmic_test`:
 

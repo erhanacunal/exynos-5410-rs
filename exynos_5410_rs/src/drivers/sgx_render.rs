@@ -684,6 +684,8 @@ pub enum OwnPixel {
     Predicate(Predicate),
     /// The bitwise instructions on the packed colour ([`BITWISE_PIXEL_CORE`]).
     Bitwise,
+    /// The integer instructions on the packed colour ([`INTEGER_PIXEL_CORE`]).
+    Integer,
 }
 
 /// [`OwnPixel::Predicate`]: the condition, and how the program obeys the predicate.
@@ -881,6 +883,34 @@ pub const BITWISE_PIXEL_CORE: &str = "
     and.skipinv r0, r0, ~#0xff       ; ss ss bb 00
     or.skipinv r0, r0, r1            ; ss ss bb rr
     xor.skipinv pa0, r0, #0xff00     ; ss ss ~bb rr
+";
+
+/// The pixel program of [`OwnPixel::Integer`]: `phas`, [`INTEGER_PIXEL_CORE`], the clear's
+/// `mov o0, pa0`.
+pub fn integer_pixel_code() -> [u32; 20] {
+    let mut code = [0; 20];
+    code[..2].copy_from_slice(&PHAS);
+    assemble_into(INTEGER_PIXEL_CORE, &mut code[2..18]);
+    code[18..].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
+    code
+}
+
+/// The temporaries [`INTEGER_PIXEL_CORE`] uses: r0..r3 (with two primaries, as
+/// [`BITWISE_PRIMARIES`]).
+const INTEGER_TEMPS: u32 = 4;
+
+/// The integer instructions on the packed colour pa0 (0xaabbggrr): red and blue inverted in
+/// the two 16-bit lanes of `isubu16` (0xff − each), green 3 × (green >> 2) by `imul16`, put
+/// back by a 32-bit `imae` add.
+pub const INTEGER_PIXEL_CORE: &str = "
+    limm.skipinv r3, #0x00ff00ff
+    and.skipinv r0, pa0, r3              ; lanes: rr, bb
+    isubu16.skipinv r0, r3, r0           ; lanes: 0xff - rr, 0xff - bb
+    shr.skipinv r1, pa0, #10
+    and.skipinv r1, r1, #0x3f            ; gg >> 2
+    imul16.skipinv r1, r1, #3            ; 3 (gg >> 2), up to 189
+    shl.skipinv r1, r1, #8
+    imae.skipinv.u32 pa0, r1.lo, #1, r0  ; 32 bits: green over the lanes
 ";
 
 /// After [`predicate_pixel_code`]'s test: the packed colour black, then white where p0 holds.
@@ -1274,8 +1304,8 @@ struct PixelProgram {
 
 /// The pixel programs [`Programs`] keeps: six, then a flat and a Gouraud one for each
 /// predicate condition, with a predicated `limm` and with a branch; then the bitwise
-/// instructions' flat and Gouraud.
-const PIXEL_KINDS: usize = 8 + 4 * usse::Cond::ALL.len();
+/// instructions' flat and Gouraud, the integer instructions'.
+const PIXEL_KINDS: usize = 10 + 4 * usse::Cond::ALL.len();
 
 /// Which of [`Programs`]' pixel programs draws `mesh`: the clear's flat or Gouraud, the colour
 /// transform's flat or Gouraud, the texture's, the modulated texture's, then a predicate's flat
@@ -1288,6 +1318,7 @@ fn pixel_kind(mesh: &Mesh) -> usize {
             return 6 + 4 * k + 2 * p.branch as usize + gouraud;
         }
         Some(OwnPixel::Bitwise) => return 6 + 4 * usse::Cond::ALL.len() + gouraud,
+        Some(OwnPixel::Integer) => return 8 + 4 * usse::Cond::ALL.len() + gouraud,
         None => {}
     }
     match (&mesh.texture, &mesh.colour) {
@@ -1396,6 +1427,11 @@ impl Programs {
         let at = 6 + 4 * usse::Cond::ALL.len();
         pixel[at] = pixel_program(a, &words, &[flat], BITWISE_TEMPS, BITWISE_PRIMARIES)?;
         pixel[at + 1] = pixel_program(a, &words, &[gouraud], BITWISE_TEMPS, BITWISE_PRIMARIES)?;
+        // The integer instructions'.
+        let words = integer_pixel_code();
+        let at = 8 + 4 * usse::Cond::ALL.len();
+        pixel[at] = pixel_program(a, &words, &[flat], INTEGER_TEMPS, BITWISE_PRIMARIES)?;
+        pixel[at + 1] = pixel_program(a, &words, &[gouraud], INTEGER_TEMPS, BITWISE_PRIMARIES)?;
         Ok(Programs { dummy_pixel, dummy_vertex, secondary, terminate_use, sa_update, pt_off, bg_use, pixel, vertex, emit })
     }
 }

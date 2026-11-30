@@ -396,7 +396,7 @@ fn compare_scene(gpu: &Gpu, test: &scenes::Test) {
             let offset = y * s.stride + 4 * x;
             let got = gpu.destination.read(offset) & 0x00FF_FFFF;
             let want = gpu.source.read(offset) & 0x00FF_FFFF;
-            let wrong = match scenes::expected(specs, x as f32 + 0.5, y as f32 + 0.5) {
+            let wrong = match scenes::expected(specs, test.colour.as_ref(), x as f32 + 0.5, y as f32 + 0.5) {
                 None => {
                     skipped += 1;
                     None

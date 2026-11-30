@@ -528,3 +528,29 @@ o2, pa2` for z. Measured through the viewport: the Gouraud triangle turned 30° 
 0.7, and the intersecting pair (depth less) turned −20° and scaled 0.9 about an off-centre
 point, every checked pixel as the reference rasteriser has them with the transform applied to
 the corners (206678 and 391613 pixels drawn, worst error 1 per channel), 6.5 ms.
+
+## A pixel program of our own
+
+The FPU iterator gives the colour as four floats in pa0..pa3 (red, green, blue, alpha, from
+byte 0 up) with its float flag 0x100000: 0x0fd0a00f Gouraud, 0x03d0a00f flat. The scalar
+`pcku8f32` is rejected on this core like `fmad`; the vector pack is:
+
+- **`vpcku8f32`** d, a, b, swizzle (with the scale flag, 0..1 to 0..255; x, y from the pair
+  *a*, z, w from the pair *b*): word 0 `A << 31 | B << 29 | d << 21 | s3 << 19 | s1 << 16 |
+  s2 << 14 | 0x40000 (scale) | a/2 << 8 | (s0 >> 1) << 7 | b/2 << 1 | s0 & 1`, word 1
+  `0x40800000 | 6 << 9 (F32 source) | 0xf << 2 (all four bytes) | D`, 0x100000 more to end
+  the program. A destination of primary attribute is bank 2 (D = 2) for `limm`, `mov`,
+  `vmad` and `vpck` alike.
+
+The temporaries go in the pixel PDS program's task control word as for a vertex program.
+The primary attributes and temporaries also set the DMS info in the MTE state's PDS words
+(`CalculatePixelDMSInfo`, run under the emulator with 0x8c0 attribute registers): `((P + T +
+3) >> 2) << 27 | 0x18000` without secondaries, so 0x08018000 for the clear (P + T up to 4)
+and 0x20018000 for 4 primaries and 12 temporaries.
+
+The program (`colour_pixel_code`): the scale and bias by `limm` into r0..r7, `vmad r8.xy,
+pa0, r0, r4` and `vmad r10.xy, pa2, r2, r6`, `vpcku8f32.scale pa0, r8, r10`, then the clear's
+`mov o0, pa0` (0xa0000000 0x50a50009), which ends it. Measured: the colour through floats
+unchanged (as the 8-bit path, worst error 1), each channel graded differently together with
+our vertex program's 30° turn, and the intersecting depth pair inverted: every checked pixel
+right, 6.5 ms.

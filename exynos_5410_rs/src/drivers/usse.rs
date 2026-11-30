@@ -6,7 +6,8 @@
 //! SGX544 revision 0x73 core description): every instruction here was assembled there and
 //! the words are checked below at compile time. Each instruction carries the skip-invalid flag
 //! (instances that are only padding do nothing), as `libGLESv2`'s generated vertex code has it.
-//! Repeats are not encoded: one instruction a register.
+//! Repeats are not encoded: one instruction a register. `vpcku8f32` (with its scale flag)
+//! packs four of them into bytes; the scalar `pcku8f32` is rejected on this core too.
 
 /// A register an instruction writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +16,8 @@ pub enum Dest {
     Temp(u32),
     /// An output, o*n* (for a vertex program, the vertex being emitted).
     Output(u32),
+    /// A primary attribute, pa*n*, written over.
+    Primary(u32),
 }
 
 /// A register an instruction reads.
@@ -32,15 +35,16 @@ const SKIP_INVALID: u32 = 0x0080_0000;
 impl Dest {
     const fn number(self) -> u32 {
         match self {
-            Dest::Temp(n) | Dest::Output(n) => n,
+            Dest::Temp(n) | Dest::Output(n) | Dest::Primary(n) => n,
         }
     }
 
-    /// The destination bank bit of the second word (output 1).
+    /// The destination bank of the second word (temporary 0, output 1, primary attribute 2).
     const fn bank(self) -> u32 {
         match self {
             Dest::Temp(_) => 0,
             Dest::Output(_) => 1,
+            Dest::Primary(_) => 2,
         }
     }
 }
@@ -124,6 +128,28 @@ pub const fn vmad(dest: Dest, mask: u32, a: (Src, Swizzle), b: (Src, Swizzle), c
     ]
 }
 
+/// `vpcku8f32.scale dest.xyzw, a, b, swizzle`: four single-precision values (x and y the
+/// register pair `a`, z and w the pair `b`; even numbers) to the four bytes of `dest`, 0.0..1.0
+/// scaled to 0..255. Byte *n* of `dest` takes component `swizzle[n]` (0 x .. 3 w). With
+/// `end`, the program ends after it.
+pub const fn vpcku8f32(dest: Dest, a: Src, b: Src, swizzle: [u32; 4], end: bool) -> [u32; 2] {
+    let [s0, s1, s2, s3] = swizzle;
+    [
+        (a.primary() as u32) << 31
+            | (b.primary() as u32) << 29
+            | dest.number() << 21
+            | (s3 & 3) << 19
+            | (s1 & 3) << 16
+            | (s2 & 3) << 14
+            | 0x4_0000
+            | (a.number() >> 1) << 8
+            | ((s0 >> 1) & 1) << 7
+            | (b.number() >> 1) << 1
+            | (s0 & 1),
+        0x4080_0000 | if end { 0x10_0000 } else { 0 } | 6 << 9 | 0xF << 2 | dest.bank(),
+    ]
+}
+
 // What `libusc` assembles these to (flags: skip-invalid; `vmad` with its write mask).
 const _: () = {
     const fn same(a: [u32; 2], b: [u32; 2]) -> bool {
@@ -139,6 +165,30 @@ const _: () = {
     assert!(same(mov(Dest::Output(0), Src::Primary(0)), [0xA000_0000, 0x5081_0009]));
     assert!(same(mov(Dest::Output(7), Src::Temp(3)), [0x20E0_0180, 0x5081_0009]));
     assert!(same(mov(Dest::Temp(6), Src::Primary(5)), [0xA0C0_0280, 0x5081_0008]));
+    assert!(same(mov(Dest::Primary(3), Src::Temp(1)), [0x2060_0080, 0x5081_000A]));
+    assert!(same(limm(Dest::Primary(2), 0x3F80_0000), [0x0040_0000, 0xFCA0_F1C2]));
+    const XYZW: [u32; 4] = [0, 1, 2, 3];
+    assert!(same(vpcku8f32(Dest::Output(0), Src::Primary(0), Src::Primary(2), XYZW, false), [0xA01D_8002, 0x4080_0C3D]));
+    assert!(same(vpcku8f32(Dest::Output(0), Src::Primary(0), Src::Primary(2), XYZW, true), [0xA01D_8002, 0x4090_0C3D]));
+    assert!(same(vpcku8f32(Dest::Output(0), Src::Temp(4), Src::Temp(10), XYZW, false), [0x001D_820A, 0x4080_0C3D]));
+    assert!(same(vpcku8f32(Dest::Temp(3), Src::Primary(4), Src::Primary(6), XYZW, false), [0xA07D_8206, 0x4080_0C3C]));
+    assert!(same(vpcku8f32(Dest::Output(0), Src::Primary(0), Src::Primary(2), [3, 2, 1, 0], false), [0xA006_4083, 0x4080_0C3D]));
+    assert!(same(vpcku8f32(Dest::Output(0), Src::Primary(0), Src::Primary(2), [1, 0, 3, 2], false), [0xA014_C003, 0x4080_0C3D]));
+    assert!(same(vpcku8f32(Dest::Primary(0), Src::Temp(8), Src::Temp(10), XYZW, false), [0x001D_840A, 0x4080_0C3E]));
+    assert!(same(vpcku8f32(Dest::Primary(1), Src::Primary(6), Src::Temp(2), [3, 2, 1, 0], false), [0x8026_4383, 0x4080_0C3E]));
+    assert!(same(vpcku8f32(Dest::Output(0), Src::Primary(0), Src::Primary(2), [2, 1, 0, 3], true), [0xA01D_0082, 0x4090_0C3D]));
+    assert!(same(
+        vmad(Dest::Temp(8), 3, (Src::Primary(0), Swizzle::Xyzw), (Src::Temp(0), Swizzle::Xyzw), (Src::Temp(4), Swizzle::Xyzw)),
+        [0x0100_0002, 0x00A0_9184]
+    ));
+    assert!(same(
+        vmad(Dest::Temp(10), 3, (Src::Primary(2), Swizzle::Xyzw), (Src::Temp(2), Swizzle::Xyzw), (Src::Temp(6), Swizzle::Xyzw)),
+        [0x0140_1043, 0x00A0_9184]
+    ));
+    assert!(same(
+        vmad(Dest::Primary(2), 3, (Src::Temp(0), Swizzle::Xyzw), (Src::Temp(0), Swizzle::Xyzw), (Src::Temp(0), Swizzle::Xyzw)),
+        [0x0040_0000, 0x00A0_9182]
+    ));
     assert!(same(
         vmad(Dest::Temp(6), 3, (Src::Temp(0), Xyzw), (Src::Primary(0), Xxxx), (Src::Temp(4), Xyzw)),
         [0x80C0_0002, 0x00A0_8180]

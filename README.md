@@ -581,6 +581,11 @@ core 1 started in 269 us
   before the viewport, with its 8 temporaries in the PDS task control and the primitive
   block. Turned 30° and scaled 0.7 (Gouraud), and the intersecting pair turned −20°:
   every checked pixel where the reference rasteriser puts it.
+- A pixel program of our own: the colour iterated as four floats, a per channel scale and
+  bias by `vmad`, packed back to bytes by the vector `vpcku8f32` (also checked against
+  `libusc`); its temporaries in the pixel PDS task control and the MTE state's DMS info.
+  Unchanged, graded channel by channel together with our vertex program, and inverted over
+  the depth test: every checked pixel as the reference rasteriser has it.
 
 `pmic_test`:
 

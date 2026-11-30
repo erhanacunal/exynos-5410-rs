@@ -615,6 +615,48 @@ pub struct Triangle {
     /// A transform of the positions, done by a vertex program of this code's own (see
     /// [`transform_vertex_code`]); without one, the clear's, which passes them through.
     pub transform: Option<Affine>,
+    /// A transform of the colour, done by a pixel program of this code's own (see
+    /// [`colour_pixel_code`]); without one, the clear's, which writes it as it is iterated.
+    pub colour: Option<ColourAffine>,
+}
+
+/// A transform of each pixel's colour, in 0.0..1.0 per channel (red, green, blue, alpha):
+/// `scale` × colour + `bias`, clamped to 0.0..1.0 by the pack.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColourAffine {
+    /// Per channel factor.
+    pub scale: [f32; 4],
+    /// Per channel offset.
+    pub bias: [f32; 4],
+}
+
+/// The FPU iterator's single precision result (four floats a colour, not packed bytes).
+const FLOAT_ITERATION: u32 = 0x10_0000;
+
+/// The temporaries [`colour_pixel_code`] uses: r0..r11.
+const COLOUR_TEMPS: u32 = 12;
+
+/// The pixel program of a [`Triangle`] with a colour transform, encoded by [`usse`]. The
+/// FPU iterator leaves the colour as four floats in pa0..pa3:
+///
+///     limm r0..r3, scale; limm r4..r7, bias
+///     vmad r8.xy, pa0.xyzw, r0.xyzw, r4.xyzw     red, green
+///     vmad r10.xy, pa2.xyzw, r2.xyzw, r6.xyzw    blue, alpha
+///     vpcku8f32.scale pa0, r8, r10               to bytes
+///     mov o0, pa0                                the clear's, which ends the program
+pub fn colour_pixel_code(c: &ColourAffine) -> [u32; 26] {
+    use usse::{Dest, Src, Swizzle};
+    let mut code = [0; 26];
+    code[..2].copy_from_slice(&CLEAR_PIXEL_CODE[..2]);
+    for (i, v) in c.scale.iter().chain(c.bias.iter()).enumerate() {
+        code[2 + 2 * i..4 + 2 * i].copy_from_slice(&usse::limm(Dest::Temp(i as u32), v.to_bits()));
+    }
+    let xyzw = Swizzle::Xyzw;
+    code[18..20].copy_from_slice(&usse::vmad(Dest::Temp(8), 3, (Src::Primary(0), xyzw), (Src::Temp(0), xyzw), (Src::Temp(4), xyzw)));
+    code[20..22].copy_from_slice(&usse::vmad(Dest::Temp(10), 3, (Src::Primary(2), xyzw), (Src::Temp(2), xyzw), (Src::Temp(6), xyzw)));
+    code[22..24].copy_from_slice(&usse::vpcku8f32(Dest::Primary(0), Src::Temp(8), Src::Temp(10), [0, 1, 2, 3], false));
+    code[24..].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
+    code
 }
 
 /// A 2D affine transform of a vertex position, before the viewport: x' = `xx`·x + `xy`·y +
@@ -783,14 +825,18 @@ pub struct Scene {
 }
 
 /// The PDS state words that name a pixel program (primary) and its secondary program
-/// (`aui32SpecObject`, the MTE state's PDS words): each address >> 4 with its data size
-/// >> 4 at bit 27, and which of them lie in the upper half of the address space.
-fn pds_state(secondary: &Buffer, secondary_data: u32, primary: &Buffer, primary_data: u32) -> [u32; 3] {
+/// (`aui32SpecObject`, the MTE state's PDS words): each address shifted right by 4 with its
+/// data size in 16-byte units at bit 27, which of them lie in the upper half of the address
+/// space, and the DMS info of the program, which takes `registers` USSE registers a pixel
+/// (primary attributes and temporaries; `CalculatePixelDMSInfo` without secondaries: those
+/// in 4-register units at bit 27, 4 instances a block; measured under an emulator up to 32).
+fn pds_state(secondary: &Buffer, secondary_data: u32, primary: &Buffer, primary_data: u32, registers: u32) -> [u32; 3] {
     let data_size = |bytes: u32| (bytes >> 4) << 27;
     let high = |address: u32| address >= 0x8000_0000;
+    let dms = ((registers.max(1) + 3) >> 2) << 27 | 0x1_8000;
     [
         (secondary.va & 0x7FFF_FFFF) >> 4 | data_size(secondary_data),
-        (if high(secondary.va) { 0x1_C000 } else { 0x1_8000 }) | 0x0800_0000 | if high(primary.va) { 0x2000 } else { 0 },
+        dms | (if high(secondary.va) { 0x4000 } else { 0 }) | if high(primary.va) { 0x2000 } else { 0 },
         (primary.va & 0x7FFF_FFFF) >> 4 | data_size(primary_data),
     ]
 }
@@ -804,14 +850,19 @@ fn triangle_stream(memory: &mut Memory, triangle: &Triangle, secondary: &Buffer)
     // The pixel side: the program (colour mask 0xf) and its PDS program, one FPU iterator
     // (the vertex colour, packed; flat or Gouraud by `Shading`) and no texture (PDSGeneratePixelShaderProgram
     // as SetupFragmentShaderForClear asks for it, run under an emulator).
-    let pixel_use = memory.alloc_words(PIXEL_USSE_HEAP, &CLEAR_PIXEL_CODE, 16, code)?;
-    let pixel = memory.alloc_words(
-        PDS_PIXEL_HEAP,
-        &[pixel_code(&pixel_use), 6, 0, triangle.shading.iterator(), 0x0700_01B5, 0x0704_0C02, 0xAF00_0000],
-        16,
-        code,
-    )?;
-    let pds = pds_state(secondary, 16, &pixel, 16);
+    // With a colour transform, our own program, the colour iterated as four floats.
+    let (pixel_use, iterator, temps, primaries) = match &triangle.colour {
+        Some(c) => (
+            memory.alloc_words(PIXEL_USSE_HEAP, &colour_pixel_code(c), 16, code)?,
+            triangle.shading.iterator() | FLOAT_ITERATION,
+            COLOUR_TEMPS,
+            4,
+        ),
+        None => (memory.alloc_words(PIXEL_USSE_HEAP, &CLEAR_PIXEL_CODE, 16, code)?, triangle.shading.iterator(), 0, 1),
+    };
+    let task = pixel_code(&pixel_use) | (temps + 3) >> 2 << 24;
+    let pixel = memory.alloc_words(PDS_PIXEL_HEAP, &[task, 6, 0, iterator, 0x0700_01B5, 0x0704_0C02, 0xAF00_0000], 16, code)?;
+    let pds = pds_state(secondary, 16, &pixel, 16, primaries + temps);
 
     let (words, count) = mte_state(triangle, &pds);
     let state = memory.alloc_words(PDS_VERTEX_HEAP, &words[..count as usize], 16, code)?;
@@ -1009,7 +1060,7 @@ impl Scene {
             16,
             code,
         )?;
-        let spec_object = pds_state(&secondary, 16, &background, 32);
+        let spec_object = pds_state(&secondary, 16, &background, 32, 4);
 
         Ok(Scene { vdm, pixel_event: event, spec_object, end_of_tile, background, triangles: triangles.len() })
     }

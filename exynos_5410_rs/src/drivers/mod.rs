@@ -25,6 +25,7 @@ pub mod sgx_mem;
 pub mod sgx_mmu;
 pub mod sgx_render;
 pub mod sgx_uk;
+pub mod usse;
 pub mod sdio;
 pub mod synaptics;
 pub mod touchkey;

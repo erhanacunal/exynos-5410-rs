@@ -7,7 +7,7 @@
 //! pixels. Pixels within 2 of any triangle's edge are not checked, nor those where two depths
 //! are too close to call.
 
-use exynos_5410_rs::drivers::sgx_render::{Compare, Depth, Shading, Triangle, Vertex, Viewport};
+use exynos_5410_rs::drivers::sgx_render::{Affine, Compare, Depth, Shading, Triangle, Vertex, Viewport};
 
 /// The viewport the scenes that use one go through: not the whole screen, so that the
 /// transform shows.
@@ -22,12 +22,20 @@ pub struct Spec {
     pub depth: Depth,
 }
 
-/// A scene: its name, whether it goes through [`VIEWPORT`], its triangles in drawing order.
+/// A scene: its name, whether it goes through [`VIEWPORT`], its triangles in drawing order,
+/// and a transform our own vertex program applies to them (in normalised device
+/// coordinates, so only with the viewport).
 pub struct Test {
     pub name: &'static str,
     pub viewport: bool,
     pub triangles: &'static [Spec],
+    pub transform: Option<Affine>,
 }
+
+/// 30 degrees counterclockwise, scaled by 0.7, about the viewport's centre.
+const TURN: Affine = Affine::rotate_scale(0.5, 0.866_025_4, 0.7, 0.0, 0.0);
+/// 20 degrees clockwise, scaled by 0.9, about a point off centre.
+const TILT: Affine = Affine::rotate_scale(-0.342_020_1, 0.939_692_6, 0.9, 0.2, -0.1);
 
 const RED: u32 = 0xFF00_00FF;
 const GREEN: u32 = 0xFF00_FF00;
@@ -43,21 +51,24 @@ const FAR: [(f32, f32, f32, u32); 3] = [(880.0, 420.0, 0.5, BLUE), (900.0, 1400.
 /// so that the two intersect along a line.
 const TILTED: [(f32, f32, f32, u32); 3] = [(880.0, 420.0, -0.8, BLUE), (900.0, 1400.0, 0.8, BLUE), (150.0, 950.0, 0.0, BLUE)];
 
-pub const TESTS: [Test; 6] = [
+pub const TESTS: [Test; 8] = [
     Test {
         name: "flat, pixels",
         viewport: false,
         triangles: &[Spec { corners: RGB, shading: Shading::Flat, depth: Depth::OFF }],
+        transform: None,
     },
     Test {
         name: "Gouraud, pixels",
         viewport: false,
         triangles: &[Spec { corners: RGB, shading: Shading::Gouraud, depth: Depth::OFF }],
+        transform: None,
     },
     Test {
         name: "Gouraud, viewport",
         viewport: true,
         triangles: &[Spec { corners: RGB, shading: Shading::Gouraud, depth: Depth::OFF }],
+        transform: None,
     },
     Test {
         name: "near then far, no depth test (the far one on top)",
@@ -66,6 +77,7 @@ pub const TESTS: [Test; 6] = [
             Spec { corners: NEAR, shading: Shading::Flat, depth: Depth::OFF },
             Spec { corners: FAR, shading: Shading::Flat, depth: Depth::OFF },
         ],
+        transform: None,
     },
     Test {
         name: "near then far, depth less (the near one on top)",
@@ -74,6 +86,7 @@ pub const TESTS: [Test; 6] = [
             Spec { corners: NEAR, shading: Shading::Flat, depth: Depth::LESS },
             Spec { corners: FAR, shading: Shading::Flat, depth: Depth::LESS },
         ],
+        transform: None,
     },
     Test {
         name: "intersecting, depth less",
@@ -82,6 +95,22 @@ pub const TESTS: [Test; 6] = [
             Spec { corners: NEAR, shading: Shading::Flat, depth: Depth::LESS },
             Spec { corners: TILTED, shading: Shading::Flat, depth: Depth::LESS },
         ],
+        transform: None,
+    },
+    Test {
+        name: "our vertex program: Gouraud, turned 30 degrees and scaled 0.7",
+        viewport: true,
+        triangles: &[Spec { corners: RGB, shading: Shading::Gouraud, depth: Depth::OFF }],
+        transform: Some(TURN),
+    },
+    Test {
+        name: "our vertex program: intersecting, depth less, turned -20 degrees and scaled 0.9",
+        viewport: true,
+        triangles: &[
+            Spec { corners: NEAR, shading: Shading::Flat, depth: Depth::LESS },
+            Spec { corners: TILTED, shading: Shading::Flat, depth: Depth::LESS },
+        ],
+        transform: Some(TILT),
     },
 ];
 
@@ -94,6 +123,7 @@ pub fn triangles(test: &Test) -> ([Triangle; 2], usize) {
         shading: Shading::Flat,
         viewport: None,
         depth: Depth::OFF,
+        transform: None,
     };
     let mut out = [none; 2];
     for (slot, spec) in out.iter_mut().zip(test.triangles) {
@@ -105,7 +135,30 @@ pub fn triangles(test: &Test) -> ([Triangle; 2], usize) {
                 Vertex { x, y, z: window_depth(z), colour }
             }
         });
-        *slot = Triangle { vertices, shading: spec.shading, viewport: test.viewport.then_some(VIEWPORT), depth: spec.depth };
+        *slot = Triangle {
+            vertices,
+            shading: spec.shading,
+            viewport: test.viewport.then_some(VIEWPORT),
+            depth: spec.depth,
+            transform: test.transform,
+        };
+    }
+    (out, test.triangles.len())
+}
+
+/// `test`'s triangles where they should land on screen: with the transform applied to the
+/// corners (through normalised device coordinates).
+pub fn placed(test: &Test) -> ([Spec; 2], usize) {
+    let mut out = [test.triangles[0]; 2];
+    for (slot, spec) in out.iter_mut().zip(test.triangles) {
+        *slot = *spec;
+        if let Some(t) = &test.transform {
+            for c in slot.corners.iter_mut() {
+                let (x, y) = VIEWPORT.from_pixels(c.0, c.1);
+                let (x, y) = t.apply(x, y);
+                (c.0, c.1) = VIEWPORT.to_pixels(x, y);
+            }
+        }
     }
     (out, test.triangles.len())
 }
@@ -179,12 +232,13 @@ fn passes(compare: Compare, depth: f32, there: f32) -> bool {
     }
 }
 
-/// What pixel (`x`, `y`) should be after `test`: `Some(Some(colour))` a triangle's,
-/// `Some(None)` the source's, `None` not checked (near an edge, or two depths within 0.002).
-pub fn expected(test: &Test, x: f32, y: f32) -> Option<Option<u32>> {
+/// What pixel (`x`, `y`) should be after drawing `specs` (as [`placed`] gives them):
+/// `Some(Some(colour))` a triangle's, `Some(None)` the source's, `None` not checked (near an
+/// edge, or two depths within 0.002).
+pub fn expected(specs: &[Spec], x: f32, y: f32) -> Option<Option<u32>> {
     let mut depth = 1.0; // ISPBgObjDepth: what the background object leaves
     let mut shown = None;
-    for spec in test.triangles {
+    for spec in specs {
         let d = inside(&spec.corners, x, y);
         if d.abs() <= 2.0 {
             return None;

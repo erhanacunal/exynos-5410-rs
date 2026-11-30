@@ -130,9 +130,11 @@ GPUs took teams years). Phases, each a stopping point:
   every pixel outside untouched (README), flat colour. Gouraud shading and the viewport
   transform, measured within 1 per channel of the expected blend (README). The depth test
   and several triangles per kick, measured pixel exact against a reference rasteriser
-  (README). Next: a shader of our own (USSE encodings from `libusc`), textures through the
-  TAG for triangles, more primitives per block (one state, many indices); later depth kept
-  across renders (a depth buffer through `ZLSCtl`, the Z load/store).
+  (README). A vertex program of our own (`drivers::usse`: `limm`, `mov`, `vmad`, checked
+  against `libusc`), a 2D transform, measured pixel exact (README). Next: a pixel program
+  of our own, textures through the TAG for triangles, more primitives per block (one
+  state, many indices), uniforms as secondary attributes instead of immediates; later depth
+  kept across renders (a depth buffer through `ZLSCtl`, the Z load/store).
 - **G3: a usable 3D path.** Only if G2 succeeds.
 
 ## Open items, smaller

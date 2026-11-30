@@ -575,6 +575,12 @@ core 1 started in 269 us
   one: the blue one on top without the test, the red one with `less`; tilted through each
   other, they meet along the predicted line. Every checked pixel as a reference rasteriser
   has it (485314 of the triangles, 1567843 of the source).
+- A vertex program of our own: `drivers::usse` encodes `limm`, `mov` and the SGX544's vector
+  `vmad` (two single-precision lanes), each checked at compile time against `libusc`'s
+  assembler run under an emulator. The program rotates, scales and moves the triangles
+  before the viewport, with its 8 temporaries in the PDS task control and the primitive
+  block. Turned 30° and scaled 0.7 (Gouraud), and the intersecting pair turned −20°:
+  every checked pixel where the reference rasteriser puts it.
 
 `pmic_test`:
 

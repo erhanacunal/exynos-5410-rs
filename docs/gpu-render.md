@@ -490,3 +490,41 @@ the blue one tilted through the red one's depth (z −0.8 to 0.8) the two meet a
 predicted line. Each against a reference rasteriser that resolves the depth test in drawing
 order: every checked pixel right (485314 drawn, 1567843 the source's; pixels within 2 of an
 edge or 0.002 in depth not checked), 6.5 ms.
+
+## A vertex program of our own (`drivers::usse`)
+
+The SGX544 is a `VEC34` core, and that changes the instruction set from the SGX535's:
+`libusc`'s assembler (`UseAssembleInstruction`) rejects the scalar `fmad` there unless it is
+half of a dual-issue pair through the internal registers. Single precision arithmetic is
+the vector `vmad`, two 32-bit lanes an instruction (x and y of a register pair: the write
+mask takes only those for F32, `EncodeVecDestinationWriteMask`). The encodings below were
+found by running the assembler under the emulator (core table entry SGX544 revision 0x73)
+and are checked against its output at compile time; every one has the skip-invalid flag
+(bit 23 of the second word), as `libGLESv2`'s generated vertex code has.
+
+- **`limm`** d, v: `v & 0x1fffff | d << 21`, `0xfca00000 | (v >> 21 & 0x1f) << 4 | (v >> 26
+  & 0xf) << 12 | (v >> 30) << 16 | D` (D: 0 temporary, 1 output).
+- **`mov`** d, s (no repeat): `0x20000000 | S << 30 | d << 21 | s << 7`, `0x50810008 | D` (S:
+  0 temporary, 2 primary attribute). With a repeat `libusc` and `libGLESv2` differ in bit
+  21 of the second word; this code avoids repeats.
+- **`vmad`** d.mask, a.sa, b.sb, c.sc (d = a × b + c, every register number even, halved in
+  its field): word 0 `B << 31 | C << 29 | d/2 << 22 | (sb & 3) << 20 | (sa & 3) << 18 | a/2
+  << 12 | b/2 << 6 | c/2`; word 1 `0x00800000 | (sa >> 2) << 21 | sc << 13 | (sb >> 2) << 12
+  | mask << 7 | A << 2 | D`, with A, B, C set for a primary attribute. A swizzle reads, for
+  each lane, a component of the source's four registers; xxxx 0, yyyy 1, zzzz 2, wwww 3,
+  xyzw 4 on every source (the others differ between sources).
+
+A program's temporaries are allocated by the PDS task control word that starts it:
+`(temps + 3) >> 2 << 24` with the code address (`WritePDSVertexShaderProgramWithVAO`). They
+also change the primitive block's last word (`CalculateVertexDMSInfo`): with *P* primary
+attributes and *T* temporaries, *R* = *P* + *T* (+ 4 if (*R* + 3) & 0xc is 0), and the
+field at bit 9 is (4*R* + 15) >> 4: 1 for the clear's program, 3 with 8 temporaries. Word 2's
+vertex count stays 8 (0x70000000): the core has 0x8c0 attribute registers.
+
+The program (`transform_vertex_code`) is the clear's with the copy of the position replaced
+by a 2D affine transform, before the viewport: the matrix columns and offset by `limm` into
+r0..r5, then `vmad r6.xy, r0, pa0.xxxx, r4` and `vmad o0.xy, r2, pa0.yyyy, r6`, then `mov
+o2, pa2` for z. Measured through the viewport: the Gouraud triangle turned 30° and scaled
+0.7, and the intersecting pair (depth less) turned −20° and scaled 0.9 about an off-centre
+point, every checked pixel as the reference rasteriser has them with the transform applied to
+the corners (206678 and 391613 pixels drawn, worst error 1 per channel), 6.5 ms.

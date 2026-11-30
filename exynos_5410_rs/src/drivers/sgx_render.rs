@@ -28,6 +28,7 @@ use super::sgx_mmu::{
     TA_DATA_HEAP, VERTEX_USSE_HEAP,
 };
 use super::sgx_uk::{Command, Microkernel, SubmitError};
+use super::usse;
 
 /// What can go wrong building or kicking a render.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -611,6 +612,95 @@ pub struct Triangle {
     pub viewport: Option<Viewport>,
     /// The depth test.
     pub depth: Depth,
+    /// A transform of the positions, done by a vertex program of this code's own (see
+    /// [`transform_vertex_code`]); without one, the clear's, which passes them through.
+    pub transform: Option<Affine>,
+}
+
+/// A 2D affine transform of a vertex position, before the viewport: x' = `xx`·x + `xy`·y +
+/// `x`, y' = `yx`·x + `yy`·y + `y`; z passes through.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Affine {
+    /// x' per x.
+    pub xx: f32,
+    /// x' per y.
+    pub xy: f32,
+    /// y' per x.
+    pub yx: f32,
+    /// y' per y.
+    pub yy: f32,
+    /// x' offset.
+    pub x: f32,
+    /// y' offset.
+    pub y: f32,
+}
+
+impl Affine {
+    /// A rotation by `angle` radians (counterclockwise with y up) and a scale by `scale`
+    /// about (`cx`, `cy`), given its sine and cosine (no `libm` here).
+    pub const fn rotate_scale(sin: f32, cos: f32, scale: f32, cx: f32, cy: f32) -> Affine {
+        let (xx, xy, yx, yy) = (scale * cos, -scale * sin, scale * sin, scale * cos);
+        Affine { xx, xy, yx, yy, x: cx - xx * cx - xy * cy, y: cy - yx * cx - yy * cy }
+    }
+
+    /// Where it takes (`x`, `y`).
+    pub const fn apply(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.xx * x + self.xy * y + self.x, self.yx * x + self.yy * y + self.y)
+    }
+}
+
+/// The temporaries [`transform_vertex_code`] uses: r0..r7.
+const TRANSFORM_TEMPS: u32 = 8;
+
+/// The vertex program of a [`Triangle`] with a transform: the clear's
+/// ([`CLEAR_VERTEX_CODE`]), with the copy of the position replaced by the transform, encoded
+/// by [`usse`]: the matrix columns and the offset as immediates, then two `vmad`s on the x
+/// and y lanes.
+///
+///     limm r0, xx; limm r1, yx            column 0
+///     limm r2, xy; limm r3, yy            column 1
+///     limm r4, x;  limm r5, y             offset
+///     vmad r6.xy, r0.xyzw, pa0.xxxx, r4.xyzw     column 0 · x + offset
+///     vmad o0.xy, r2.xyzw, pa0.yyyy, r6.xyzw     column 1 · y + that
+///     mov o2, pa2                          z
+pub fn transform_vertex_code(t: &Affine) -> [u32; 32] {
+    use usse::{Dest, Src, Swizzle};
+    let mut code = [0; 32];
+    code[..2].copy_from_slice(&CLEAR_VERTEX_CODE[..2]);
+    let constants = [t.xx, t.yx, t.xy, t.yy, t.x, t.y];
+    for (i, v) in constants.iter().enumerate() {
+        code[2 + 2 * i..4 + 2 * i].copy_from_slice(&usse::limm(Dest::Temp(i as u32), v.to_bits()));
+    }
+    code[14..16].copy_from_slice(&usse::vmad(
+        Dest::Temp(6),
+        3,
+        (Src::Temp(0), Swizzle::Xyzw),
+        (Src::Primary(0), Swizzle::Xxxx),
+        (Src::Temp(4), Swizzle::Xyzw),
+    ));
+    code[16..18].copy_from_slice(&usse::vmad(
+        Dest::Output(0),
+        3,
+        (Src::Temp(2), Swizzle::Xyzw),
+        (Src::Primary(0), Swizzle::Yyyy),
+        (Src::Temp(6), Swizzle::Xyzw),
+    ));
+    code[18..20].copy_from_slice(&usse::mov(Dest::Output(2), Src::Primary(2)));
+    // The rest of the clear's: o3 = 1.0, the colour unpacked to o4..o7, the emit.
+    code[20..].copy_from_slice(&CLEAR_VERTEX_CODE[4..]);
+    code
+}
+
+/// The last word of a primitive block for a vertex program with `temps` temporaries
+/// (`CalculateVertexDMSInfo`: 4 primary attributes, 8 outputs, no secondaries), without the
+/// PDS data size: the output size in 128-bit words, the USSE registers a vertex takes
+/// (primaries and temporaries) in 128-bit units, the output partition.
+fn dms_word5(temps: u32) -> u32 {
+    let mut registers = 4 + temps;
+    if (registers + 3) & 0xC == 0 {
+        registers += 4;
+    }
+    0x0580_0000 | ((registers * 4 + 15) >> 4) << 9
 }
 
 /// The most triangles a [`Scene`] draws.
@@ -746,10 +836,16 @@ fn triangle_stream(memory: &mut Memory, triangle: &Triangle, secondary: &Buffer)
     // The vertex program, and the PDS program that DMAs each vertex (one stream, stride 16,
     // one element of 16 bytes to attribute 0) and starts it (PDSGenerateVertexShaderProgram,
     // run under an emulator).
-    let vertex_use = memory.alloc_words(VERTEX_USSE_HEAP, &CLEAR_VERTEX_CODE, 16, code)?;
+    // With a transform, our own program; its temporaries go in the task control word
+    // (`(temps + 3) >> 2 << 24`, WritePDSVertexShaderProgramWithVAO).
+    let (vertex_use, temps) = match &triangle.transform {
+        Some(t) => (memory.alloc_words(VERTEX_USSE_HEAP, &transform_vertex_code(t), 16, code)?, TRANSFORM_TEMPS),
+        None => (memory.alloc_words(VERTEX_USSE_HEAP, &CLEAR_VERTEX_CODE, 16, code)?, 0),
+    };
+    let task = vertex_code(&vertex_use) | (temps + 3) >> 2 << 24;
     let vertex = memory.alloc_words(
         PDS_VERTEX_HEAP,
-        &[vertices.va, 3, 16, 0, vertex_code(&vertex_use), 0, 0, 0, 0x6780_0072, 0x2F01_91A3, 0x0304_01F5, 0xAF00_0000],
+        &[vertices.va, 3, 16, 0, task, 0, 0, 0, 0x6780_0072, 0x2F01_91A3, 0x0304_01F5, 0xAF00_0000],
         16,
         code,
     )?;
@@ -766,7 +862,7 @@ fn triangle_stream(memory: &mut Memory, triangle: &Triangle, secondary: &Buffer)
             0x7000_0000,
             0x003F_FFFF,
             vertex.va >> 4 | 0x7000_0000,
-            32 >> 4 | 0x0580_0200,
+            32 >> 4 | dms_word5(temps),
         ],
         vertices,
     ))

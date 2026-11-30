@@ -386,6 +386,8 @@ fn channel_error(a: u32, b: u32) -> u32 {
 /// should show, its colour within 2 in each channel; elsewhere, the source's exactly.
 fn compare_scene(gpu: &Gpu, test: &scenes::Test) {
     let s = &gpu.surface;
+    let (specs, count) = scenes::placed(test);
+    let specs = &specs[..count];
     let (mut drawn, mut drawn_right, mut source, mut source_right, mut skipped) = (0u32, 0u32, 0u32, 0u32, 0u32);
     let mut worst = 0;
     let mut shown = 0;
@@ -394,7 +396,7 @@ fn compare_scene(gpu: &Gpu, test: &scenes::Test) {
             let offset = y * s.stride + 4 * x;
             let got = gpu.destination.read(offset) & 0x00FF_FFFF;
             let want = gpu.source.read(offset) & 0x00FF_FFFF;
-            let wrong = match scenes::expected(test, x as f32 + 0.5, y as f32 + 0.5) {
+            let wrong = match scenes::expected(specs, x as f32 + 0.5, y as f32 + 0.5) {
                 None => {
                     skipped += 1;
                     None

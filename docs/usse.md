@@ -12,7 +12,7 @@ under Unicorn and changing one thing at a time, and is checked against it contin
 | Where | What |
 |---|---|
 | `exynos_5410_usse/` | The assembler: instructions (`Inst`, `Op`, `Operand`), `encode` to two words, text `parse` and printing, `assemble` of a whole program; `decode` and `disassemble` back; `useasm::lower` gives the `USE_INST` libusc takes. `no_std`, no allocator: it runs on the phone too (`drivers::usse` re-exports it). |
-| `exynos_5410_usse/tests/` | Host tests: `libusc_vectors.txt` (6667 random instructions both assemblers agreed on, as `text ; words`) and the words the first GPU programs were written with. No blob or Python needed. |
+| `exynos_5410_usse/tests/` | Host tests: `libusc_vectors.txt` (6570 random instructions both assemblers agreed on, as `text ; words`) and the words the first GPU programs were written with. No blob or Python needed. |
 | `tools/blob_emu.py` | Loads a stock ARM blob at 0x10000 (Ghidra's base), applies its relocations, stubs its imports, calls its functions. |
 | `tools/libusc.py` | The oracle: `UseAssembleInstruction` for the SGX544 revision 0x73 core description, as a library or a line server (`--serve`). A rejection names the check's address. |
 | `tools/usse_probe.py` | Finds where fields go: changes each flag bit, register number bit, type, argument flag and index of an instruction in turn and prints the bits of the words that change (`--map` compact). |
@@ -77,8 +77,8 @@ value (which the text cannot write) is refused.
 `disassemble(words, with_words, out)` writes a listing that `assemble` takes back: branch
 targets inside the program as labels `l`*n* (the instruction's index, up to 64 of them), the
 words as a comment with `with_words`, and a pair of words it cannot decode as `.words w0, w1`
-(assembled back as they are). Checked by the corpus (each of its 6667 word pairs decodes,
-encodes back, and prints a text that parses back; 3751 to their own text, the rest other
+(assembled back as they are). Checked by the corpus (each of its 6570 word pairs decodes,
+encodes back, and prints a text that parses back; 3670 to their own text, the rest other
 spellings of the same words) and a program with labels in the tests.
 
 **Words by other hands.** `nearest(words)` is looser: the instruction of the words' family
@@ -349,9 +349,16 @@ pn 3).
   xy 3); the swizzle w1[6:3], the table of the two-source vector instructions' second source,
   `xyzw` only but in F16 and F32; no source modifiers; long predicate w1[26:24], skip-invalid
   w1[23], `.f2` w1[20], end w1[18], no-schedule w1[11], repeat − 1 w1[13:12] up to 4. One
-  format a line (libusc takes several and picks one). Its `vmovc` and `vmovcu8`, a move on a
-  test (w1[15:14] 1, 2), are not covered. libGLESv2's vertex programs set o3 to 1.0 with it:
-  `vmov.skipinv.f32 o2.y, c3.xxxx` (c3, the hardware constant 1.0).
+  format a line (libusc takes several and picks one). libGLESv2's vertex programs set o3 to
+  1.0 with it: `vmov.skipinv.f32 o2.y, c3.xxxx` (c3, the hardware constant 1.0).
+- **`vmovc.<format>.<cond> d, t, a, b, swizzle`**, **`vmovcu8`** (libusc's `VMOVC` 276,
+  `VMOVCU8` 277): `vmov`'s word with w1[15:14] 1 (`vmovc`) or 2 (`vmovcu8`); per lane a where
+  the test of t holds, else b (libusc's reading). t at w0[17:12], a temporary or (w1[2]) a
+  primary, halved as the others; `vmovcu8`'s t takes component x or z (w1[21]); a in slot 1
+  (w0[11:6]), b in slot 2 (w0[5:0], its banks w0[29:28], w1[16]); the swizzle a bare operand,
+  the same table and rule as `vmov`'s. Conditions `.teq` 0, `.tne` w1[7], `.tlt` w1[22], `.tle`
+  both; no channel select, no source modifiers, no predicate written. Not measured on the
+  GPU.
 - **`wdf drc`** (11111 0x79): waits for a sample's data; w0 = 0, w1 = 0xf9200000 | drc,
   no-schedule w1[11].
 - **`emitstate`, `emitvertex`**: w0 = 0xa0000000, the first immediate (two bits) w1[1:0], the

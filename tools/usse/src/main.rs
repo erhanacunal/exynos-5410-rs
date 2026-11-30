@@ -253,7 +253,10 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
         return random_pair(r, op);
     }
     let mut i = Inst::new(op, &[]);
-    if testable(op) && r.chance(40) {
+    // A move on a test always has one.
+    if matches!(op, Op::Vmovc | Op::Vmovcu8) && r.chance(97) {
+        i.test = Some(Test { cond: r.pick(&Cond::ALL), chan: if r.chance(90) { Chan::C0 } else { r.pick(&Chan::ALL) } });
+    } else if testable(op) && r.chance(40) {
         i.test = Some(Test { cond: r.pick(&Cond::ALL), chan: if r.chance(60) { Chan::C0 } else { r.pick(&Chan::ALL) } });
     }
     let roles = i.roles();
@@ -262,7 +265,7 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
         let mut o = Operand::new(Bank::Temp, number(r));
         match role {
             Role::PredDest => o = Operand::p(if r.chance(90) { r.below(4) as u32 } else { 4 }),
-            Role::Dest if i.test.is_some() && r.chance(25) => o = Operand::discard().mask(1),
+            Role::Dest if i.test.is_some() && !matches!(op, Op::Vmovc | Op::Vmovcu8) && r.chance(25) => o = Operand::discard().mask(1),
             Role::Dest => {
                 o.bank = bank(r, false);
                 let def = i.default_mask();
@@ -367,7 +370,11 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
             Mods::SIGNED if matches!(op, Op::Ima16 | Op::Imae) => 40,
             Mods::S16 | Mods::U32 if op == Op::Imae => 35,
             Mods::SAMPLE | Mods::SELECTIVE | Mods::PERINST if op == Op::Phasimm => 30,
-            Mods::U8 | Mods::I16 | Mods::I32 | Mods::C10 | Mods::F16 | Mods::F32 if op == Op::Vmov => 18,
+            Mods::U8 | Mods::I16 | Mods::I32 | Mods::C10 | Mods::F16 | Mods::F32
+                if matches!(op, Op::Vmov | Op::Vmovc | Op::Vmovcu8) =>
+            {
+                18
+            }
             Mods::WAITPT | Mods::WAITVCULL | Mods::WAITEND if op == Op::Phasimm => 25,
             // The others have no meaning on this instruction, for either assembler.
             _ => 0,

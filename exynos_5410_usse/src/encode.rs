@@ -6,7 +6,7 @@
 //! second word.
 
 use crate::isa::{
-    Bank, Chan, DualOp, Format, Half, Inst, Mods, Op, Operand, PackFormat, Pred, SampleMode, Second,
+    Bank, Chan, Cond, DualOp, Format, Half, Inst, Mods, Op, Operand, PackFormat, Pred, SampleMode, Second,
     Swizzle, Test,
 };
 
@@ -50,7 +50,9 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
             return at(k, err("no half here"));
         }
     }
-    if let Some(t) = i.test {
+    if let Some(t) = i.test
+        && !matches!(i.op, Op::Vmovc | Op::Vmovcu8)
+    {
         return vtest(i, t);
     }
     if i.second.is_some() {
@@ -67,7 +69,7 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
             vec2(i)
         }
         Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => vcomplex(i),
-        Op::Vmov => vmov(i),
+        Op::Vmov | Op::Vmovc | Op::Vmovcu8 => vmov(i),
         Op::Vpck(d, s) => vpck(i, d, s),
         Op::Smp1d
         | Op::Smp2d
@@ -1006,11 +1008,14 @@ pub(crate) const VMOV_FORMATS: [Mods; 6] = [Mods::U8, Mods::I16, Mods::I32, Mods
 
 /// `vmov` (00111, `EncodeVecMovInstruction`): dest w0[23:18], source slot 1 w0[11:6] (6-bit
 /// fields; pairs halved for C10, F16, F32), its swizzle w1[6:3] (the table of the two-source
-/// vector instructions' second source; `xyzw` alone but in F16 and F32); the format w1[10:8] (U8 0, I16 1, I32 2, C10 3, F16
-/// 4, F32 5); the mask w0[27:24] (0xf; F16 xy 1, zw 4, xyzw 5; F32 x 1, y 2, xy 3); long
-/// predicate w1[26:24], skip-invalid w1[23], `.f2` w1[20], end w1[18], no-schedule w1[11];
-/// repeat − 1 at w1[13:12], up to 4. libusc's `vmovc` and `vmovcu8` (w1[15:14] 1, 2) not
-/// covered.
+/// vector instructions' second source; `xyzw` alone but in F16 and F32); the format w1[10:8]
+/// (U8 0, I16 1, I32 2, C10 3, F16 4, F32 5); the mask w0[27:24] (0xf; F16 xy 1, zw 4, xyzw
+/// 5; F32 x 1, y 2, xy 3); long predicate w1[26:24], skip-invalid w1[23], `.f2` w1[20], end
+/// w1[18], no-schedule w1[11]; repeat − 1 at w1[13:12], up to 4.
+///
+/// `vmovc`, `vmovcu8` (w1[15:14] 1, 2): the same, with the tested source at w0[17:12] (a
+/// temporary, or a primary w1[2]; `vmovcu8`'s component z w1[21]), a slot 1, b slot 2
+/// (w0[5:0]), the swizzle a bare operand; the condition eq 0, ne w1[7], lt w1[22], le both.
 fn vmov(i: &Inst) -> R<[u32; 2]> {
     let formats = VMOV_FORMATS.iter().fold(Mods(0), |m, &f| m.with(f));
     only(
@@ -1028,8 +1033,7 @@ fn vmov(i: &Inst) -> R<[u32; 2]> {
         (Some((k, _)), None) => k as u32,
         _ => return err("one format: .u8 .i16 .i32 .c10 .f16 .f32"),
     };
-    let (d, s) = (&i.args[0], &i.args[1]);
-    at(1, plain(s))?;
+    let d = &i.args[0];
     let mask = match (fmt, d.mask) {
         (0..=3, 0xF) => 0xF,
         (4, 0x3) => 1,
@@ -1046,24 +1050,71 @@ fn vmov(i: &Inst) -> R<[u32; 2]> {
     let pair = fmt >= 3;
     let dn = at(0, number(d, 6, pair))?;
     let db = at(0, dest_bank(d))?;
-    let sn = at(1, number(s, 6, pair))?;
-    let (s0, s1) = at(1, slot1(s, true))?;
-    if fmt < 4 && s.swizzle != Swizzle::XYZW {
-        return at(1, err("a swizzle only in .f16 and .f32"));
+    // The move's own fields: (kind, w0, w1, the slot 1 source, the swizzle and its operand).
+    let (kind, mut w0, mut w1, s, swizzle, s_at) = match i.op {
+        Op::Vmov => {
+            if i.test.is_some() {
+                return err("no test on vmov (vmovc)");
+            }
+            (0, 0, 0, &i.args[1], i.args[1].swizzle, 1)
+        }
+        _ => {
+            let t = i.test.ok_or(Error {
+                what: "a condition: .teq .tne .tlt .tle",
+                arg: None,
+            })?;
+            let cond = match (t.cond, t.chan) {
+                (Cond::Eq, Chan::C0) => 0,
+                (Cond::Ne, Chan::C0) => 1 << 7,
+                (Cond::Lt, Chan::C0) => 1 << 22,
+                (Cond::Le, Chan::C0) => 1 << 22 | 1 << 7,
+                (_, Chan::C0) => return err("conditions: .teq .tne .tlt .tle"),
+                _ => return err("no channel select here"),
+            };
+            let (tst, b) = (&i.args[1], &i.args[3]);
+            at(1, plain(tst))?;
+            let tb = match tst.bank {
+                Bank::Temp => 0,
+                Bank::Primary => 1 << 2,
+                _ => return at(1, err("the test's source: r or pa")),
+            };
+            let comp = match (i.op, tst.comp) {
+                (_, 0) => 0,
+                (Op::Vmovcu8, 2) => 1 << 21,
+                _ => return at(1, err("the test's source: component x (vmovcu8: x or z)")),
+            };
+            let tn = at(1, number(tst, 6, pair))?;
+            at(3, plain(b))?;
+            let bn = at(3, number(b, 6, pair))?;
+            let (b0, b1) = at(3, slot2(b, true))?;
+            let sw = &i.args[4];
+            if sw.bank != Bank::Swizzle {
+                return at(4, err("a swizzle is wanted"));
+            }
+            let kind = if i.op == Op::Vmovc { 1 } else { 2 };
+            (kind, tn << 12 | b0 | bn, cond | comp | tb | b1, &i.args[2], Swizzle(sw.num as u16), 4)
+        }
+    };
+    at(2.min(s_at), plain(s))?;
+    let sn = at(2.min(s_at), number(s, 6, pair))?;
+    let (s0, s1) = at(2.min(s_at), slot1(s, true))?;
+    if fmt < 4 && swizzle != Swizzle::XYZW {
+        return at(s_at, err("a swizzle only in .f16 and .f32"));
     }
-    let sw = at(1, table(&VEC2_B, s.swizzle))?;
+    let sw = at(s_at, table(&VEC2_B, swizzle))?;
     let rpt = if i.repeat > 1 {
         (i.repeat as u32 - 1) << 12
     } else {
         0
     };
-    let w0 = s0 | mask << 24 | dn << 18 | sn << 6;
-    let w1 = 0x3800_0000
+    w0 |= s0 | mask << 24 | dn << 18 | sn << 6;
+    w1 |= 0x3800_0000
         | pred(i.pred, Preds::Long)? << 24
         | flag(i, Mods::SKIPINV, 23)
         | flag(i, Mods::F2, 20)
         | flag(i, Mods::END, 18)
         | s1
+        | kind << 14
         | rpt
         | flag(i, Mods::NOSCHED, 11)
         | fmt << 8

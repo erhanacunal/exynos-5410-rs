@@ -164,6 +164,8 @@ impl Op {
             Op::Vlog => 300,
             Op::Vexp => 301,
             Op::Vmov => 275,
+            Op::Vmovc => 276,
+            Op::Vmovcu8 => 277,
             Op::Vpck(d, s) => {
                 // VPCKU8U8 302 on: the 8- and 16-bit destinations seven sources each (U8 to
                 // F32), F16 and F32 eight (C10 too), C10 three (F16, F32, C10).
@@ -362,6 +364,7 @@ pub fn lower(i: &Inst) -> UseInst {
         push(&mut u, [intsrcsel::NONE, regtype::INTSRCSEL, 0, 0]);
         push(&mut u, [0, regtype::FPINTERNAL, 0, 0]);
     }
+    let vmov = matches!(i.op, Op::Vmov | Op::Vmovc | Op::Vmovcu8);
     u.flags1 = set(m.has(Mods::SKIPINV), flags1::SKIPINVALID)
         | set(m.has(Mods::F2), flags1::BIT2)
         | set(m.has(Mods::NOSCHED), flags1::NOSCHED)
@@ -369,8 +372,8 @@ pub fn lower(i: &Inst) -> UseInst {
         | (i.repeat as u32) << flags1::REPEAT_SHIFT
         | mask << flags1::MASK_SHIFT
         | set(i.second.is_some(), flags1::DUAL)
-        | set((i.second.is_some() || i.op == Op::Vmov) && m.has(Mods::F16), flags1::F16)
-        | set(i.op == Op::Vmov && m.has(Mods::U8), flags1::U8)
+        | set((i.second.is_some() || vmov) && m.has(Mods::F16), flags1::F16)
+        | set(vmov && m.has(Mods::U8), flags1::U8)
         | i.pred.useasm() << flags1::PRED_SHIFT
         | set(i.test.is_some(), flags1::TEST);
     if let Some(t) = i.test {
@@ -381,7 +384,7 @@ pub fn lower(i: &Inst) -> UseInst {
             | t.chan.useasm() << test::CHANSEL_SHIFT;
     }
     u.flags2 = set(m.has(Mods::SCALE), flags2::SCALE) | set(m.has(Mods::SIGNED), flags2::SIGNED);
-    if i.op == Op::Vmov {
+    if vmov {
         u.flags2 |= set(m.has(Mods::I16), flags2::I16)
             | set(m.has(Mods::I32), flags2::I32)
             | set(m.has(Mods::F32), flags2::F32)

@@ -41,6 +41,12 @@ pub enum Op {
     /// (`.u8 .i16 .i32` one register, all of it; `.c10 .f16 .f32` a pair, the lanes the
     /// mask writes: `.f16` xy, zw or xyzw, `.f32` x, y or xy).
     Vmov,
+    /// `vmovc.<format>.<cond> d, t, a, b, swizzle`: per lane, a where the test of t holds,
+    /// else b (`.teq .tne .tlt .tle`); t a temporary or primary pair; formats as `vmov`'s.
+    Vmovc,
+    /// `vmovcu8.<format>.<cond> d, t, a, b, swizzle`: as `vmovc`, t's test on its bytes
+    /// (libusc's `VMOVCU8`); t's component x or z.
+    Vmovcu8,
     /// `vpck<d><s> d, s, swizzle` (`vpcku8f32 d, a, b, swizzle` from F32, which reads two
     /// pairs: x, y of `a`, z, w of `b`): the lanes of `s` in format `s`, picked by the
     /// swizzle, converted to format `d` into the lanes of `d` the mask writes. With `.scale`
@@ -207,7 +213,7 @@ impl Op {
     /// How many: 68, and the 54 packs.
     pub const COUNT: usize = Op::PLAIN + PackFormat::PAIRS.len();
     /// Those not packs.
-    const PLAIN: usize = 70;
+    const PLAIN: usize = 72;
 
     /// All of them, in order (the packs as [`PackFormat::PAIRS`] lists them).
     pub const ALL: [Op; Op::COUNT] = {
@@ -228,6 +234,8 @@ impl Op {
             Op::Vlog,
             Op::Vexp,
             Op::Vmov,
+            Op::Vmovc,
+            Op::Vmovcu8,
             Op::Smp1d,
             Op::Smp2d,
             Op::Smp3d,
@@ -316,6 +324,8 @@ impl Op {
             Op::Vlog => "vlog",
             Op::Vexp => "vexp",
             Op::Vmov => "vmov",
+            Op::Vmovc => "vmovc",
+            Op::Vmovcu8 => "vmovcu8",
             Op::Vpck(d, s) => VPCK_NAMES[d as usize][s as usize],
             Op::Smp1d => "smp1d",
             Op::Smp2d => "smp2d",
@@ -396,6 +406,8 @@ impl Op {
             | Op::Vdp => &[Dest, VecSrc, VecSrc],
             Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => &[Dest, CompSrc],
             Op::Vmov => &[Dest, VecSrc],
+            Op::Vmovc => &[Dest, Src, Src, Src, Swizzle],
+            Op::Vmovcu8 => &[Dest, CompSrc, Src, Src, Swizzle],
             Op::Vpck(_, PackFormat::F32) => &[Dest, Src, Src, Swizzle],
             Op::Vpck(..) => &[Dest, Src, Swizzle],
             Op::Smp1d | Op::Smp2d | Op::Smp3d => &[Dest, Src, Src, Drc],
@@ -492,7 +504,7 @@ impl Op {
             Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => 0b01,
             Op::Vpck(PackFormat::U8 | PackFormat::S8 | PackFormat::O8 | PackFormat::C10, _) => 0b1111,
             // `.f32`'s is xy: see [`Inst::default_mask`].
-            Op::Vmov => 0b1111,
+            Op::Vmov | Op::Vmovc | Op::Vmovcu8 => 0b1111,
             Op::Vpck(..) => 0b11,
             _ => 0,
         }
@@ -1213,12 +1225,15 @@ impl Inst {
     }
 
     /// The destination's write mask when the text gives none: a test writes x, `vmov.f32`
-    /// its pair's two lanes.
+    /// its pair's two lanes (and `vmovc.f32`, whose test writes no predicate).
     pub fn default_mask(&self) -> u8 {
-        if self.test.is_some() {
-            1
-        } else if self.op == Op::Vmov && self.mods.has(Mods::F32) {
+        let vmov = matches!(self.op, Op::Vmov | Op::Vmovc | Op::Vmovcu8);
+        if vmov && self.mods.has(Mods::F32) {
             0b11
+        } else if vmov {
+            0b1111
+        } else if self.test.is_some() {
+            1
         } else {
             self.op.default_mask()
         }

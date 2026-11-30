@@ -201,8 +201,9 @@ GPUs took teams years). Phases, each a stopping point:
    fields the instruction does not use. Measured on the GPU: w1[21] of a repeated `mov`
    (libGLESv2's, not libusc's) repeats the same (probes 54–59). sgx_render's background
    vertex program now reads whole.
-   Next, as the work needs them, each through `usse diff`: `vmovc`/`vmovcu8` (a move on a
-   test), the integer byte formats and carries.
+   Done: `vmovc`/`vmovcu8`, the move on a test (2300 random ones agreed).
+   Next, as the work needs them, each through `usse diff`: the integer byte formats and
+   carries.
 3. The compiler: a small shading language (or a Rust embedded one) to these instructions,
    with register allocation over temporaries and pairs; checked on the phone against the
    reference rasteriser as the hand-written programs were.

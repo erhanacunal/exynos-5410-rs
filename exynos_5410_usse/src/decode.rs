@@ -316,12 +316,33 @@ fn vmov(w0: u32, w1: u32) -> Option<Inst> {
     };
     let pair = (fmt >= 3) as u32;
     let d = dest(bits(w0, 23, 18) << pair, w1)?.mask(mask);
-    let s = slot1(w0, w1, bits(w0, 11, 6), pair != 0)?.swz(VEC2_B[bits(w1, 6, 3) as usize]);
+    let swizzle = VEC2_B[bits(w1, 6, 3) as usize];
+    let a = slot1(w0, w1, bits(w0, 11, 6), pair != 0)?;
     let m = mods(
         [w0, w1],
         &[SKIPINV, F2, END, (Mods::NOSCHED, 1, 11)],
-    );
-    Some(inst(Op::Vmov, &[d, s], long(bits(w1, 26, 24)), m.with(format), repeat(bits(w1, 13, 12))))
+    )
+    .with(format);
+    let (p, r) = (long(bits(w1, 26, 24)), repeat(bits(w1, 13, 12)));
+    let op = match bits(w1, 15, 14) {
+        0 => return Some(inst(Op::Vmov, &[d, a.swz(swizzle)], p, m, r)),
+        1 => Op::Vmovc,
+        2 => Op::Vmovcu8,
+        _ => return None,
+    };
+    let t_bank = if bit(w1, 2) { Bank::Primary } else { Bank::Temp };
+    let t = Operand::new(t_bank, bits(w0, 17, 12) << pair).comp(if bit(w1, 21) { 2 } else { 0 });
+    let b = slot2(w0, w1, bits(w0, 5, 0), pair != 0)?;
+    let cond = match (bit(w1, 22), bit(w1, 7)) {
+        (false, false) => Cond::Eq,
+        (false, true) => Cond::Ne,
+        (true, false) => Cond::Lt,
+        (true, true) => Cond::Le,
+    };
+    let sw = Operand::new(Bank::Swizzle, swizzle.0 as u32);
+    let mut i = inst(op, &[d, t, a, b, sw], p, m, r);
+    i.test = Some(Test { cond, chan: Chan::C0 });
+    Some(i)
 }
 
 fn vpck(w0: u32, w1: u32) -> Option<Inst> {

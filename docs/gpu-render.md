@@ -920,3 +920,29 @@ Already one at a time is faster than before (195.9): no pages mapped, unmapped a
 frame. Shown, every flip one vertical sync after the last, none into the buffer on screen;
 at 5 ms a frame the second frame in flight is not needed there, it would be for frames
 longer than a refresh.
+
+## A predicate
+
+The first program with control: a test writes a predicate, and an instruction predicated on
+it runs only where it holds. `sgx_render::predicate_pixel_code`, after `phas`, with the colour
+iterated as four floats (red, green in pa0, pa1; blue, alpha in pa2, pa3):
+
+    vadd.skipinv.t<cond> _, p0, pa0, -pa2    ; red − blue (channel 0), not written; p0
+    limm.skipinv pa0, #0                     ; black
+    p0 limm.skipinv pa0, #0xffffffff         ; white where p0 holds
+    mov o0, pa0                              ; the clear's, which ends the program
+
+No temporaries and no secondaries; a flat and a Gouraud pixel program for each condition in
+the program cache. The scenes (`predicate, red − blue ...`): a Gouraud triangle whose corners
+have red − blue at 255, −255 and 0, so that it changes sign along a line through it, and a
+flat one with red and blue both 0x60, where it is exactly zero. The reference rasteriser
+gives white or black by the condition on the interpolated difference, not checking within
+2/255 of zero (the iterator's rounding decides there).
+
+Measured, each of the six conditions: 484454 of 484454 triangle pixels right, worst channel
+error 0, every pixel outside the source's. So the conditions are what libusc's rewrite of
+`setp` makes them (gt positive and not zero, ge positive or zero, eq zero, lt negative and
+not zero, le negative or zero, ne not zero): the flat triangle's exact zero is taken by ge,
+eq and le and by none of the others, and the sign split across the Gouraud one is right for
+all six. A `vadd` with −b subtracts, and the predicated `limm` (long predicate, w1[11:9])
+obeys p0.

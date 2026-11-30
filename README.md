@@ -683,6 +683,14 @@ core 1 started in 269 us
   each prints and parses back to itself. The two GPU programs above are now assembled from
   text, to the same words as before. `usse check FILE` has `libusc` assemble each line of a
   program too (the uniform-reading lines above agree).
+- A predicate set by a test and used, on the GPU: a pixel program of six instructions,
+  `vadd.t<cond> _, p0, pa0, -pa2` (red − blue of the colour iterated as floats into p0, the
+  difference not written), `limm pa0, #0` and `p0 limm pa0, #0xffffffff`. For each of the six
+  conditions (gt, ge, eq, lt, le, ne), a Gouraud triangle where red − blue goes from −255 to
+  255 and a flat one where it is exactly 0: white where the condition holds, black elsewhere,
+  every checked pixel right (484454 a scene, worst error 0; within 2/255 of zero not checked).
+  The conditions are those libusc's `setp` gives, as read from its assembler: measured to do
+  what they say, zero included. The other 18 scenes and the animation as before.
 
 `pmic_test`:
 

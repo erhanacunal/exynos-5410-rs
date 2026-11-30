@@ -8,6 +8,7 @@
 //! are too close to call.
 
 use exynos_5410_rs::drivers::sgx_render::{Affine, ColourAffine, Compare, Depth, Mesh, Shading, Surface, Vertex, Viewport};
+use exynos_5410_rs::drivers::usse::Cond;
 
 /// The source pattern (`width` × `height`): red across, green down, blue squares of 64 pixels.
 pub fn pattern(x: u32, y: u32, width: u32, height: u32) -> u32 {
@@ -51,6 +52,32 @@ pub struct Test {
     /// With `texture`, the texel multiplied by the colour (both varyings, GLES2's way): the
     /// colour each corner is handed is then its [`tint`], not the scrambled one.
     pub modulate: bool,
+    /// Our own pixel program with a test: red − blue with this condition into p0, white where
+    /// it holds, black elsewhere (`sgx_render::predicate_pixel_code`).
+    pub predicate: Option<Cond>,
+}
+
+/// The predicate scenes' triangles: Gouraud, red − blue going from −255 to 255 across it
+/// (zero on a line through it); then flat, red and blue the same (exactly zero).
+const SIGNED: [(f32, f32, f32, u32); 3] = [(150.0, 300.0, 0.0, 255), (930.0, 300.0, 0.0, 255 << 16), (540.0, 1100.0, 0.0, 128 | 128 << 16)];
+const LEVEL: [(f32, f32, f32, u32); 3] = [(200.0, 1250.0, 0.0, 0x60 | 0x30 << 8 | 0x60 << 16), (880.0, 1250.0, 0.0, 0), (540.0, 1800.0, 0.0, 0)];
+
+/// A predicate scene for `cond`.
+const fn predicate_test(name: &'static str, cond: Cond) -> Test {
+    Test {
+        name,
+        viewport: false,
+        grid: None,
+        triangles: &[
+            Spec { corners: SIGNED, shading: Shading::Gouraud, depth: Depth::OFF },
+            Spec { corners: LEVEL, shading: Shading::Flat, depth: Depth::OFF },
+        ],
+        transform: None,
+        colour: None,
+        texture: false,
+        modulate: false,
+        predicate: Some(cond),
+    }
 }
 
 /// The colour a corner of a modulated texture is handed: its red and green swapped (they are
@@ -156,7 +183,7 @@ const TILTED: [(f32, f32, f32, u32); 3] = [(880.0, 420.0, -0.8, BLUE), (900.0, 1
 /// left to right: u = 1 − x / 1080, v = y / 1920, in 1/255.
 const MIRRORED: [(f32, f32, f32, u32); 3] = [(540.0, 400.0, 0.0, 128 | 53 << 8), (950.0, 1450.0, 0.0, 31 | 193 << 8), (130.0, 1450.0, 0.0, 224 | 193 << 8)];
 
-pub const TESTS: [Test; 18] = [
+pub const TESTS: [Test; 24] = [
     Test {
         name: "flat, pixels",
         viewport: false,
@@ -166,6 +193,7 @@ pub const TESTS: [Test; 18] = [
         colour: None,
         texture: false,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "Gouraud, pixels",
@@ -176,6 +204,7 @@ pub const TESTS: [Test; 18] = [
         colour: None,
         texture: false,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "Gouraud, viewport",
@@ -186,6 +215,7 @@ pub const TESTS: [Test; 18] = [
         colour: None,
         texture: false,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "near then far, no depth test (the far one on top)",
@@ -199,6 +229,7 @@ pub const TESTS: [Test; 18] = [
         colour: None,
         texture: false,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "near then far, depth less (the near one on top)",
@@ -212,6 +243,7 @@ pub const TESTS: [Test; 18] = [
         colour: None,
         texture: false,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "intersecting, depth less",
@@ -225,6 +257,7 @@ pub const TESTS: [Test; 18] = [
         colour: None,
         texture: false,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "our vertex program: Gouraud, turned 30 degrees and scaled 0.7",
@@ -235,6 +268,7 @@ pub const TESTS: [Test; 18] = [
         colour: None,
         texture: false,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "our vertex program: intersecting, depth less, turned -20 degrees and scaled 0.9",
@@ -248,6 +282,7 @@ pub const TESTS: [Test; 18] = [
         colour: None,
         texture: false,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "our pixel program: Gouraud through floats, unchanged",
@@ -258,6 +293,7 @@ pub const TESTS: [Test; 18] = [
         colour: Some(IDENTITY),
         texture: false,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "our pixel and vertex programs: Gouraud graded, turned 30 degrees",
@@ -268,6 +304,7 @@ pub const TESTS: [Test; 18] = [
         colour: Some(GRADE),
         texture: false,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "our pixel program: intersecting, depth less, inverted",
@@ -281,6 +318,7 @@ pub const TESTS: [Test; 18] = [
         colour: Some(INVERT),
         texture: false,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "our texture sample: the source mirrored",
@@ -291,6 +329,7 @@ pub const TESTS: [Test; 18] = [
         colour: None,
         texture: true,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "our texture sample and vertex program: the source mirrored, turned 30 degrees",
@@ -301,6 +340,7 @@ pub const TESTS: [Test; 18] = [
         colour: None,
         texture: true,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "one primitive block: a grid of 96 triangles from 63 shared vertices",
@@ -311,6 +351,7 @@ pub const TESTS: [Test; 18] = [
         colour: None,
         texture: false,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "one primitive block and our vertex program: the grid turned 30 degrees",
@@ -321,6 +362,7 @@ pub const TESTS: [Test; 18] = [
         colour: None,
         texture: false,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "texture coordinates as a varying: the source over the grid, turned 30 degrees",
@@ -331,6 +373,7 @@ pub const TESTS: [Test; 18] = [
         colour: None,
         texture: true,
         modulate: false,
+        predicate: None,
     },
     Test {
         name: "the colour and a texture together: the source over the grid times its colours, turned 30 degrees",
@@ -341,6 +384,7 @@ pub const TESTS: [Test; 18] = [
         colour: None,
         texture: true,
         modulate: true,
+        predicate: None,
     },
     Test {
         name: "one primitive block: the grid sloping in depth, then the near triangle, depth less",
@@ -351,7 +395,14 @@ pub const TESTS: [Test; 18] = [
         colour: None,
         texture: false,
         modulate: false,
+        predicate: None,
     },
+    predicate_test("predicate, red − blue > 0 (vadd.tgt)", Cond::Gt),
+    predicate_test("predicate, red − blue ≥ 0 (vadd.tge)", Cond::Ge),
+    predicate_test("predicate, red − blue = 0 (vadd.teq)", Cond::Eq),
+    predicate_test("predicate, red − blue < 0 (vadd.tlt)", Cond::Lt),
+    predicate_test("predicate, red − blue ≤ 0 (vadd.tle)", Cond::Le),
+    predicate_test("predicate, red − blue ≠ 0 (vadd.tne)", Cond::Ne),
 ];
 
 /// The animation's frames (`gpu_render_test`'s `animate`): the source over the grid times its
@@ -365,6 +416,7 @@ pub const ANIMATED: Test = Test {
     colour: None,
     texture: true,
     modulate: true,
+    predicate: None,
 };
 
 /// Frame `frame` of `frames` of the animation: [`ANIMATED`] turned `frame` / `frames` of a
@@ -404,6 +456,7 @@ pub const DEPTH_NEAR: Test = Test {
     colour: None,
     texture: false,
     modulate: false,
+    predicate: None,
 };
 /// See [`DEPTH_NEAR`].
 pub const DEPTH_FAR: Test = Test {
@@ -415,6 +468,7 @@ pub const DEPTH_FAR: Test = Test {
     colour: None,
     texture: false,
     modulate: false,
+    predicate: None,
 };
 
 /// The window depth the near triangle stores (z −0.5 through [`VIEWPORT`]'s range).
@@ -471,6 +525,7 @@ pub fn with_meshes<R>(test: &Test, source: &Surface, f: impl FnOnce(&[Mesh]) -> 
         colour: test.colour,
         texture: test.texture.then_some(*source),
         modulate: test.modulate,
+        predicate: test.predicate,
     };
     let mut meshes = [mesh(&[], &[], Shading::Flat, Depth::OFF); 3];
     let mut n = 0;
@@ -571,7 +626,7 @@ fn weights(c: &[(f32, f32, f32, u32); 3], x: f32, y: f32) -> [f32; 3] {
 /// 0.0..1.0 and clamped. With `texture` (the source's size), the source's pattern where the
 /// texture coordinates (the corners' red and green, always interpolated) point, or `None`
 /// within 1.5 texels of a blue square's edge (where the filter decides).
-fn colour(spec: &Spec, grade: Option<&ColourAffine>, texture: Option<(u32, u32, bool)>, x: f32, y: f32) -> Option<u32> {
+fn colour(spec: &Spec, grade: Option<&ColourAffine>, texture: Option<(u32, u32, bool)>, predicate: Option<Cond>, x: f32, y: f32) -> Option<u32> {
     let w = match spec.shading {
         Shading::Flat if texture.is_none() => [1.0, 0.0, 0.0],
         _ => weights(&spec.corners, x, y),
@@ -581,6 +636,23 @@ fn colour(spec: &Spec, grade: Option<&ColourAffine>, texture: Option<(u32, u32, 
         for (i, o) in out.iter_mut().enumerate() {
             *o += w * ((corner.3 >> (8 * i)) & 0xFF) as f32;
         }
+    }
+    if let Some(cond) = predicate {
+        // red − blue in 1/255; interpolated, not checked within 2 of zero (the iterator's
+        // rounding decides there), flat it is exactly zero where red and blue are the same.
+        let d = out[0] - out[2];
+        if spec.shading == Shading::Gouraud && d.abs() < 2.0 {
+            return None;
+        }
+        let holds = match cond {
+            Cond::Gt => d > 0.0,
+            Cond::Ge => d >= 0.0,
+            Cond::Eq => d == 0.0,
+            Cond::Lt => d < 0.0,
+            Cond::Le => d <= 0.0,
+            Cond::Ne => d != 0.0,
+        };
+        return Some(if holds { 0xFF_FFFF } else { 0 });
     }
     if let Some((width, height, modulate)) = texture {
         let (u, v) = (out[0] / 255.0 * width as f32, out[1] / 255.0 * height as f32);
@@ -632,13 +704,14 @@ fn passes(compare: Compare, depth: f32, there: f32) -> bool {
 /// What pixel (`x`, `y`) should be after drawing `specs` (as [`placed`] gives them):
 /// `Some(Some(colour))` a triangle's, `Some(None)` the source's, `None` not checked (near an
 /// edge, or two depths within 0.002), with `grade` the test's colour transform and `texture`
-/// the source's size if the triangles sample it.
+/// the source's size if the triangles sample it, `predicate` the test's predicate.
 /// The depth left by `carried` (drawn in earlier renders, their colour gone) is loaded first.
 pub fn expected_over(
     carried: &[Spec],
     specs: &[Spec],
     grade: Option<&ColourAffine>,
     texture: Option<(u32, u32, bool)>,
+    predicate: Option<Cond>,
     x: f32,
     y: f32,
 ) -> Option<Option<u32>> {
@@ -675,7 +748,7 @@ pub fn expected_over(
             // The iterators give the colour at the pixel's top left corner, not its centre
             // (measured: the grid turned 30 degrees, where blue changes 2.7 a pixel, matched
             // exactly at the corner and off by 3 at the centre); coverage is at the centre.
-            shown = Some(colour(spec, grade, texture, x - 0.5, y - 0.5)?);
+            shown = Some(colour(spec, grade, texture, predicate, x - 0.5, y - 0.5)?);
             if spec.depth.write {
                 depth = z;
             }

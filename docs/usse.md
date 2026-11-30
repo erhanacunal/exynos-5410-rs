@@ -191,8 +191,8 @@ pn 3).
 - Tests: the complex instructions' (`vrcp` and the like take one too) and the integer and
   bitwise ones', the test mask forms (`USEASM_TEST_MASK_BYTE/PREC/NUM`: opcode 01111, a mask
   written instead of a predicate), the flags-2 bit 0 a test takes (w1[21], meaning unknown).
-  What each condition does is libusc's reading; a predicated program on the GPU has not
-  checked it yet.
+  What each condition does is libusc's reading, measured on the GPU for `vadd` with −b,
+  channel 0 (docs/gpu-render.md, "A predicate"); the other channel selects are not.
 - Not covered yet: dual issue, branches and labels,
   integer and bitwise instructions, the other packs and unpacks, data formats other than F32
   (but a sample's coordinates), index registers, globals and internal

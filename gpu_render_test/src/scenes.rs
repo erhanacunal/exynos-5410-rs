@@ -318,6 +318,34 @@ pub const TESTS: [Test; 17] = [
     },
 ];
 
+/// The depth buffer's renders, each its own kick: the near red triangle, then the far blue one
+/// over it. With the near one's depth loaded, the blue one shows only where the red one is not,
+/// though the red one is no longer drawn.
+pub const DEPTH_NEAR: Test = Test {
+    name: "the near triangle, its depth stored",
+    viewport: true,
+    grid: None,
+    triangles: &[Spec { corners: NEAR, shading: Shading::Flat, depth: Depth::LESS }],
+    transform: None,
+    colour: None,
+    texture: false,
+};
+/// See [`DEPTH_NEAR`].
+pub const DEPTH_FAR: Test = Test {
+    name: "the far triangle",
+    viewport: true,
+    grid: None,
+    triangles: &[Spec { corners: FAR, shading: Shading::Flat, depth: Depth::LESS }],
+    transform: None,
+    colour: None,
+    texture: false,
+};
+
+/// The window depth the near triangle stores (z −0.5 through [`VIEWPORT`]'s range).
+pub fn near_depth() -> f32 {
+    window_depth(-0.5)
+}
+
 /// Calls `f` with the GPU's meshes for `test`: the grid as one, then each triangle as one of
 /// three indices; positions in pixels (depth as a window depth, 0.5 + z / 2, which the clear's
 /// MTE state takes as it is), or normalised device coordinates through [`VIEWPORT`]; `source`
@@ -401,7 +429,7 @@ pub fn placed(test: &Test) -> ([Spec; MAX_SPECS], usize) {
 }
 
 /// Copies into `out`, in order, those of `specs` that reach within 3 pixels of line `y` (those
-/// [`expected`] can find a pixel of the line inside or near); returns how many.
+/// [`expected_over`] can find a pixel of the line inside or near); returns how many.
 pub fn reaching(specs: &[Spec], y: f32, out: &mut [Spec; MAX_SPECS]) -> usize {
     let mut n = 0;
     for spec in specs {
@@ -514,8 +542,30 @@ fn passes(compare: Compare, depth: f32, there: f32) -> bool {
 /// `Some(Some(colour))` a triangle's, `Some(None)` the source's, `None` not checked (near an
 /// edge, or two depths within 0.002), with `grade` the test's colour transform and `texture`
 /// the source's size if the triangles sample it.
-pub fn expected(specs: &[Spec], grade: Option<&ColourAffine>, texture: Option<(u32, u32)>, x: f32, y: f32) -> Option<Option<u32>> {
+/// The depth left by `carried` (drawn in earlier renders, their colour gone) is loaded first.
+pub fn expected_over(
+    carried: &[Spec],
+    specs: &[Spec],
+    grade: Option<&ColourAffine>,
+    texture: Option<(u32, u32)>,
+    x: f32,
+    y: f32,
+) -> Option<Option<u32>> {
     let mut depth = 1.0; // ISPBgObjDepth: what the background object leaves
+    for spec in carried {
+        let d = inside(&spec.corners, x, y);
+        if d.abs() <= 2.0 {
+            return None;
+        }
+        if d < 0.0 {
+            continue;
+        }
+        let w = weights(&spec.corners, x, y);
+        let z = window_depth(w[0] * spec.corners[0].2 + w[1] * spec.corners[1].2 + w[2] * spec.corners[2].2);
+        if passes(spec.depth.compare, z, depth) && spec.depth.write {
+            depth = z;
+        }
+    }
     let mut shown = None;
     for spec in specs {
         let d = inside(&spec.corners, x, y);

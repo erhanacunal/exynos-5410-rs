@@ -1369,6 +1369,46 @@ impl Scene {
 // The kick
 // ---------------------------------------------------------------------------------------
 
+/// A depth buffer: what the ISP keeps per pixel on chip, stored to memory at the end of a
+/// render and loaded at the start of the next, so that depth carries across renders (a 32-bit
+/// float a pixel over the surface rounded up to whole tiles, as `libGLESv2` lays out a depth
+/// renderbuffer: its stencil follows at `width × height × 4` of the rounded size). The order of
+/// the values in it is the ISP's.
+pub struct DepthBuffer {
+    /// The values.
+    pub buffer: Buffer,
+    /// Tiles across the surface (`ZLSCtl`'s extent).
+    tiles_x: u32,
+}
+
+/// A depth buffer for `target` (general heap, cache consistent: the GPU's stores bypass its
+/// system level cache).
+pub fn create_depth(memory: &mut Memory, target: &RenderTarget) -> Result<DepthBuffer, Error> {
+    let (width, height) = (target.width.next_multiple_of(32), target.height.next_multiple_of(32));
+    let buffer = memory.alloc(GENERAL_HEAP, width * height * 4, 0x1000, sgx_mem::CONSISTENT)?;
+    Ok(DepthBuffer { buffer, tiles_x: width / 32 })
+}
+
+/// What a render does with a [`DepthBuffer`].
+#[derive(Clone, Copy)]
+pub struct DepthPass<'a> {
+    /// The buffer.
+    pub buffer: &'a DepthBuffer,
+    /// Whether the render starts from the depth stored in it (else from the background
+    /// object's, `ISPBgObjDepth`); it stores its depth there at the end either way.
+    pub load: bool,
+}
+
+impl DepthPass<'_> {
+    /// `ISPZLSCtl` as `KEGLResizeRenderSurface` and `SetupZLSControlReg` set it for a depth
+    /// buffer: the tiles across − 1 at bit 3, 0x111000, the depth store 0x40000 with its enable
+    /// 4, and the depth load 0x4000 with its enable 2 once the buffer holds something (stencil:
+    /// 0x20000 and 0x2000, with the same enables).
+    fn zls_ctl(&self) -> u32 {
+        (self.buffer.tiles_x - 1) << 3 | 0x11_1000 | 0x4_0004 | if self.load { 0x4002 } else { 0 }
+    }
+}
+
 /// `SGXMKIF_CMDTA` without 3D register updates (0x518), as it goes into the TA CCB: rounded
 /// up to 64.
 const CMDTA_SIZE: u32 = 0x518;
@@ -1408,8 +1448,19 @@ pub struct Kicked {
 
 /// `SGXKickTA`, `SGXDoKickKM`: one render of `scene` into `target`, the whole scene in this
 /// one kick. `status` is written by the microkernel at the end of the TA and of the render.
-pub fn kick(uk: &Microkernel, context: &RenderContext, target: &RenderTarget, scene: &Scene, status: Status) -> Result<Kicked, Error> {
-    let k = KICK_FLAGS;
+/// With `depth`, the render loads and stores its depth there (else it keeps it on chip only).
+pub fn kick(
+    uk: &Microkernel,
+    context: &RenderContext,
+    target: &RenderTarget,
+    scene: &Scene,
+    status: Status,
+    depth: Option<DepthPass>,
+) -> Result<Kicked, Error> {
+    // With a depth buffer, ScheduleTA's 0x80000 (a depth load base is set; 0x100000 for a
+    // stencil one): render flag 0x80, without which the microkernel neither loads nor stores
+    // (measured: the buffer untouched, ZLSCtl and the bases set alone).
+    let k = KICK_FLAGS | if depth.is_some() { 0x8_0000 } else { 0 };
     let n = target.selected.get();
     let next = (n + 1) % RT_DATA;
     target.selected.set(next);
@@ -1419,12 +1470,26 @@ pub fn kick(uk: &Microkernel, context: &RenderContext, target: &RenderTarget, sc
 
     // The render details: the 3D registers at the start of a render.
     let d = &target.details;
-    let zls_base = 0; // no depth or stencil buffer
-    let regs: [(u32, u32); 32] = [
+    // The depth load and store (SGXKickTA): the ZLS requests are made relative to the lowest
+    // of the addresses, at 1 MiB; each base register is its address less that, and the
+    // stencil's carry 1 for a separate stencil, even with no stencil (address 0).
+    let (zls_ctl, z_address) = match &depth {
+        Some(pass) => (pass.zls_ctl(), pass.buffer.buffer.va),
+        None => (0, 0),
+    };
+    let zls_base = z_address & 0xFFF0_0000;
+    let z_base = z_address.wrapping_sub(zls_base) & !0xF;
+    let stencil_base = 0u32.wrapping_sub(zls_base) & !0xF | 1;
+    // ISPIPFMisc: GLES's valid ID 0xF0000, and 0x100 to process the tiles no primitive
+    // reaches (for the background object there) only without the depth load and store: with
+    // them, on these three cores, one goes to tile (127, 127) and faults past the buffer
+    // (measured), so as with GLES (which never sets it) those tiles are left alone.
+    let ipf_misc = if depth.is_some() { 0xF_0000 } else { 0xF_0100 };
+    let regs: [(u32, u32); 34] = [
         (0x0C, PARAMETERS_HEAP & 0xFFF0_0000), // ui32BIF3DReqBase
         (0x10, zls_base),                      // ui32BIFZLSReqBase
         (0x14, 0x80),                          // ui32PixelBE: the kick's 0 | 0x80
-        (0x18, 0x000F_0100),                   // ui32ISPIPFMisc: GLES valid ID, 0x100 process empty tiles
+        (0x18, ipf_misc),                      // ui32ISPIPFMisc: GLES valid ID, 0x100 process empty tiles
         (0x1C, 0),                             // ui323DAAMode
         (0x20, 0xE9),                          // ui32ISPDBias
         (0x24, 0),                             // ui324KRender
@@ -1442,9 +1507,11 @@ pub fn kick(uk: &Microkernel, context: &RenderContext, target: &RenderTarget, sc
         (0x54, target.regions[next][0].va),    // aui32ZLSExtZRgnBase
         (0x58, target.regions[next][0].va),
         (0x5C, target.regions[next][0].va),
-        (0x60, 0),                             // ui32ISPZLSCtl
-        (0x6C, 1),                             // ui32ISPStencilLoadBase: separate stencil
-        (0x70, 1),                             // ui32ISPStencilStoreBase
+        (0x60, zls_ctl),                       // ui32ISPZLSCtl
+        (0x64, z_base),                        // ui32ISPZLoadBase
+        (0x68, z_base),                        // ui32ISPZStoreBase
+        (0x6C, stencil_base),                  // ui32ISPStencilLoadBase: separate stencil
+        (0x70, stencil_base),                  // ui32ISPStencilStoreBase
         (0x74, ONE),                           // ui32ISPBgObjDepth
         (0x78, 0x300),                         // ui32ISPBgObj
         (0x7C, target.bg_obj_ptr),             // ui32ISPBgObjTag
@@ -1493,6 +1560,12 @@ pub fn kick(uk: &Microkernel, context: &RenderContext, target: &RenderTarget, sc
         flags |= 0x20;
     }
     let mut render_flags = 0;
+    if k & 0x8_0000 != 0 {
+        render_flags |= 0x80; // a depth load base (SGXKickTA)
+    }
+    if k & 0x10_0000 != 0 {
+        render_flags |= 0x100; // a stencil load base
+    }
     if k & 2 == 0 {
         render_flags |= 1;
     }
@@ -1502,13 +1575,16 @@ pub fn kick(uk: &Microkernel, context: &RenderContext, target: &RenderTarget, sc
     if k & 0xA00 != 0 {
         render_flags |= 0x400 | frame << 14;
     }
-    let tepsg = if k & 0xA00 == 0 {
+    let mut tepsg = if k & 0xA00 == 0 {
         0
     } else if k & 1 == 0 {
         0x80_0000
     } else {
         0x40_0000
     };
+    if zls_ctl & 0x10_0000 != 0 {
+        tepsg |= 0x200_0000;
+    }
     let c = |offset: u32, value: u32| ccb.write(write + offset, value);
     c(0x000, CMDTA_ROUNDED); // ui32Size
     c(0x004, flags); // ui32Flags

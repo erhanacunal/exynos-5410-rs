@@ -685,3 +685,51 @@ onto the triangle, the same turned 30°, and the whole source mapped over the gr
 triangles turned 30° (one primitive block, coordinates i/6, j/8 at the grid's vertices): every
 checked pixel the right texel (328120 on the grid, worst error 1); the other 14 scenes as
 before, 6.1 to 6.5 ms a render.
+
+## Depth across renders
+
+The ISP keeps depth on chip, per tile; the ZLS (Z load/store) moves it to and from memory at
+the start and end of each tile. `libGLESv2` gives a window surface a depth buffer of 4 bytes
+a pixel over the size rounded up to 32 (`ScheduleTA`, a 32-bit float per pixel, tile after
+tile in rows: a tile's 32 × 32 values are 4 KiB, a row of tiles the tiles across × 4 KiB),
+its stencil after it at that size. `ISPZLSCtl`:
+
+| bits | |
+|---|---|
+| 0x2, 0x4 | the load and the store enabled (`SetupZLSControlReg` sets 0x4002 and 0x40004 together) |
+| 3.. | the tiles across − 1 (the buffer's stride) |
+| 0x111000 | always, for a 32-bit float depth buffer |
+| 0x4000, 0x40000 | the depth load, the depth store |
+| 0x2000, 0x20000 | the stencil load, the stencil store |
+
+`SGXKickTA` turns the addresses into the render details' registers: `BIFZLSReqBase` (0x10) the
+lowest of the load and store addresses `& 0xfff00000` (when `ZLSCtl & 0xe00000 < 0x800000`
+or `ZLSCtl & 0x100000`; else the PB's base), and each base register its address less that,
+`& ~0xf`, the stencil's with 1 for a separate stencil (`(0 − base) & ~0xf | 1` with no stencil
+buffer, as `ScheduleTA` passes 0). `ScheduleTA` sets kick flag 0x80000 when a depth load base
+is set (0x100000 for stencil): render flag 0x80 (0x100). Without it, the microkernel moves no
+depth, whatever `ZLSCtl` says (measured: the buffer untouched). `ZLSCtl & 0x100000` also sets
+0x2000000 in the TA's `TEPSG`.
+
+Bare metal: `create_depth` allocates the buffer (general heap, cache consistent), and `kick`
+takes a `DepthPass` (the buffer, and whether to load it first; it always stores). Measured on
+the three cores: with `ISPIPFMisc` 0x100 (processing tiles no primitive reaches, which the
+renders without depth use for the background object there), one core goes to tile (127, 127),
+(−1, −1) in 7 bits, and faults 0x115D000 past the buffer's start (wherever the buffer is), and
+the render never ends. `libGLESv2` never sets 0x100 (`GLES2InitRegs`: 0xf0000), so a render
+with a depth buffer leaves those tiles alone: no background, no load, no store. The tiles a
+triangle reaches are drawn, loaded and stored.
+
+The test, `gpu_render_test`: the buffer set to 1.0 by the CPU (the depth clear), then three
+renders, each its own kick:
+
+- The near red triangle (z −0.5, depth less), stored. Every checked pixel right, the
+  pixels of the 1750 tiles no triangle reaches still the clear colour, and the buffer 251510
+  values at the near triangle's 0.25, the rest 1.0.
+- The far blue triangle (z 0.5) over it, loading that depth. The near triangle is not drawn
+  again, yet the blue one shows only where it was not: every checked pixel right against the
+  reference rasteriser started from the near triangle's depth.
+- The far triangle again, storing without the load: whole. The buffer 363070 values at 0.75;
+  the near triangle's 0.25 remains in the tiles the far one does not reach.
+
+About 6.5 ms a render, as without depth.

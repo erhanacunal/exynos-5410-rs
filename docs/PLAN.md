@@ -139,9 +139,11 @@ GPUs took teams years). Phases, each a stopping point:
   instead of immediates, loaded by a PDS DMA as GLES does (the pixel secondary program, a VDM
   secondary update for the vertex program): the same 16 scenes measured right (README). Texture
   coordinates as their own varying (GLES2's output and texture coordinate selects, an FPU
-  iterator for TC0): measured (README). Next: depth kept across renders (a depth buffer
-  through `ZLSCtl`, the Z load/store); with it, or before, the colour and a texture together
-  (two iterators: the pixel PDS program for more than one).
+  iterator for TC0): measured (README). Depth kept across renders (a depth buffer through
+  `ZLSCtl`, the Z load/store, render flag 0x80): measured, a far triangle hidden by the depth
+  a render before stored; tiles no triangle reaches are left alone, as GLES leaves them
+  (README). Next: the colour and a texture together (two iterators: the pixel PDS program for
+  more than one).
 - **G3: a usable 3D path.** Only if G2 succeeds.
 
 **Our own shader compiler**, in steps, each usable on its own:

@@ -623,6 +623,14 @@ core 1 started in 269 us
   sample at the colour would show: the mirrored source, the same turned 30°, and the whole
   source mapped over the 96-triangle grid turned 30°, every checked pixel the right texel
   (worst error 1); the other 14 scenes as before.
+- Depth kept across renders: a depth buffer (32-bit float a pixel, in 4 KiB tiles) that the
+  ISP stores at the end of a render and loads at the start of the next, through `ZLSCtl` and
+  render flag 0x80. A near triangle drawn and its depth stored; then, in a render of its own
+  that loads that depth, a far triangle hidden exactly where the near one was, though the near
+  one is not drawn again: every checked pixel right, and the buffer holding the near and far
+  depths. A render with a depth buffer leaves the tiles no triangle reaches alone, as GLES
+  does: processing them faults one of the three cores at tile (127, 127). About 6.5 ms a
+  render. See [docs/gpu-render.md](docs/gpu-render.md).
 - The assembler (`exynos_5410_usse`, on the host, no phone): 32 instructions (`mov`, `limm`,
   `vmad`, the two-source vector ones, `vrcp`/`vrsq`/`vlog`/`vexp`, `vpcku8f32`, the texture
   samples `smp1d/2d/3d` with their bias, replace and gradient forms and F16/C10 coordinates,

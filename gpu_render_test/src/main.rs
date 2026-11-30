@@ -21,8 +21,12 @@
 //!    viewport, then two triangles without and with the depth test, overlapping and
 //!    intersecting. Each pixel is checked against a reference rasteriser.
 //!
+//! 5. Then depth across renders through a depth buffer: the near triangle with its depth
+//!    stored, then the far one in a render of its own that loads it (hidden where the near one
+//!    was, though that one is not drawn again), and the far one without the load (whole).
+//!
 //! Keys afterwards: `k` kick the copy again, `t` the triangles again (each into a cleared
-//! framebuffer), `r` restart, `d` download mode.
+//! framebuffer), `z` the depth buffer's renders again, `r` restart, `d` download mode.
 
 #![no_std]
 #![no_main]
@@ -35,7 +39,7 @@ use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::sgx::{self, BifFault};
 use exynos_5410_rs::drivers::sgx_mem::{self, Buffer, Memory};
 use exynos_5410_rs::drivers::sgx_mmu::{self, GENERAL_HEAP, Mmu};
-use exynos_5410_rs::drivers::sgx_render::{self, RenderContext, RenderTarget, Scene, Status, Surface};
+use exynos_5410_rs::drivers::sgx_render::{self, DepthBuffer, DepthPass, RenderContext, RenderTarget, Scene, Status, Surface};
 use exynos_5410_rs::drivers::sgx_uk::{self, Blobs, Microkernel};
 use exynos_5410_rs::{BootArgs, console, irq, mmu, print, println, soc};
 
@@ -72,11 +76,11 @@ static BLOBS: Blobs<'static> = Blobs {
 /// `g_pui32PDSPixelEvent` from `libsrv_um.so`.
 static PIXEL_EVENT: &[u8] = blob!("g_pui32PDSPixelEvent");
 
-/// DRAM for the GPU: 16 MiB at 0x58000000, clear of this image (0x40008000, 4 MiB), the stock
+/// DRAM for the GPU: 32 MiB at 0x58000000, clear of this image (0x40008000, 4 MiB), the stock
 /// `sec_log` (0x46000000), `uart_boot`'s load address (0x50000000) and the bootloader's
-/// framebuffer (0x67000000). The source surface alone takes 8 MiB.
+/// framebuffer (0x67000000). The source surface takes 8 MiB, the depth buffer 8.4.
 const GPU_MEMORY: u32 = 0x5800_0000;
-const GPU_MEMORY_SIZE: u32 = 16 << 20;
+const GPU_MEMORY_SIZE: u32 = 32 << 20;
 
 /// GPU interrupts taken, the events of the last one, and those with nothing to clear.
 static GPU_IRQS: AtomicU32 = AtomicU32::new(0);
@@ -107,6 +111,10 @@ struct Gpu {
     target: RenderTarget,
     scene: Scene,
     triangles: [Scene; scenes::TESTS.len()],
+    /// The depth buffer and the two scenes rendered with it.
+    depth: DepthBuffer,
+    near: Scene,
+    far: Scene,
     status: Buffer,
     source: Buffer,
     destination: Buffer,
@@ -237,10 +245,11 @@ fn main(_args: BootArgs) -> ! {
         None => println!("  GETMISCINFO: no answer"),
     }
 
-    render(&gpu, None);
+    render(&gpu, &gpu.scene, None, compare);
     println!("\nagain, into the other RT data:");
-    render(&gpu, None);
+    render(&gpu, &gpu.scene, None, compare);
     triangles(&gpu);
+    depth_across(&gpu);
     done(Some(&gpu))
 }
 
@@ -264,8 +273,15 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer) -
         *slot = Some(scene.map_err(|_| "triangle scene")?);
     }
     let triangles = triangles.map(|scene| scene.expect("built"));
+    let depth = sgx_render::create_depth(memory, &target).map_err(|_| "depth buffer")?;
+    let mut depth_scene = |test: &scenes::Test| {
+        scenes::with_meshes(test, &source_surface, |meshes| Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT, meshes))
+            .map_err(|_| "depth scene")
+    };
+    let near = depth_scene(&scenes::DEPTH_NEAR)?;
+    let far = depth_scene(&scenes::DEPTH_FAR)?;
     let status = memory.alloc(GENERAL_HEAP, 16, 0x10, sgx_mem::CONSISTENT).map_err(|_| "status")?;
-    Ok(Gpu { uk, context, target, scene, triangles, status, source, destination, surface })
+    Ok(Gpu { uk, context, target, scene, triangles, depth, near, far, status, source, destination, surface })
 }
 
 /// What the framebuffer is cleared to before a render: magenta, which the pattern never has.
@@ -275,17 +291,72 @@ const CLEAR: u32 = 0x00FF_00FF;
 fn triangles(gpu: &Gpu) {
     for (i, test) in scenes::TESTS.iter().enumerate() {
         println!("\ntriangles, {}:", test.name);
-        render(gpu, Some(i));
+        render(gpu, &gpu.triangles[i], None, |gpu| compare_scene(gpu, test, &[], false));
     }
 }
 
-/// Draws the pattern into the source, clears the framebuffer to [`CLEAR`], kicks the copy
-/// (or triangle scene `triangle`), waits for the status words, compares.
-fn render(gpu: &Gpu, triangle: Option<usize>) {
-    let scene = match triangle {
-        Some(i) => &gpu.triangles[i],
-        None => &gpu.scene,
-    };
+/// Depth across renders: the near triangle with its depth stored, the far one loading it, then
+/// the far one storing only. The buffer starts at 1.0 (the depth clear, by the CPU): a render
+/// neither loads nor stores the tiles no triangle reaches.
+fn depth_across(gpu: &Gpu) {
+    let d = &gpu.depth.buffer;
+    for offset in (0..d.size).step_by(4) {
+        // SAFETY: inside the depth buffer, which no Rust object occupies.
+        unsafe { ((d.pa + offset) as *mut u32).write_volatile(1.0f32.to_bits()) };
+    }
+    mmu::clean_dcache_range(d.pa as usize, d.size as usize);
+
+    println!("\ndepth buffer, {}:", scenes::DEPTH_NEAR.name);
+    let store = Some(DepthPass { buffer: &gpu.depth, load: false });
+    render(gpu, &gpu.near, store, |gpu| compare_scene(gpu, &scenes::DEPTH_NEAR, &[], true));
+    depth_values(gpu);
+
+    println!("\ndepth buffer, {} with the near one's depth loaded (hidden behind it):", scenes::DEPTH_FAR.name);
+    let (near, n) = scenes::placed(&scenes::DEPTH_NEAR);
+    let load = Some(DepthPass { buffer: &gpu.depth, load: true });
+    render(gpu, &gpu.far, load, |gpu| compare_scene(gpu, &scenes::DEPTH_FAR, &near[..n], true));
+
+    println!("\ndepth buffer, {} without the load (whole):", scenes::DEPTH_FAR.name);
+    render(gpu, &gpu.far, store, |gpu| compare_scene(gpu, &scenes::DEPTH_FAR, &[], true));
+    depth_values(gpu);
+}
+
+/// What the depth buffer holds: how many values are 1.0 (the clear or the background's), the
+/// near triangle's depth, the far one's, or anything else.
+fn depth_values(gpu: &Gpu) {
+    let d = &gpu.depth.buffer;
+    mmu::invalidate_dcache_range(d.pa as usize, d.size as usize);
+    let near = scenes::near_depth();
+    let far = 1.0 - near; // z 0.5
+    let (mut one, mut at_near, mut at_far, mut other) = (0u32, 0u32, 0u32, 0u32);
+    let mut first_other = None;
+    for offset in (0..d.size).step_by(4) {
+        let bits = cached(d, offset);
+        let v = f32::from_bits(bits);
+        if v == 1.0 {
+            one += 1;
+        } else if (v - near).abs() < 1e-4 {
+            at_near += 1;
+        } else if (v - far).abs() < 1e-4 {
+            at_far += 1;
+        } else {
+            other += 1;
+            first_other.get_or_insert((offset, bits));
+        }
+    }
+    print!(
+        "  depth buffer: {} at 1.0, {} at the near depth ({}), {} at the far ({}), {} other",
+        one, at_near, near, at_far, far, other
+    );
+    match first_other {
+        Some((offset, bits)) => println!(" (first at +{:#x}: {:#010x})", offset, bits),
+        None => println!(),
+    }
+}
+
+/// Draws the pattern into the source, clears the framebuffer to [`CLEAR`], kicks `scene` with
+/// `depth`, waits for the status words, and checks the result with `check`.
+fn render(gpu: &Gpu, scene: &Scene, depth: Option<DepthPass>, check: impl FnOnce(&Gpu)) {
     let mct = Mct::new();
     let s = &gpu.surface;
     let begin = mct.micros();
@@ -313,7 +384,7 @@ fn render(gpu: &Gpu, triangle: Option<usize>) {
 
     let status = Status { ta: (gpu.status.va, TA_DONE), render: (gpu.status.va + 4, RENDER_DONE) };
     let begin = mct.micros();
-    let kicked = match sgx_render::kick(&gpu.uk, &gpu.context, &gpu.target, scene, status) {
+    let kicked = match sgx_render::kick(&gpu.uk, &gpu.context, &gpu.target, scene, status, depth) {
         Ok(kicked) => kicked,
         Err(error) => {
             println!("kick: {:?}", error);
@@ -371,10 +442,7 @@ fn render(gpu: &Gpu, triangle: Option<usize>) {
         print!(" {:08x}", t.special.read(4 * i));
     }
     println!();
-    match triangle {
-        Some(i) => compare_scene(gpu, &scenes::TESTS[i]),
-        None => compare(gpu),
-    }
+    check(gpu);
     report(gpu);
 }
 
@@ -393,9 +461,16 @@ fn channel_error(a: u32, b: u32) -> u32 {
     (0..3).map(|i| (((a >> (8 * i)) & 0xFF) as i32 - ((b >> (8 * i)) & 0xFF) as i32).unsigned_abs()).max().unwrap_or(0)
 }
 
-/// The framebuffer after a triangle scene, against [`scenes::expected`]: where a triangle
-/// should show, its colour within 2 in each channel; elsewhere, the source's exactly.
-fn compare_scene(gpu: &Gpu, test: &scenes::Test) {
+/// Tiles across and down a 1080×1920 surface: for [`compare_scene`]'s tally of the tiles a
+/// render with a depth buffer leaves alone.
+const TILES: (u32, u32) = (1080u32.div_ceil(32), 1920u32.div_ceil(32));
+
+/// The framebuffer after a triangle scene, against [`scenes::expected_over`] with the depth of
+/// `carried` loaded first: where a triangle should show, its colour within 2 in each channel;
+/// elsewhere, the source's exactly. With `empty_tiles` (a render with a depth buffer, which
+/// leaves tiles no triangle reaches alone), a pixel may instead still hold [`CLEAR`] if no
+/// triangle colours a pixel of its tile.
+fn compare_scene(gpu: &Gpu, test: &scenes::Test, carried: &[scenes::Spec], empty_tiles: bool) {
     let s = &gpu.surface;
     let begin = Mct::new().micros();
     let (specs, count) = scenes::placed(test);
@@ -403,6 +478,10 @@ fn compare_scene(gpu: &Gpu, test: &scenes::Test) {
     let (mut drawn, mut drawn_right, mut source, mut source_right, mut skipped) = (0u32, 0u32, 0u32, 0u32, 0u32);
     let mut worst = 0;
     let mut shown = 0;
+    // Per tile: whether it has a pixel a triangle should colour (an edge pixel, unchecked, may
+    // be one no sample of the tile's falls in), and how many of its pixels still hold CLEAR.
+    let mut reached = [false; (TILES.0 * TILES.1) as usize];
+    let mut untouched = [0u16; (TILES.0 * TILES.1) as usize];
     // Each line checked against only the triangles that reach it (a few of a grid's 96), in
     // drawing order: the check of every pixel against every triangle took minutes.
     let mut line = [specs[0]; scenes::MAX_SPECS];
@@ -414,13 +493,15 @@ fn compare_scene(gpu: &Gpu, test: &scenes::Test) {
             let got = cached(&gpu.destination, offset) & 0x00FF_FFFF;
             let want = cached(&gpu.source, offset) & 0x00FF_FFFF;
             let texture = test.texture.then_some((s.width, s.height));
-            let wrong = match scenes::expected(specs, test.colour.as_ref(), texture, x as f32 + 0.5, y as f32 + 0.5) {
+            let tile = ((y / 32) * TILES.0 + x / 32) as usize;
+            let wrong = match scenes::expected_over(carried, specs, test.colour.as_ref(), texture, x as f32 + 0.5, y as f32 + 0.5) {
                 None => {
                     skipped += 1;
                     None
                 }
                 Some(Some(colour)) => {
                     drawn += 1;
+                    reached[tile] = true;
                     let error = channel_error(got, colour);
                     worst = worst.max(error);
                     if error <= 2 {
@@ -434,6 +515,9 @@ fn compare_scene(gpu: &Gpu, test: &scenes::Test) {
                     source += 1;
                     if got == want {
                         source_right += 1;
+                        None
+                    } else if empty_tiles && got == CLEAR & 0x00FF_FFFF {
+                        untouched[tile] += 1;
                         None
                     } else {
                         Some(want)
@@ -458,6 +542,26 @@ fn compare_scene(gpu: &Gpu, test: &scenes::Test) {
         skipped,
         (Mct::new().micros() - begin) / 1000
     );
+    if empty_tiles {
+        // Tiles left alone must be whole tiles no triangle reaches.
+        let (mut tiles, mut pixels, mut wrong) = (0, 0u32, 0u32);
+        for (tile, &n) in untouched.iter().enumerate() {
+            if n != 0 {
+                tiles += 1;
+                pixels += n as u32;
+                if reached[tile] {
+                    wrong += n as u32;
+                }
+            }
+        }
+        println!(
+            "  of the others, {} in {} tiles still {:#08x} (tiles left alone), {} of them in tiles a triangle colours",
+            pixels,
+            tiles,
+            CLEAR & 0x00FF_FFFF,
+            wrong
+        );
+    }
 }
 
 /// The framebuffer against the source: every pixel, and the first few that differ.
@@ -547,17 +651,33 @@ fn report(gpu: &Gpu) {
             r(0x4E4),
             r(0xA74)
         );
+        println!(
+            "core {}: BIF 3D/ZLS req base {:#010x} {:#010x}, ISP ZLS ctl {:#010x}, Z load/store {:#010x} {:#010x}, stencil {:#010x} {:#010x}",
+            core,
+            r(0xCAC),
+            r(0xCB0),
+            r(0x480),
+            r(0x484),
+            r(0x488),
+            r(0x48C),
+            r(0x490)
+        );
     }
 }
 
 fn done(gpu: Option<&Gpu>) -> ! {
-    println!("gpu_render_test done. Keys: k kick the copy again, t the triangles, r restart, d download mode.");
+    println!("gpu_render_test done. Keys: k kick the copy again, t the triangles, z the depth buffer, r restart, d download mode.");
     let uart = console::uart();
     loop {
         match uart.read_byte() {
             b'k' => {
                 if let Some(gpu) = gpu {
-                    render(gpu, None);
+                    render(gpu, &gpu.scene, None, compare);
+                }
+            }
+            b'z' => {
+                if let Some(gpu) = gpu {
+                    depth_across(gpu);
                 }
             }
             b't' => {

@@ -15,13 +15,11 @@
 //!    source afterwards. Measured: every pixel, both renders, about 6 ms from the kick.
 //!
 //! It renders twice, once into each RT data.
-//! 4. Then a triangle over the copied source (`CORNERS`), drawn as `libGLESv2` draws: an MTE
-//!    state block, the vertex program, a VDM primitive block. Three times: flat with the
-//!    positions in pixels (the clear's primitive), Gouraud in pixels, and Gouraud through a
-//!    viewport (`VIEWPORT`, smaller than the screen) from normalised device coordinates that
-//!    land on the same pixels. Pixels well inside must have changed, pixels well outside must
-//!    still be the source's; with Gouraud each corner has its vertex's colour and the centre
-//!    a third of each.
+//! 4. Then the triangle scenes of `scenes` over the copied source, drawn as `libGLESv2` draws:
+//!    an MTE state block, the vertex program, a VDM primitive block for each triangle. Flat
+//!    with the positions in pixels (the clear's primitive), Gouraud in pixels and through a
+//!    viewport, then two triangles without and with the depth test, overlapping and
+//!    intersecting. Each pixel is checked against a reference rasteriser.
 //!
 //! Keys afterwards: `k` kick the copy again, `t` the triangles again (each into a cleared
 //! framebuffer), `r` restart, `d` download mode.
@@ -37,11 +35,11 @@ use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::sgx::{self, BifFault};
 use exynos_5410_rs::drivers::sgx_mem::{self, Buffer, Memory};
 use exynos_5410_rs::drivers::sgx_mmu::{self, GENERAL_HEAP, Mmu};
-use exynos_5410_rs::drivers::sgx_render::{
-    self, RenderContext, RenderTarget, Scene, Shading, Status, Surface, Triangle, Vertex, Viewport,
-};
+use exynos_5410_rs::drivers::sgx_render::{self, RenderContext, RenderTarget, Scene, Status, Surface};
 use exynos_5410_rs::drivers::sgx_uk::{self, Blobs, Microkernel};
 use exynos_5410_rs::{BootArgs, console, irq, mmu, print, println, soc};
+
+mod scenes;
 
 exynos_5410_rs::entry!(main);
 
@@ -111,36 +109,12 @@ fn pattern(x: u32, y: u32, width: u32, height: u32) -> u32 {
     r << 16 | g << 8 | b
 }
 
-/// The triangle's corners in pixels, and their colours: red, green, blue (byte 0 is red).
-const CORNERS: [(f32, f32, u32); 3] = [(540.0, 400.0, 0xFF00_00FF), (950.0, 1450.0, 0xFF00_FF00), (130.0, 1450.0, 0xFFFF_0000)];
-
-/// The viewport of the third triangle: not the whole screen, so that the transform shows.
-const VIEWPORT: Viewport = Viewport { x: 100.0, y: 300.0, width: 880.0, height: 1200.0, near: 0.0, far: 1.0 };
-
-/// The triangles drawn, and what each is called.
-const TRIANGLES: [(&str, Shading, bool); 3] =
-    [("flat, pixels", Shading::Flat, false), ("Gouraud, pixels", Shading::Gouraud, false), ("Gouraud, viewport", Shading::Gouraud, true)];
-
-/// The [`CORNERS`] as a triangle: in pixels, or in normalised device coordinates through
-/// [`VIEWPORT`].
-fn triangle(shading: Shading, viewport: bool) -> Triangle {
-    let vertices = CORNERS.map(|(x, y, colour)| {
-        if viewport {
-            let (x, y) = VIEWPORT.from_pixels(x, y);
-            Vertex { x, y, z: 0.0, colour }
-        } else {
-            Vertex { x, y, z: 0.5, colour }
-        }
-    });
-    Triangle { vertices, shading, viewport: viewport.then_some(VIEWPORT) }
-}
-
 struct Gpu {
     uk: Microkernel,
     context: RenderContext,
     target: RenderTarget,
     scene: Scene,
-    triangles: [Scene; 3],
+    triangles: [Scene; scenes::TESTS.len()],
     status: Buffer,
     source: Buffer,
     destination: Buffer,
@@ -286,11 +260,11 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer) -
     let target = sgx_render::create_target(memory, &context, fb.width, fb.height).map_err(|_| "render target")?;
     let surface = Surface { va: destination.va, width: fb.width, height: fb.height, stride: fb.stride as u32 };
     let source_surface = Surface { va: source.va, ..surface };
-    let scene = Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT, None).map_err(|_| "scene")?;
-    let mut triangles = [None, None, None];
-    for (slot, &(_, shading, viewport)) in triangles.iter_mut().zip(TRIANGLES.iter()) {
-        let t = triangle(shading, viewport);
-        *slot = Some(Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT, Some(&t)).map_err(|_| "triangle scene")?);
+    let scene = Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT, &[]).map_err(|_| "scene")?;
+    let mut triangles = [const { None }; scenes::TESTS.len()];
+    for (slot, test) in triangles.iter_mut().zip(scenes::TESTS.iter()) {
+        let (list, count) = scenes::triangles(test);
+        *slot = Some(Scene::new(memory, &target, &source_surface, &surface, PIXEL_EVENT, &list[..count]).map_err(|_| "triangle scene")?);
     }
     let triangles = triangles.map(|scene| scene.expect("built"));
     let status = memory.alloc(GENERAL_HEAP, 16, 0x10, sgx_mem::CONSISTENT).map_err(|_| "status")?;
@@ -300,10 +274,10 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer) -
 /// What the framebuffer is cleared to before a render: magenta, which the pattern never has.
 const CLEAR: u32 = 0x00FF_00FF;
 
-/// Each of the [`TRIANGLES`] in turn.
+/// Each of the [`scenes::TESTS`] in turn.
 fn triangles(gpu: &Gpu) {
-    for (i, (name, _, _)) in TRIANGLES.iter().enumerate() {
-        println!("\nthe triangle, {}:", name);
+    for (i, test) in scenes::TESTS.iter().enumerate() {
+        println!("\ntriangles, {}:", test.name);
         render(gpu, Some(i));
     }
 }
@@ -397,63 +371,10 @@ fn render(gpu: &Gpu, triangle: Option<usize>) {
     }
     println!();
     match triangle {
-        Some(i) => compare_triangle(gpu, TRIANGLES[i].1),
+        Some(i) => compare_scene(gpu, &scenes::TESTS[i]),
         None => compare(gpu),
     }
     report(gpu);
-}
-
-/// How far (`x`, `y`) lies inside the [`CORNERS`], in pixels: the smallest distance to the
-/// three edges, negative outside.
-fn inside(x: f32, y: f32) -> f32 {
-    let t = &CORNERS;
-    let mut least = f32::MAX;
-    // Signed area, for the winding.
-    let area = (t[1].0 - t[0].0) * (t[2].1 - t[0].1) - (t[2].0 - t[0].0) * (t[1].1 - t[0].1);
-    for i in 0..3 {
-        let (a, b) = (&t[i], &t[(i + 1) % 3]);
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let length = libm_sqrt(dx * dx + dy * dy);
-        let mut d = (dx * (y - a.1) - dy * (x - a.0)) / length;
-        if area < 0.0 {
-            d = -d;
-        }
-        least = least.min(d);
-    }
-    least
-}
-
-/// A square root without `std` (Newton's method; enough for edge lengths).
-fn libm_sqrt(v: f32) -> f32 {
-    let mut r = if v > 1.0 { v } else { 1.0 };
-    for _ in 0..20 {
-        r = 0.5 * (r + v / r);
-    }
-    r
-}
-
-/// The colour expected at (`x`, `y`) inside the [`CORNERS`]: the first corner's when flat, the
-/// three blended by barycentric weight with Gouraud. As the framebuffer holds it, 0xRRGGBB.
-fn expected(x: f32, y: f32, shading: Shading) -> u32 {
-    let t = &CORNERS;
-    let rgb = |c: u32| [c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF].map(|v| v as f32);
-    let weights = match shading {
-        Shading::Flat => [1.0, 0.0, 0.0],
-        Shading::Gouraud => {
-            let area = (t[1].0 - t[0].0) * (t[2].1 - t[0].1) - (t[2].0 - t[0].0) * (t[1].1 - t[0].1);
-            let w1 = ((x - t[0].0) * (t[2].1 - t[0].1) - (t[2].0 - t[0].0) * (y - t[0].1)) / area;
-            let w2 = ((t[1].0 - t[0].0) * (y - t[0].1) - (x - t[0].0) * (t[1].1 - t[0].1)) / area;
-            [1.0 - w1 - w2, w1, w2]
-        }
-    };
-    let mut out = [0.0f32; 3];
-    for (corner, w) in t.iter().zip(weights) {
-        for (o, c) in out.iter_mut().zip(rgb(corner.2)) {
-            *o += w * c;
-        }
-    }
-    let [r, g, b] = out.map(|v| (v + 0.5).clamp(0.0, 255.0) as u32);
-    r << 16 | g << 8 | b
 }
 
 /// The largest difference of one channel between two 0xRRGGBB colours.
@@ -461,67 +382,56 @@ fn channel_error(a: u32, b: u32) -> u32 {
     (0..3).map(|i| (((a >> (8 * i)) & 0xFF) as i32 - ((b >> (8 * i)) & 0xFF) as i32).unsigned_abs()).max().unwrap_or(0)
 }
 
-/// The framebuffer after a triangle scene: pixels more than 2 pixels inside the triangle
-/// should differ from the source, those more than 2 outside should not; inside, each pixel
-/// against the colour flat or Gouraud shading gives it; and the colours at its corners and
-/// centre.
-fn compare_triangle(gpu: &Gpu, shading: Shading) {
+/// The framebuffer after a triangle scene, against [`scenes::expected`]: where a triangle
+/// should show, its colour within 2 in each channel; elsewhere, the source's exactly.
+fn compare_scene(gpu: &Gpu, test: &scenes::Test) {
     let s = &gpu.surface;
-    let (mut inner, mut inner_changed, mut outer, mut outer_same, mut edge) = (0u32, 0u32, 0u32, 0u32, 0u32);
-    let (mut close, mut worst) = (0u32, 0u32);
+    let (mut drawn, mut drawn_right, mut source, mut source_right, mut skipped) = (0u32, 0u32, 0u32, 0u32, 0u32);
+    let mut worst = 0;
     let mut shown = 0;
     for y in 0..s.height {
         for x in 0..s.width {
             let offset = y * s.stride + 4 * x;
             let got = gpu.destination.read(offset) & 0x00FF_FFFF;
             let want = gpu.source.read(offset) & 0x00FF_FFFF;
-            let d = inside(x as f32 + 0.5, y as f32 + 0.5);
-            if d > 2.0 {
-                inner += 1;
-                if got != want {
-                    inner_changed += 1;
+            let wrong = match scenes::expected(test, x as f32 + 0.5, y as f32 + 0.5) {
+                None => {
+                    skipped += 1;
+                    None
                 }
-                let error = channel_error(got, expected(x as f32 + 0.5, y as f32 + 0.5, shading));
-                if error <= 2 {
-                    close += 1;
+                Some(Some(colour)) => {
+                    drawn += 1;
+                    let error = channel_error(got, colour);
+                    worst = worst.max(error);
+                    if error <= 2 {
+                        drawn_right += 1;
+                        None
+                    } else {
+                        Some(colour)
+                    }
                 }
-                worst = worst.max(error);
-            } else if d < -2.0 {
-                outer += 1;
-                if got == want {
-                    outer_same += 1;
-                } else if shown < 6 {
-                    println!("  outside ({}, {}): {:#08x}, source {:#08x}", x, y, got, want);
-                    shown += 1;
+                Some(None) => {
+                    source += 1;
+                    if got == want {
+                        source_right += 1;
+                        None
+                    } else {
+                        Some(want)
+                    }
                 }
-            } else {
-                edge += 1;
+            };
+            if let Some(expected) = wrong
+                && shown < 6
+            {
+                println!("  ({}, {}): {:#08x}, expected {:#08x}", x, y, got, expected);
+                shown += 1;
             }
         }
     }
     println!(
-        "triangle: {} of {} pixels inside drawn, {} of {} outside the source's, {} on the edges",
-        inner_changed, inner, outer_same, outer, edge
+        "scene: {} of {} triangle pixels right (worst channel error {}), {} of {} others the source's, {} on edges not checked",
+        drawn_right, drawn, worst, source_right, source, skipped
     );
-    println!("  colour ({:?}): {} of {} inside within 2 of the expected value in each channel, worst {}", shading, close, inner, worst);
-    let t = &CORNERS;
-    let cx = (t[0].0 + t[1].0 + t[2].0) / 3.0;
-    let cy = (t[0].1 + t[1].1 + t[2].1) / 3.0;
-    let at = |x: f32, y: f32| gpu.destination.read(y as u32 * s.stride + 4 * x as u32) & 0x00FF_FFFF;
-    for (i, v) in t.iter().enumerate() {
-        // A little way from the corner towards the centre.
-        let (x, y) = (v.0 + (cx - v.0) * 0.05, v.1 + (cy - v.1) * 0.05);
-        println!(
-            "  near vertex {} (colour {:#010x}) at ({}, {}): {:#08x}, expected {:#08x}",
-            i,
-            v.2,
-            x as u32,
-            y as u32,
-            at(x, y),
-            expected(x, y, shading)
-        );
-    }
-    println!("  centre ({}, {}): {:#08x}, expected {:#08x}", cx as u32, cy as u32, at(cx, cy), expected(cx, cy, shading));
 }
 
 /// The framebuffer against the source: every pixel, and the first few that differ.

@@ -570,6 +570,11 @@ core 1 started in 269 us
   channel of the barycentric blend, the centre 0x555555, through the viewport too; every
   pixel outside untouched. The iterator needs 0x02000000, the last iterator's flag: without
   it the 3D pass never completes.
+- Depth and two triangles in one kick: the ISP's depth test (ISP A's compare and write bits,
+  the tile's depth on chip, no depth buffer). A near red triangle drawn before a far blue
+  one: the blue one on top without the test, the red one with `less`; tilted through each
+  other, they meet along the predicted line. Every checked pixel as a reference rasteriser
+  has it (485314 of the triangles, 1567843 of the source).
 
 `pmic_test`:
 

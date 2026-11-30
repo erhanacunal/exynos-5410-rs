@@ -414,8 +414,10 @@ clear's 0xd443 is ISP A, B, the PDS words, output selects, MTE control, both tex
   `−h/2`, z centre `(far + near)/2`, z scale `(far − near)/2`, as floats.
 - **MTE control** (`ValidateState`): 0x88000, 0x88001 or 0x88002 by cull mode; the clear's
   0x10000 takes positions in pixels.
-- **ISP A**: the line width − 1 at bit 28, 0x01d00000 without a depth test (compare always,
-  no write), 0x200 (ISP B follows) or 0x300 (and ISP C, the stencil); the primitive type in
+- **ISP A**: the line width − 1 at bit 28; the depth compare at bit 22 (`glDepthFunc`: the GL
+  enum − 0x200, so never 0, less 1, equal 2, less or equal 3, greater 4, not equal 5,
+  greater or equal 6, always 7) and 0x100000 for no depth write (`glDepthMask`), 0x01d00000
+  without a depth test (compare always, no write), 0x200 (ISP B follows) or 0x300 (and ISP C, the stencil); the primitive type in
   bits 15–17 (`aui32GLES2PrimToISPPrim`: 0 for triangles, 0x8000 lines, 0x18000 points).
   ISP B: the colour mask << 12, the depth bias.
 - **Output selects** (`LinkVertexFragmentPrograms`): the vertex's size in words << 24, 0x1000,
@@ -477,3 +479,14 @@ Gouraud from normalised device coordinates through a viewport of 880 × 1200 at 
 Measured, each: every pixel inside drawn, every one outside untouched; flat, every pixel
 inside exactly red; Gouraud, every one of the 424372 within 1 in each channel of the
 barycentric blend (the centre 0x555555), the same through the viewport. 6.3 to 6.5 ms.
+
+Depth and several triangles in a kick: each triangle its own state update and primitive
+block, in drawing order (all on USE pipe 0), ISP A with the depth compare and write. The
+ISP keeps each tile's depth on chip, starting from the background object's 1.0: a depth test
+within one render needs no depth buffer in memory (`ZLSCtl` stays 0). Measured, through the
+viewport: a near red triangle (z −0.5) drawn before a far blue one (0.5) that overlaps it;
+without the test the blue one is on top, with less and depth writes the red one; and with
+the blue one tilted through the red one's depth (z −0.8 to 0.8) the two meet along the
+predicted line. Each against a reference rasteriser that resolves the depth test in drawing
+order: every checked pixel right (485314 drawn, 1567843 the source's; pixels within 2 of an
+edge or 0.002 in depth not checked), 6.5 ms.

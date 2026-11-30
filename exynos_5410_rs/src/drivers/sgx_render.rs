@@ -42,6 +42,8 @@ pub enum Error {
     Template,
     /// A surface larger than this code handles (2048 pixels either way; no 4K render).
     Size,
+    /// More triangles in a scene than [`MAX_TRIANGLES`].
+    TooManyTriangles,
 }
 
 impl From<sgx_mem::Error> for Error {
@@ -550,6 +552,51 @@ impl Viewport {
     }
 }
 
+/// The ISP's depth compare (`glDepthFunc`: the GL enum − 0x200, at bit 22 of ISP A). A pixel
+/// passes when its depth compares so with the depth already there; the background object
+/// leaves `ISPBgObjDepth` (1.0) in every pixel first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compare {
+    /// Never passes.
+    Never = 0,
+    /// Nearer than what is there.
+    Less = 1,
+    /// Equal.
+    Equal = 2,
+    /// Nearer or equal.
+    LessEqual = 3,
+    /// Farther.
+    Greater = 4,
+    /// Not equal.
+    NotEqual = 5,
+    /// Farther or equal.
+    GreaterEqual = 6,
+    /// Always passes: no depth test.
+    Always = 7,
+}
+
+/// How a triangle uses the depth the ISP keeps for each pixel of a tile (on chip: one render
+/// needs no depth buffer in memory).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Depth {
+    /// The test.
+    pub compare: Compare,
+    /// Whether a pixel that passes writes its depth (`glDepthMask`; bit 20 of ISP A clear).
+    pub write: bool,
+}
+
+impl Depth {
+    /// No depth test and no depth write: what GLES sets with `GL_DEPTH_TEST` off, the clear's.
+    pub const OFF: Depth = Depth { compare: Compare::Always, write: false };
+    /// GL's usual `glDepthFunc(GL_LESS)` with depth writes on.
+    pub const LESS: Depth = Depth { compare: Compare::Less, write: true };
+
+    /// The depth bits of ISP A.
+    fn isp_a(self) -> u32 {
+        (self.compare as u32) << 22 | if self.write { 0 } else { 0x10_0000 }
+    }
+}
+
 /// One triangle, drawn as `libGLESv2` draws: an MTE state block (ISP and TSP control words,
 /// the pixel program, the viewport), the vertex program that writes position and colour,
 /// and a VDM primitive block of three indices. Without a viewport it is the clear's
@@ -562,7 +609,12 @@ pub struct Triangle {
     pub shading: Shading,
     /// The viewport transform, if the positions are normalised device coordinates.
     pub viewport: Option<Viewport>,
+    /// The depth test.
+    pub depth: Depth,
 }
+
+/// The most triangles a [`Scene`] draws.
+pub const MAX_TRIANGLES: usize = 16;
 
 /// The state emit USSE program for `count` words (`USEGenWriteStateEmitProgram`, as
 /// `InitSpecialUSECodeBlocks` writes 1 to 16 of them): `phas`, one `mov` of the words from
@@ -594,14 +646,15 @@ const CLEAR_PIXEL_CODE: [u32; 4] = [PHAS[0], PHAS[1], 0xA000_0000, 0x50A5_0009];
 /// The MTE state block (`GLES2EmitState`; the clear's in `SendClearPrims`): a header of
 /// which words follow, then ISP A (bit 0 of the header), ISP B (1), the PDS words (6), the
 /// viewport (8), the output selects (10), the MTE control (12), the texture coordinate
-/// selects and precision (14, 15). Colour written, no depth, no stencil, no region clip.
+/// selects and precision (14, 15). Colour written, no stencil, no region clip.
 /// Returns the words and how many there are.
 fn mte_state(triangle: &Triangle, pds: &[u32; 3]) -> ([u32; 16], u32) {
     let mut words = [0; 16];
     let mut header = 0xD443;
     let mut body = [0; 15];
     let mut n = 0;
-    body[n] = 0x01D0_0200; // ISP A: depth test always, no depth write, ISP B follows
+    // ISP A: the depth test, an opaque triangle (pass type 0, primitive type 0), ISP B follows.
+    body[n] = triangle.depth.isp_a() | 0x200;
     body[n + 1] = 0xF << 12; // ISP B: colour mask
     n += 2;
     body[n..n + 3].copy_from_slice(pds);
@@ -635,8 +688,8 @@ pub struct Scene {
     pub end_of_tile: Buffer,
     /// The background object's pixel PDS program (with the TAG state).
     pub background: Buffer,
-    /// The triangle's vertices (x, y, z, colour each), when the scene has one.
-    pub vertices: Option<Buffer>,
+    /// How many triangles it draws.
+    pub triangles: usize,
 }
 
 /// The PDS state words that name a pixel program (primary) and its secondary program
@@ -764,34 +817,35 @@ fn tag_state(source: &Surface) -> [u32; 4] {
 
 impl Scene {
     /// The programs that make the 3D pass copy `source` to `destination` (both `target`'s
-    /// size), and draw `triangle` over it if there is one, with `pixel_event` the template
-    /// from `libsrv_um.so`.
+    /// size), then draw `triangles` over it in order (at most [`MAX_TRIANGLES`]), with
+    /// `pixel_event` the template from `libsrv_um.so`.
     pub fn new(
         memory: &mut Memory,
         target: &RenderTarget,
         source: &Surface,
         destination: &Surface,
         pixel_event: &[u8],
-        triangle: Option<&Triangle>,
+        triangles: &[Triangle],
     ) -> Result<Scene, Error> {
         if pixel_event.len() != PIXEL_EVENT_SIZE {
             return Err(Error::Template);
         }
+        if triangles.len() > MAX_TRIANGLES {
+            return Err(Error::TooManyTriangles);
+        }
         let code = sgx_mem::PLAIN;
 
-        // The dummy secondary pixel program, for the background object and the triangle.
+        // The dummy secondary pixel program, for the background object and the triangles.
         let dummy_fragment = memory.alloc_words(PIXEL_USSE_HEAP, &NOP_END, 8, code)?;
         let secondary = memory.alloc_words(PDS_PIXEL_HEAP, &[pixel_code(&dummy_fragment), 0, 0, 0, 0x0700_01A5, 0xAF00_0000], 16, code)?;
 
-        // The triangle, before the terminate.
-        let mut stream = [0; 19];
+        // The triangles, each its state update and primitive block, before the terminate.
+        let mut stream = [0; 8 * MAX_TRIANGLES + 11];
         let mut len = 0;
-        let mut vertices = None;
-        if let Some(triangle) = triangle {
-            let (words, buffer) = triangle_stream(memory, triangle, &secondary)?;
-            stream[..words.len()].copy_from_slice(&words);
-            len = words.len();
-            vertices = Some(buffer);
+        for triangle in triangles {
+            let (words, _) = triangle_stream(memory, triangle, &secondary)?;
+            stream[len..len + words.len()].copy_from_slice(&words);
+            len += words.len();
         }
 
         // The TA side: secondary attribute update, dummy state, terminate (OutputTerminateState).
@@ -861,7 +915,7 @@ impl Scene {
         )?;
         let spec_object = pds_state(&secondary, 16, &background, 32);
 
-        Ok(Scene { vdm, pixel_event: event, spec_object, end_of_tile, background, vertices })
+        Ok(Scene { vdm, pixel_event: event, spec_object, end_of_tile, background, triangles: triangles.len() })
     }
 }
 

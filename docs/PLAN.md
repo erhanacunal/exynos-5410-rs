@@ -128,9 +128,11 @@ GPUs took teams years). Phases, each a stopping point:
   state block and its copy, the clear's vertex program, a VDM primitive block), as
   `libGLESv2`'s `SendClearPrims` draws its clear: measured, every pixel inside drawn and
   every pixel outside untouched (README), flat colour. Gouraud shading and the viewport
-  transform, measured within 1 per channel of the expected blend (README). Next: depth
-  (a depth buffer, the ISP's depth test and `ZLSCtl`), more than one triangle per kick, then
-  a shader of our own (USSE encodings from `libusc`).
+  transform, measured within 1 per channel of the expected blend (README). The depth test
+  and several triangles per kick, measured pixel exact against a reference rasteriser
+  (README). Next: a shader of our own (USSE encodings from `libusc`), textures through the
+  TAG for triangles, more primitives per block (one state, many indices); later depth kept
+  across renders (a depth buffer through `ZLSCtl`, the Z load/store).
 - **G3: a usable 3D path.** Only if G2 succeeds.
 
 ## Open items, smaller

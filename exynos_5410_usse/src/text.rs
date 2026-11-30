@@ -11,7 +11,7 @@
 //!   attributes, `c`*n* constants, `drc`*n*; `#`*v* an immediate (decimal, `0x` hexadecimal,
 //!   or a float with a point or an exponent: `#1.5`, `#-2e-3`).
 //! - Source modifiers: `-r0` negate, `|r0|` absolute value, `-|r0|` both.
-//! - Suffixes: a destination's write mask (`r8.xy`), a vector source's swizzle
+//! - Suffixes: a sample coordinate's format (`pa2.f16`, `pa2.c10`), a destination's write mask (`r8.xy`), a vector source's swizzle
 //!   (`r0.xxyy`, with `0`, `1`, `2`, `h` for the constants 0, 1, 2, ½), a component
 //!   (`r0.y`); a bare swizzle operand (`xyzw`) for `vpck`.
 //!
@@ -19,8 +19,8 @@
 
 use core::fmt;
 
-use crate::encode::{encode, Error};
-use crate::isa::{Bank, Inst, Mods, Op, Operand, Pred, Role, Swizzle};
+use crate::encode::{Error, encode};
+use crate::isa::{Bank, Format, Inst, Mods, Op, Operand, Pred, Role, Swizzle};
 
 fn bad<T>(what: &'static str) -> Result<T, Error> {
     Err(Error { what, arg: None })
@@ -41,18 +41,28 @@ pub fn parse(line: &str) -> Result<Option<Inst>, Error> {
     }
     let (mut head, mut rest) = split_word(s);
     let mut pred = Pred::None;
-    if let Some(p) = Pred::ALL.iter().copied().find(|p| *p != Pred::None && p.name() == head) {
+    if let Some(p) = Pred::ALL
+        .iter()
+        .copied()
+        .find(|p| *p != Pred::None && p.name() == head)
+    {
         pred = p;
         (head, rest) = split_word(rest);
     }
     let mut parts = head.split('.');
     let name = parts.next().unwrap_or("");
-    let op = Op::from_name(name).ok_or(Error { what: "unknown instruction", arg: None })?;
+    let op = Op::from_name(name).ok_or(Error {
+        what: "unknown instruction",
+        arg: None,
+    })?;
     let mut inst = Inst::new(op, &[]);
     inst.pred = pred;
     for m in parts {
         if let Some(n) = m.strip_prefix("rpt") {
-            inst.repeat = n.parse().map_err(|_| Error { what: "bad repeat count", arg: None })?;
+            inst.repeat = n.parse().map_err(|_| Error {
+                what: "bad repeat count",
+                arg: None,
+            })?;
         } else if let Some((flag, _)) = Mods::NAMES.iter().find(|(_, n)| *n == m) {
             inst.mods = inst.mods.with(*flag);
         } else {
@@ -67,7 +77,10 @@ pub fn parse(line: &str) -> Result<Option<Inst>, Error> {
             if n == roles.len() {
                 return bad("too many operands");
             }
-            inst.args[n] = operand(op, roles[n], tok.trim()).map_err(|e| Error { arg: Some(n as u8), ..e })?;
+            inst.args[n] = operand(op, roles[n], tok.trim()).map_err(|e| Error {
+                arg: Some(n as u8),
+                ..e
+            })?;
             n += 1;
         }
     }
@@ -86,7 +99,10 @@ fn split_word(s: &str) -> (&str, &str) {
 
 fn operand(op: Op, role: Role, tok: &str) -> Result<Operand, Error> {
     if role == Role::Swizzle {
-        let sw = Swizzle::parse(tok).ok_or(Error { what: "bad swizzle", arg: None })?;
+        let sw = Swizzle::parse(tok).ok_or(Error {
+            what: "bad swizzle",
+            arg: None,
+        })?;
         return Ok(Operand::new(Bank::Swizzle, sw.0 as u32));
     }
     if let Some(v) = tok.strip_prefix('#') {
@@ -99,7 +115,10 @@ fn operand(op: Op, role: Role, tok: &str) -> Result<Operand, Error> {
         t = x.trim_start();
     }
     let (reg, suffix) = if let Some(x) = t.strip_prefix('|') {
-        let k = x.find('|').ok_or(Error { what: "unclosed |", arg: None })?;
+        let k = x.find('|').ok_or(Error {
+            what: "unclosed |",
+            arg: None,
+        })?;
         o.abs = true;
         (&x[..k], &x[k + 1..])
     } else {
@@ -108,7 +127,10 @@ fn operand(op: Op, role: Role, tok: &str) -> Result<Operand, Error> {
             None => (t, ""),
         }
     };
-    let digits = reg.find(|c: char| c.is_ascii_digit()).ok_or(Error { what: "bad register", arg: None })?;
+    let digits = reg.find(|c: char| c.is_ascii_digit()).ok_or(Error {
+        what: "bad register",
+        arg: None,
+    })?;
     let (prefix, num) = reg.split_at(digits);
     o.bank = match prefix {
         "r" => Bank::Temp,
@@ -119,7 +141,10 @@ fn operand(op: Op, role: Role, tok: &str) -> Result<Operand, Error> {
         "drc" => Bank::Drc,
         _ => return bad("bad register"),
     };
-    o.num = num.parse().map_err(|_| Error { what: "bad register number", arg: None })?;
+    o.num = num.parse().map_err(|_| Error {
+        what: "bad register number",
+        arg: None,
+    })?;
     let suffix = match suffix.strip_prefix('.') {
         Some(x) => x,
         None if suffix.is_empty() => "",
@@ -127,10 +152,17 @@ fn operand(op: Op, role: Role, tok: &str) -> Result<Operand, Error> {
     };
     match role {
         Role::Dest => {
-            o.mask = if suffix.is_empty() { op.default_mask() } else { mask(suffix)? };
+            o.mask = if suffix.is_empty() {
+                op.default_mask()
+            } else {
+                mask(suffix)?
+            };
         }
         Role::VecSrc if !suffix.is_empty() => {
-            o.swizzle = Swizzle::parse(suffix).ok_or(Error { what: "bad swizzle", arg: None })?;
+            o.swizzle = Swizzle::parse(suffix).ok_or(Error {
+                what: "bad swizzle",
+                arg: None,
+            })?;
         }
         Role::CompSrc if !suffix.is_empty() => {
             o.comp = match suffix {
@@ -139,6 +171,13 @@ fn operand(op: Op, role: Role, tok: &str) -> Result<Operand, Error> {
                 "z" => 2,
                 "w" => 3,
                 _ => return bad("bad component"),
+            };
+        }
+        Role::Src if !suffix.is_empty() => {
+            o.format = match suffix {
+                "f16" => Format::F16,
+                "c10" => Format::C10,
+                _ => return bad("bad format (f16 or c10)"),
             };
         }
         _ if !suffix.is_empty() => return bad("no suffix here"),
@@ -168,7 +207,10 @@ fn mask(s: &str) -> Result<u8, Error> {
 }
 
 fn immediate(v: &str) -> Result<u32, Error> {
-    let e = Error { what: "bad immediate", arg: None };
+    let e = Error {
+        what: "bad immediate",
+        arg: None,
+    };
     let (neg, digits) = match v.strip_prefix('-') {
         Some(x) => (true, x),
         None => (false, v),
@@ -200,7 +242,10 @@ pub fn assemble(src: &str, out: &mut [u32]) -> Result<usize, AsmError> {
         if let Some(inst) = parse(line).map_err(fail)? {
             let w = encode(&inst).map_err(fail)?;
             if n + 2 > out.len() {
-                return Err(fail(Error { what: "program too long for the buffer", arg: None }));
+                return Err(fail(Error {
+                    what: "program too long for the buffer",
+                    arg: None,
+                }));
             }
             out[n..n + 2].copy_from_slice(&w);
             n += 2;
@@ -263,7 +308,11 @@ fn write_operand(f: &mut fmt::Formatter, op: Op, role: Role, o: &Operand) -> fmt
     match o.bank {
         Bank::Swizzle => return write!(f, "{}", Swizzle(o.num as u16)),
         Bank::Imm => {
-            return if o.num < 0x100 { write!(f, "#{}", o.num) } else { write!(f, "#{:#x}", o.num) };
+            return if o.num < 0x100 {
+                write!(f, "#{}", o.num)
+            } else {
+                write!(f, "#{:#x}", o.num)
+            };
         }
         _ => {}
     }
@@ -288,6 +337,8 @@ fn write_operand(f: &mut fmt::Formatter, op: Op, role: Role, o: &Operand) -> fmt
             Ok(())
         }
         Role::VecSrc if o.swizzle != Swizzle::XYZW => write!(f, ".{}", o.swizzle),
+        Role::Src if o.format == Format::F16 => f.write_str(".f16"),
+        Role::Src if o.format == Format::C10 => f.write_str(".c10"),
         Role::CompSrc if o.comp != 0 => write!(f, ".{}", ['x', 'y', 'z', 'w'][o.comp as usize & 3]),
         _ => Ok(()),
     }

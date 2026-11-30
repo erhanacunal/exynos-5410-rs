@@ -12,7 +12,7 @@ under Unicorn and changing one thing at a time, and is checked against it contin
 | Where | What |
 |---|---|
 | `exynos_5410_usse/` | The assembler: instructions (`Inst`, `Op`, `Operand`), `encode` to two words, text `parse` and printing, `assemble` of a whole program; `useasm::lower` gives the `USE_INST` libusc takes. `no_std`, no allocator: it runs on the phone too (`drivers::usse` re-exports it). |
-| `exynos_5410_usse/tests/` | Host tests: `libusc_vectors.txt` (1626 random instructions both assemblers agreed on, as `text ; words`) and the words the first GPU programs were written with. No blob or Python needed. |
+| `exynos_5410_usse/tests/` | Host tests: `libusc_vectors.txt` (2334 random instructions both assemblers agreed on, as `text ; words`) and the words the first GPU programs were written with. No blob or Python needed. |
 | `tools/blob_emu.py` | Loads a stock ARM blob at 0x10000 (Ghidra's base), applies its relocations, stubs its imports, calls its functions. |
 | `tools/libusc.py` | The oracle: `UseAssembleInstruction` for the SGX544 revision 0x73 core description, as a library or a line server (`--serve`). A rejection names the check's address. |
 | `tools/usse_probe.py` | Finds where fields go: changes each flag bit, register number bit, type, argument flag and index of an instruction in turn and prints the bits of the words that change (`--map` compact). |
@@ -38,8 +38,9 @@ parse back to itself. Outcomes per opcode:
 - **gap**: libusc accepts what ours rejects (not covered: where to extend next);
 - **both-x**: both reject.
 
-It fails on any DIFFER, TOO-LAX or text mismatch. State when written: 120 000 instructions over
-three seeds, none of those; gaps only where noted below.
+It fails on any DIFFER, TOO-LAX or text mismatch. State when written: 31 instructions, 100 000
+random ones over two seeds (and 30 000 more of the samples alone), none of those; gaps only
+where noted below.
 
 ## Syntax
 
@@ -49,11 +50,13 @@ three seeds, none of those; gaps only where noted below.
     limm.skipinv r0, #1.5
     !p0 vmad.skipinv r8.xy, pa0, -r0.xxxx, |r4|
     smp2d.f32 r12, pa2, sa0, drc0
+    smp2dbias.f32 r12, pa2.f16, sa0, r4, drc0
     vpcku8f32.skipinv.scale.end o0, r8, r10, xyzw
 
 Banks `r` temporaries, `o` outputs, `pa` primary and `sa` secondary attributes, `c` constants,
 `drc` data-return counters, `#` immediates (decimal, `0x`, or float: `#1.5`). Source modifiers
-`-` and `|...|`. A destination's suffix is its write mask, a vector source's its swizzle (four
+`-` and `|...|`. A sample's coordinates take a format suffix, `.f16` or `.c10` (F32 without).
+A destination's suffix is its write mask, a vector source's its swizzle (four
 of `xyzw012h`, `h` = ½), a complex instruction's source its component. Predicates `p0`..`p3`,
 `pn`, `!p0`, `!p1`, `!p2`. Modifiers `.skipinv .end .nosched .f17 .scale .f32 .f16 .data .info
 .minpack .freep .rpt`*n*.
@@ -69,8 +72,11 @@ named-register link). Flag bits found by probing:
   (it follows `psNext`).
 - flags 2: bit 8 scale (`vpck`).
 - flags 3 (`USEASM_OPFLAGS3_*`, in the DWARF): `SAMPLEDATA`, `SAMPLEINFO`, `MINPACK`, `FREEP`.
-- argument flags: bit 0 negate, 1 absolute value, 5–6 the component (`vrcp` and the like);
-  bits 22 and 24 change data formats (not used).
+- argument flags: bit 0 negate, 1 absolute value, 5–6 the component (`vrcp` and the like),
+  22 and 24 the data format: F16 and C10 by their position (the names are inferred; on a
+  sample's coordinates they set w1[3] and w1[4], the other formats' fields are not covered).
+- flags 3 `SAMPLEDATAANDINFO` (0x8000) is `.data` and `.info` together (`SAMPLEDATA` with
+  `SAMPLEINFO` is rejected).
 - argument types (`USEASM_REGTYPE_*`): a vector source is followed by a swizzle argument (type
   0xf, three bits a lane); a sample ends with its DRC (0xa) and an internal source select
   (0x10: 0x15 none, 0x4e F32, 0x4f F16).
@@ -122,11 +128,15 @@ pn 3).
   w0[7]), 1 w0[17:16], 2 w0[15:14], 3 w0[20:19]. Scaled, each written byte's select is in its
   own slot. Not scaled, the written bytes' selects are in consecutive slots, three bytes are
   rejected, and with four the third and fourth must repeat the first two (`abab`).
-- **`smp1d/2d/3d`** (11100): w0 = 0x20000000, dest w0[27:21] (temp, or primary w1[7]); coord
-  pair w0[20:14] with its bank w1[2] (primary), w1[18] (output), both (secondary); state slot
-  1 pair w0[13:7]; DRC w1[0]; dimension w1[11:10]; format w1[15:14] (F16 2, F32 3); data
-  w1[5], info w1[6] (not both), minpack w1[19]; w1 = 0xe0010000 | ...; repeat n: w1[21] | (n −
-  1) << 12, up to 4; no-schedule w1[22].
+- **Samples** (11100): `smp1d/2d/3d` and their `bias`, `replace` and `grad` forms (libusc's
+  `SMP*D`, `SMP*DBIAS`, `SMP*DREPLACE`, `SMP*DGRAD`, opcodes 111–122): `smp2dbias d, coord,
+  state, lod, drc`. Dest w0[27:21] (temp, or primary w1[7]); coord pair w0[20:14] with its bank
+  w1[2] (primary), w1[18] (output), both (secondary), its format w1[4:3] (F32 0, F16 1, C10 2);
+  state slot 1 pair w0[13:7]; the level-of-detail operand (bias, level, or the gradients) slot 2
+  pair w0[6:0], and without one (the plain forms) slot 2 holds the immediate 0 (w0[29], w1[16]);
+  DRC w1[0]; dimensions − 1 w1[11:10]; mode w1[9:8] (none 0, bias 1, replace 2, gradient 3);
+  result format w1[15:14] (none 0, F16 2, F32 3); data w1[5], info w1[6], minpack w1[19];
+  repeat n: w1[21] | (n − 1) << 12, up to 4; no-schedule w1[22].
 - **`phas`** (11111 0x7a): two immediates in slots 1 (w0[13:7]) and 2 (w0[6:0]); w1 =
   0xfa430000, no-schedule w1[11], `.f17` w1[19].
 - **`emitstate`, `emitvertex`**: w0 = 0xa0000000, the first immediate (two bits) w1[1:0], the
@@ -139,8 +149,8 @@ pn 3).
   `mov o0, pa0` is 0x50a50009 where libusc gives 0x50810009): those words cannot be written in
   this syntax and are kept as data.
 - Not covered yet: dual issue, the instruction test (`SETP`, `.test`), branches and labels,
-  integer and bitwise instructions, the other packs and unpacks, `smp` bias, replace and
-  gradient forms, data formats other than F32, index registers, globals and internal
+  integer and bitwise instructions, the other packs and unpacks, data formats other than F32
+  (but a sample's coordinates), index registers, globals and internal
   registers. libusc also lets a sample write r124–r127, which `encode` refuses.
 
 ## Adding an instruction

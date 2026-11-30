@@ -2,7 +2,7 @@
 
 /// The most operands an instruction has here (the text's; `useasm` adds its swizzle and
 /// format arguments to these).
-pub const MAX_ARGS: usize = 4;
+pub const MAX_ARGS: usize = 5;
 
 /// The instructions this assembler knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +46,24 @@ pub enum Op {
     Smp2d,
     /// `smp3d d, coord, state, drc`.
     Smp3d,
+    /// `smp1dbias d, coord, state, lod, drc`: a sample with a level-of-detail bias from `lod`.
+    Smp1dbias,
+    /// `smp2dbias d, coord, state, lod, drc`: a sample with a level-of-detail bias from `lod`.
+    Smp2dbias,
+    /// `smp3dbias d, coord, state, lod, drc`: a sample with a level-of-detail bias from `lod`.
+    Smp3dbias,
+    /// `smp1dreplace d, coord, state, lod, drc`: a sample at the level of detail `lod`.
+    Smp1dreplace,
+    /// `smp2dreplace d, coord, state, lod, drc`: a sample at the level of detail `lod`.
+    Smp2dreplace,
+    /// `smp3dreplace d, coord, state, lod, drc`: a sample at the level of detail `lod`.
+    Smp3dreplace,
+    /// `smp1dgrad d, coord, state, grad, drc`: a sample with the gradients `grad` (the coordinates' derivatives in x and y).
+    Smp1dgrad,
+    /// `smp2dgrad d, coord, state, grad, drc`: a sample with the gradients `grad` (the coordinates' derivatives in x and y).
+    Smp2dgrad,
+    /// `smp3dgrad d, coord, state, grad, drc`: a sample with the gradients `grad` (the coordinates' derivatives in x and y).
+    Smp3dgrad,
     /// `phas #a, #b`: a phase.
     Phas,
     /// `emitstate #a, #b`: emits the state (the MTE's).
@@ -75,7 +93,7 @@ pub enum Role {
 
 impl Op {
     /// All of them, in order.
-    pub const ALL: [Op; 22] = [
+    pub const ALL: [Op; 31] = [
         Op::Mov,
         Op::Limm,
         Op::Vmad,
@@ -95,6 +113,15 @@ impl Op {
         Op::Smp1d,
         Op::Smp2d,
         Op::Smp3d,
+        Op::Smp1dbias,
+        Op::Smp2dbias,
+        Op::Smp3dbias,
+        Op::Smp1dreplace,
+        Op::Smp2dreplace,
+        Op::Smp3dreplace,
+        Op::Smp1dgrad,
+        Op::Smp2dgrad,
+        Op::Smp3dgrad,
         Op::Phas,
         Op::Emitstate,
         Op::Emitvertex,
@@ -122,6 +149,15 @@ impl Op {
             Op::Smp1d => "smp1d",
             Op::Smp2d => "smp2d",
             Op::Smp3d => "smp3d",
+            Op::Smp1dbias => "smp1dbias",
+            Op::Smp2dbias => "smp2dbias",
+            Op::Smp3dbias => "smp3dbias",
+            Op::Smp1dreplace => "smp1dreplace",
+            Op::Smp2dreplace => "smp2dreplace",
+            Op::Smp3dreplace => "smp3dreplace",
+            Op::Smp1dgrad => "smp1dgrad",
+            Op::Smp2dgrad => "smp2dgrad",
+            Op::Smp3dgrad => "smp3dgrad",
             Op::Phas => "phas",
             Op::Emitstate => "emitstate",
             Op::Emitvertex => "emitvertex",
@@ -140,24 +176,93 @@ impl Op {
             Op::Mov => &[Dest, Src],
             Op::Limm => &[Dest, Imm],
             Op::Vmad => &[Dest, VecSrc, VecSrc, VecSrc],
-            Op::Vmul | Op::Vadd | Op::Vfrc | Op::Vdsx | Op::Vdsy | Op::Vmin | Op::Vmax | Op::Vdp => &[Dest, VecSrc, VecSrc],
+            Op::Vmul
+            | Op::Vadd
+            | Op::Vfrc
+            | Op::Vdsx
+            | Op::Vdsy
+            | Op::Vmin
+            | Op::Vmax
+            | Op::Vdp => &[Dest, VecSrc, VecSrc],
             Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => &[Dest, CompSrc],
             Op::Vpcku8f32 => &[Dest, Src, Src, Swizzle],
             Op::Smp1d | Op::Smp2d | Op::Smp3d => &[Dest, Src, Src, Drc],
+            Op::Smp1dbias
+            | Op::Smp2dbias
+            | Op::Smp3dbias
+            | Op::Smp1dreplace
+            | Op::Smp2dreplace
+            | Op::Smp3dreplace
+            | Op::Smp1dgrad
+            | Op::Smp2dgrad
+            | Op::Smp3dgrad => &[Dest, Src, Src, Src, Drc],
             Op::Phas | Op::Emitstate | Op::Emitvertex => &[Imm, Imm],
         }
+    }
+
+    /// For a texture sample, its dimensions (1 to 3) and how it picks the level of detail.
+    pub const fn sample(self) -> Option<(u32, SampleMode)> {
+        use SampleMode::*;
+        Some(match self {
+            Op::Smp1d => (1, Auto),
+            Op::Smp2d => (2, Auto),
+            Op::Smp3d => (3, Auto),
+            Op::Smp1dbias => (1, Bias),
+            Op::Smp2dbias => (2, Bias),
+            Op::Smp3dbias => (3, Bias),
+            Op::Smp1dreplace => (1, Replace),
+            Op::Smp2dreplace => (2, Replace),
+            Op::Smp3dreplace => (3, Replace),
+            Op::Smp1dgrad => (1, Gradient),
+            Op::Smp2dgrad => (2, Gradient),
+            Op::Smp3dgrad => (3, Gradient),
+            _ => return None,
+        })
     }
 
     /// The write mask when the text gives none: the two single-precision lanes of the vector
     /// instructions, one component for the complex ones, four bytes for a pack.
     pub const fn default_mask(self) -> u8 {
         match self {
-            Op::Vmad | Op::Vmul | Op::Vadd | Op::Vfrc | Op::Vdsx | Op::Vdsy | Op::Vmin | Op::Vmax | Op::Vdp => 0b11,
+            Op::Vmad
+            | Op::Vmul
+            | Op::Vadd
+            | Op::Vfrc
+            | Op::Vdsx
+            | Op::Vdsy
+            | Op::Vmin
+            | Op::Vmax
+            | Op::Vdp => 0b11,
             Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => 0b01,
             Op::Vpcku8f32 => 0b1111,
             _ => 0,
         }
     }
+}
+
+/// How a texture sample picks its level of detail (its mip-map level).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SampleMode {
+    /// From the coordinates' derivatives, as the hardware finds them.
+    Auto,
+    /// That, plus a bias from a register.
+    Bias,
+    /// The level from a register.
+    Replace,
+    /// From derivatives given in registers.
+    Gradient,
+}
+
+/// A source's data format, where an instruction takes one (`pa2.f16`): the texture
+/// coordinates of a sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// Single-precision floats, the default.
+    F32,
+    /// Half-precision floats.
+    F16,
+    /// 10-bit fixed point (`c10`).
+    C10,
 }
 
 /// A register bank, or what else an operand is.
@@ -219,7 +324,12 @@ impl Swizzle {
 
     /// From the four selects.
     pub const fn new(s: [u8; 4]) -> Swizzle {
-        Swizzle((s[0] as u16 & 7) | (s[1] as u16 & 7) << 3 | (s[2] as u16 & 7) << 6 | (s[3] as u16 & 7) << 9)
+        Swizzle(
+            (s[0] as u16 & 7)
+                | (s[1] as u16 & 7) << 3
+                | (s[2] as u16 & 7) << 6
+                | (s[3] as u16 & 7) << 9,
+        )
     }
 
     /// Lane `i`'s select.
@@ -267,8 +377,17 @@ pub enum Pred {
 
 impl Pred {
     /// All of them, in `libusc`'s order (`USEASM_PRED_*`).
-    pub const ALL: [Pred; 9] =
-        [Pred::None, Pred::P0, Pred::P1, Pred::NotP0, Pred::NotP1, Pred::P2, Pred::P3, Pred::Pn, Pred::NotP2];
+    pub const ALL: [Pred; 9] = [
+        Pred::None,
+        Pred::P0,
+        Pred::P1,
+        Pred::NotP0,
+        Pred::NotP1,
+        Pred::P2,
+        Pred::P3,
+        Pred::Pn,
+        Pred::NotP2,
+    ];
 
     /// Its text ("" for none).
     pub const fn name(self) -> &'static str {
@@ -311,7 +430,7 @@ impl Mods {
     pub const F32: Mods = Mods(1 << 5);
     /// `.f16` (`smp`): as half-precision floats.
     pub const F16: Mods = Mods(1 << 6);
-    /// `.data` (`smp`): the raw texel data.
+    /// `.data` (`smp`): the raw texel data (with `.info`, both).
     pub const DATA: Mods = Mods(1 << 7);
     /// `.info` (`smp`): the sample's information instead.
     pub const INFO: Mods = Mods(1 << 8);
@@ -360,12 +479,23 @@ pub struct Operand {
     pub comp: u8,
     /// A destination's write mask (`r8.xy`): bit 0 x .. 3 w.
     pub mask: u8,
+    /// A source's data format (`pa2.f16`).
+    pub format: Format,
 }
 
 impl Operand {
     /// A plain register or value.
     pub const fn new(bank: Bank, num: u32) -> Operand {
-        Operand { bank, num, neg: false, abs: false, swizzle: Swizzle::XYZW, comp: 0, mask: 0 }
+        Operand {
+            bank,
+            num,
+            neg: false,
+            abs: false,
+            swizzle: Swizzle::XYZW,
+            comp: 0,
+            mask: 0,
+            format: Format::F32,
+        }
     }
 
     pub const fn r(n: u32) -> Operand {
@@ -408,6 +538,11 @@ impl Operand {
         self
     }
 
+    pub const fn format(mut self, f: Format) -> Operand {
+        self.format = f;
+        self
+    }
+
     pub const fn comp(mut self, c: u8) -> Operand {
         self.comp = c;
         self
@@ -434,7 +569,13 @@ impl Inst {
         if op.roles().first() == Some(&Role::Dest) && a[0].mask == 0 {
             a[0].mask = op.default_mask();
         }
-        Inst { op, pred: Pred::None, mods: Mods(0), repeat: 0, args: a }
+        Inst {
+            op,
+            pred: Pred::None,
+            mods: Mods(0),
+            repeat: 0,
+            args: a,
+        }
     }
 
     pub fn with(mut self, m: Mods) -> Inst {

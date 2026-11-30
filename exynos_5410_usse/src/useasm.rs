@@ -4,7 +4,7 @@
 //! differential tester (`tools/usse`) sends this to the stock assembler and compares the
 //! words with [`encode`](crate::encode)'s.
 
-use crate::isa::{Bank, Inst, Mods, Op, Operand, Role};
+use crate::isa::{Bank, Format, Inst, Mods, Op, Operand, Role};
 
 /// `USE_INST` in short: the opcode, the three flag words, the test word and the arguments
 /// (number, type, flags, index each).
@@ -44,6 +44,7 @@ pub mod flags2 {
 pub mod flags3 {
     pub const SAMPLEDATA: u32 = 4;
     pub const SAMPLEINFO: u32 = 8;
+    pub const SAMPLEDATAANDINFO: u32 = 0x8000;
     pub const MINPACK: u32 = 0x1_0000;
     pub const FREEP: u32 = 0x10_0000;
 }
@@ -54,6 +55,9 @@ pub mod argflags {
     pub const ABSOLUTE: u32 = 1 << 1;
     /// The component a complex instruction reads.
     pub const COMP_SHIFT: u32 = 5;
+    /// The source's format (inferred names: F16, C10; a sample's coordinates).
+    pub const FMTF16: u32 = 1 << 22;
+    pub const FMTC10: u32 = 1 << 24;
 }
 
 /// `USEASM_REGTYPE_*`.
@@ -99,6 +103,15 @@ impl Op {
             Op::Smp1d => 111,
             Op::Smp2d => 112,
             Op::Smp3d => 113,
+            Op::Smp1dbias => 114,
+            Op::Smp2dbias => 115,
+            Op::Smp3dbias => 116,
+            Op::Smp1dreplace => 117,
+            Op::Smp2dreplace => 118,
+            Op::Smp3dreplace => 119,
+            Op::Smp1dgrad => 120,
+            Op::Smp2dgrad => 121,
+            Op::Smp3dgrad => 122,
             Op::Phas => 216,
             Op::Emitstate => 159,
             Op::Emitvertex => 160,
@@ -117,13 +130,29 @@ fn reg(o: &Operand) -> [u32; 4] {
         Bank::Drc => regtype::DRC,
         Bank::Swizzle => regtype::SWIZZLE,
     };
-    let f = (o.neg as u32) * argflags::NEGATE | (o.abs as u32) * argflags::ABSOLUTE | (o.comp as u32) << argflags::COMP_SHIFT;
+    let fmt = match o.format {
+        Format::F32 => 0,
+        Format::F16 => argflags::FMTF16,
+        Format::C10 => argflags::FMTC10,
+    };
+    let f = (o.neg as u32) * argflags::NEGATE
+        | (o.abs as u32) * argflags::ABSOLUTE
+        | (o.comp as u32) << argflags::COMP_SHIFT
+        | fmt;
     [o.num, t, f, 0]
 }
 
 /// The `USE_INST` for `i`.
 pub fn lower(i: &Inst) -> UseInst {
-    let mut u = UseInst { op: i.op.useasm(), flags1: 0, flags2: 0, flags3: 0, test: 0, args: [[0; 4]; 11], nargs: 0 };
+    let mut u = UseInst {
+        op: i.op.useasm(),
+        flags1: 0,
+        flags2: 0,
+        flags3: 0,
+        test: 0,
+        args: [[0; 4]; 11],
+        nargs: 0,
+    };
     let m = i.mods;
     let set = |cond: bool, bit: u32| if cond { bit } else { 0 };
     let mut mask = 0;
@@ -144,7 +173,7 @@ pub fn lower(i: &Inst) -> UseInst {
             _ => push(&mut u, reg(o)),
         }
     }
-    if matches!(i.op, Op::Smp1d | Op::Smp2d | Op::Smp3d) {
+    if i.op.sample().is_some() {
         let f = if m.has(Mods::F32) {
             intsrcsel::F32
         } else if m.has(Mods::F16) {
@@ -152,7 +181,11 @@ pub fn lower(i: &Inst) -> UseInst {
         } else {
             intsrcsel::NONE
         };
-        let both = if m.has(Mods::F32) && m.has(Mods::F16) { intsrcsel::F16 + 1 } else { f };
+        let both = if m.has(Mods::F32) && m.has(Mods::F16) {
+            intsrcsel::F16 + 1
+        } else {
+            f
+        };
         push(&mut u, [both, regtype::INTSRCSEL, 0, 0]);
         // Without a repeat, a sample's mask selects one register.
         if i.repeat == 0 && mask == 0 {
@@ -167,9 +200,10 @@ pub fn lower(i: &Inst) -> UseInst {
         | mask << flags1::MASK_SHIFT
         | i.pred.useasm() << flags1::PRED_SHIFT;
     u.flags2 = set(m.has(Mods::SCALE), flags2::SCALE);
-    u.flags3 = set(m.has(Mods::DATA), flags3::SAMPLEDATA)
-        | set(m.has(Mods::INFO), flags3::SAMPLEINFO)
-        | set(m.has(Mods::MINPACK), flags3::MINPACK)
+    u.flags3 = match (m.has(Mods::DATA), m.has(Mods::INFO)) {
+        (true, true) => flags3::SAMPLEDATAANDINFO,
+        (d, i) => set(d, flags3::SAMPLEDATA) | set(i, flags3::SAMPLEINFO),
+    } | set(m.has(Mods::MINPACK), flags3::MINPACK)
         | set(m.has(Mods::FREEP), flags3::FREEP);
     u
 }

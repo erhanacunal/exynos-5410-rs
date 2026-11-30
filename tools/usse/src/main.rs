@@ -17,7 +17,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 
 use exynos_5410_usse::{
-    assemble, encode, parse, useasm, Bank, Inst, Mods, Op, Operand, Pred, Role, Swizzle,
+    assemble, encode, parse, useasm, Bank, Format, Inst, Mods, Op, Operand, Pred, Role, Swizzle,
 };
 
 fn main() -> ExitCode {
@@ -88,7 +88,7 @@ impl Rng {
 fn number(r: &mut Rng) -> u32 {
     match r.below(10) {
         0..=6 => 2 * r.below(16) as u32,
-        6..=8 => r.below(128) as u32,
+        7..=8 => r.below(128) as u32,
         _ => r.below(400) as u32,
     }
 }
@@ -108,7 +108,7 @@ fn swizzle(r: &mut Rng) -> Swizzle {
 }
 
 fn random_inst(r: &mut Rng, op: Op) -> Inst {
-    let mut args = [Operand::imm(0); 4];
+    let mut args = [Operand::imm(0); exynos_5410_usse::MAX_ARGS];
     for (k, role) in op.roles().iter().enumerate() {
         let mut o = Operand::new(Bank::Temp, number(r));
         match role {
@@ -132,6 +132,9 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
                 }
                 if *role == Role::CompSrc {
                     o.comp = r.below(4) as u8;
+                }
+                if *role == Role::Src && r.chance(if k == 1 && is_smp(op) { 30 } else { 3 }) {
+                    o.format = r.pick(&[Format::F16, Format::C10]);
                 }
                 if o.bank == Bank::Imm {
                     o = Operand::imm(r.below(140) as u32);
@@ -180,7 +183,7 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
 }
 
 fn is_smp(op: Op) -> bool {
-    matches!(op, Op::Smp1d | Op::Smp2d | Op::Smp3d)
+    op.sample().is_some()
 }
 
 /// `tools/libusc.py --serve`, a request a line.

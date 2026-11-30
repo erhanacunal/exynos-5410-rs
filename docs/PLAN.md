@@ -143,8 +143,9 @@ GPUs took teams years). Phases, each a stopping point:
    [usse.md](usse.md)): text to words for 22 instructions, every encoding checked against
    `libusc`'s assembler over random instructions (120000, no difference); the GPU programs
    assembled from text.
-2. Next, as the work needs them, each through `usse diff`: the `smp` forms for textures (bias,
-   replace, gradient; the data formats), the instruction test and predicates (`setp`),
+   Done: the texture samples' bias, replace and gradient forms, their result and coordinate
+   formats, data and info together (31 instructions, 100000 more random ones agreed).
+2. Next, as the work needs them, each through `usse diff`: the instruction test and predicates (`setp`),
    branches and labels, the integer and bitwise instructions, the other packs and unpacks,
    dual issue; a disassembler (decode by the same tables, checked by round trips).
 3. The compiler: a small shading language (or a Rust embedded one) to these instructions,

@@ -191,6 +191,63 @@ impl Allocator for Packed<'_, '_> {
     }
 }
 
+/// A fixed block of pages in each of some heaps, handed out upwards and all taken back at once
+/// with [`reset`](Self::reset): the memory of a frame, used again for a later one, with
+/// nothing mapped or unmapped meanwhile. Every buffer from it has the arena's flags, whatever
+/// `flags` asks for.
+///
+/// Before a reset, the frame that used it must be done with it (its render finished). The GPU
+/// may hold what it read from it in its caches: what changes at an address it read before
+/// needs `SGXMKIF_CC_INVAL_DATA` with the next kick; with [`CONSISTENT`] pages (as is best)
+/// the system level cache holds none of it.
+pub struct Arena {
+    blocks: [Option<Open>; HEAPS.len()],
+}
+
+impl Arena {
+    /// An arena with `size` bytes (rounded up to pages) in the heap at `heap` for each of
+    /// `sizes`, mapped with `flags`.
+    pub fn new(memory: &mut Memory, sizes: &[(u32, u32)], flags: u32) -> Result<Arena, Error> {
+        let mut blocks = [None; HEAPS.len()];
+        for &(heap, size) in sizes {
+            let index = memory.heap(heap)?;
+            let page = memory.alloc(heap, size, PAGE_SIZE as u32, flags)?;
+            blocks[index] = Some(Open { page: Buffer { size: size.next_multiple_of(PAGE_SIZE as u32), ..page }, flags, used: 0 });
+        }
+        Ok(Arena { blocks })
+    }
+
+    /// Takes everything back.
+    pub fn reset(&mut self) {
+        for block in self.blocks.iter_mut().flatten() {
+            block.used = 0;
+        }
+    }
+
+    /// Bytes handed out since the last reset, in all its heaps.
+    pub fn used(&self) -> u32 {
+        self.blocks.iter().flatten().map(|b| b.used).sum()
+    }
+}
+
+impl Allocator for Arena {
+    /// From the arena's block in `heap`: [`Error::NoHeap`] if it has none, [`Error::HeapFull`]
+    /// once it is used up. Zeroed.
+    fn alloc(&mut self, heap: u32, size: u32, align: u32, _flags: u32) -> Result<Buffer, Error> {
+        let index = HEAPS.iter().position(|h| h.base == heap).ok_or(Error::NoHeap(heap))?;
+        let block = self.blocks[index].as_mut().ok_or(Error::NoHeap(heap))?;
+        let size = size.max(1);
+        let offset = block.used.next_multiple_of(align.max(4));
+        if offset + size > block.page.size {
+            return Err(Error::HeapFull);
+        }
+        block.used = offset + size;
+        let buffer = Buffer { va: block.page.va + offset, pa: block.page.pa + offset, size };
+        buffer.fill(0);
+        Ok(buffer)
+    }
+}
+
 /// Where a [`Memory`]'s allocation stood ([`Memory::mark`]), to go back to with
 /// [`Memory::release`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

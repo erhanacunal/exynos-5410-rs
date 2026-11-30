@@ -25,14 +25,15 @@
 //!    stored, then the far one in a render of its own that loads it (hidden where the near one
 //!    was, though that one is not drawn again), and the far one without the load (whole).
 //!
-//! 6. Then an animation: a render a frame, each with a scene of its own (the grid textured and
-//!    modulated, turned a little further), built in GPU memory handed back once the frame is
-//!    rendered (`Memory::mark`, `release`), into a render context and target of its own. Each
-//!    frame waits for its own status value asleep in `wfi` (the GPU's interrupt wakes it), a
-//!    few frames are checked as the scenes are. Double buffered: each frame is rendered into
-//!    the buffer not on screen (the framebuffer and a back buffer in turn), then the window is
-//!    flipped to it (`Window::set_buffer`, taken at the next vertical sync) and the CPU sleeps
-//!    until that vertical sync (FIMD1's frame interrupt). Then the context and the target are cleaned up
+//! 6. Then an animation ([`RUNS`]): a render a frame, each with a scene of its own (the grid
+//!    textured and modulated, turned a little further), built in an arena of its own (one for
+//!    each frame in flight), into a render context and target of the animation's own. A frame
+//!    is waited for by its own status value asleep in `wfi` (the GPU's interrupt wakes it); two
+//!    frames checked a run. Runs one frame at a time or two in flight (the next built and
+//!    kicked while the GPU renders the one before), unshown as fast as the GPU goes, with the
+//!    grid once or 16 times a frame, and shown: triple buffered, each finished frame flipped to
+//!    (`Window::set_buffer`, taken at the next vertical sync) while the CPU sleeps until that
+//!    vertical sync (FIMD1's frame interrupt). Then the context and the target are cleaned up
 //!    (`SGXMKIF_CMD_CLEANUP`) and their memory handed back, and the copy is rendered again with
 //!    the first context.
 //!
@@ -51,8 +52,8 @@ use exynos_5410_rs::drivers::s6e8fa0::{self, Brightness, aid};
 use exynos_5410_rs::drivers::mct::{LocalTimer, Mct};
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::sgx::{self, BifFault};
-use exynos_5410_rs::drivers::sgx_mem::{self, Buffer, Memory, Packed};
-use exynos_5410_rs::drivers::sgx_mmu::{self, GENERAL_HEAP, Mmu};
+use exynos_5410_rs::drivers::sgx_mem::{self, Arena, Buffer, Memory, Packed};
+use exynos_5410_rs::drivers::sgx_mmu::{self, GENERAL_HEAP, Mmu, PDS_PIXEL_HEAP, PDS_VERTEX_HEAP};
 use exynos_5410_rs::drivers::sgx_render::{self, DepthBuffer, DepthPass, Output, Programs, RenderContext, RenderTarget, Scene, Status, Surface};
 use exynos_5410_rs::drivers::sgx_uk::{self, Blobs, Microkernel};
 use exynos_5410_rs::drivers::sgx_render::Mesh;
@@ -91,11 +92,12 @@ static BLOBS: Blobs<'static> = Blobs {
 /// `g_pui32PDSPixelEvent` from `libsrv_um.so`.
 static PIXEL_EVENT: &[u8] = blob!("g_pui32PDSPixelEvent");
 
-/// DRAM for the GPU: 32 MiB at 0x58000000, clear of this image (0x40008000, 4 MiB), the stock
+/// DRAM for the GPU: 64 MiB at 0x58000000, clear of this image (0x40008000, 4 MiB), the stock
 /// `sec_log` (0x46000000), `uart_boot`'s load address (0x50000000) and the bootloader's
-/// framebuffer (0x67000000). The source surface takes 8 MiB, the depth buffer 8.4.
+/// framebuffer (0x67000000). The source surface takes 8 MiB, the depth buffer 8.4, the
+/// animation's two back buffers 16.6 and its parameter buffer 4.
 const GPU_MEMORY: u32 = 0x5800_0000;
-const GPU_MEMORY_SIZE: u32 = 32 << 20;
+const GPU_MEMORY_SIZE: u32 = 64 << 20;
 
 /// GPU interrupts taken, the events of the last one, and those with nothing to clear.
 static GPU_IRQS: AtomicU32 = AtomicU32::new(0);
@@ -272,7 +274,7 @@ fn main(_args: BootArgs) -> ! {
         t.screen_x_max,
         t.screen_y_max,
         gpu.target.rt_data_set.va,
-        gpu.target.details.va
+        gpu.target.details[0].va
     );
     println!(
         "  VDM stream {:#010x}, pixel event {:#010x}, background {:#010x}, spec object {:#010x} {:#010x} {:#010x}",
@@ -452,214 +454,103 @@ fn draw_source(gpu: &Gpu) {
     mmu::clean_dcache_range(gpu.source.pa as usize, gpu.source.size as usize);
 }
 
-/// Frames the animation renders: one turn of the grid.
+/// Frames each animation run renders: one turn of the grid.
 const FRAMES: u32 = 240;
-/// The frames of it that are checked against the reference rasteriser (a check takes a
-/// second or two, so not every one).
-const CHECKED: [u32; 4] = [0, 1, FRAMES / 3, FRAMES - 1];
+/// The frames of a run that are checked against the reference rasteriser (a check takes a
+/// second or so, so not every one).
+const CHECKED: [u32; 2] = [1, FRAMES - 1];
+/// The most frames in flight: one for each of the target's RT data.
+const MAX_IN_FLIGHT: usize = sgx_render::RT_DATA;
 
-/// A render a frame, each frame's scene built anew in GPU memory handed back after it, into a
-/// context and a target of the animation's own, which are cleaned up and handed back at the
-/// end; then the copy rendered with the first context, to show it is untouched.
+/// One run of the animation.
+#[derive(Clone, Copy)]
+struct Run {
+    name: &'static str,
+    /// Frames kicked and not yet finished at most: 1, each waited for before the next is
+    /// built; 2, the next built and kicked while the GPU renders the one before.
+    in_flight: usize,
+    /// Shown: each finished frame flipped to at the vertical sync (the framebuffer and the two
+    /// back buffers in turn). Otherwise rendered into the back buffers as fast as the GPU goes,
+    /// never shown.
+    shown: bool,
+    /// How many times each frame draws the grid (one mesh each, all the same): more work for
+    /// the TA, each triangle binned again; the ISP's hidden surface removal leaves the pixel
+    /// work the same.
+    layers: usize,
+}
+
+const RUNS: [Run; 5] = [
+    Run { name: "one frame at a time, as fast as the GPU goes", in_flight: 1, shown: false, layers: 1 },
+    Run { name: "two frames in flight, as fast as the GPU goes", in_flight: 2, shown: false, layers: 1 },
+    Run { name: "the grid 16 times a frame, one frame at a time", in_flight: 1, shown: false, layers: 16 },
+    Run { name: "the grid 16 times a frame, two frames in flight", in_flight: 2, shown: false, layers: 16 },
+    Run { name: "shown, triple buffered, two frames in flight", in_flight: 2, shown: true, layers: 1 },
+];
+
+/// The animation's parameter buffer: room for two frames of 16 grids in flight at once.
+const ANIMATION_PB: u32 = 4 << 20;
+
+/// What a frame owns, in each of two arenas (one a frame in flight): its vertices, indices,
+/// uniforms and VDM stream; its MTE states and the PDS programs that name them; a texture's
+/// secondary program. Enough for [`sgx_render::MAX_MESHES`] grids.
+const ARENA: [(u32, u32); 3] = [(GENERAL_HEAP, 64 << 10), (PDS_VERTEX_HEAP, 16 << 10), (PDS_PIXEL_HEAP, 8 << 10)];
+
+/// What every run shares: the animation's own context and target, two back buffers, an output
+/// for each buffer, an arena for each frame in flight.
+struct Animation {
+    context: RenderContext,
+    target: RenderTarget,
+    /// The two back buffers, then the framebuffer.
+    buffers: [Buffer; 3],
+    outputs: [Output; 3],
+    arenas: [Arena; MAX_IN_FLIGHT],
+    source: Surface,
+}
+
+/// The animation's runs ([`RUNS`]), in a context and a target of its own, which are cleaned up
+/// and handed back at the end; then the copy rendered with the first context, to show it is
+/// untouched.
 fn animate(gpu: &Gpu, memory: &mut Memory) {
-    println!("\nanimation: {} frames, a scene each, a render each", FRAMES);
+    println!("\nanimation: {} runs of {} frames, a scene each", RUNS.len(), FRAMES);
     draw_source(gpu);
     let mct = Mct::new();
     let outer = memory.mark();
     let used_before = memory.used();
-    let context = match sgx_render::create_context(memory, sgx_render::PB_SIZE) {
-        Ok(context) => context,
-        Err(error) => {
-            println!("  render context: {:?}", error);
+    let animation = match prepare(gpu, memory) {
+        Ok(animation) => animation,
+        Err(what) => {
+            println!("  {}", what);
             memory.release(outer);
             return;
         }
     };
-    let target = match sgx_render::create_target(memory, &context, gpu.surface.width, gpu.surface.height) {
-        Ok(target) => target,
-        Err(error) => {
-            println!("  render target: {:?}", error);
-            memory.release(outer);
-            return;
-        }
-    };
-    // The back buffer: a second framebuffer of the window's layout, physically contiguous, for
-    // the controller to scan out too; cache consistent, as the first, for what the GPU writes.
-    // Each frame is rendered into the one not on screen, then the window flipped to it.
-    let back = match memory.alloc(GENERAL_HEAP, gpu.destination.size, 0x1000, sgx_mem::CONSISTENT) {
-        Ok(back) => back,
-        Err(error) => {
-            println!("  back buffer: {:?}", error);
-            memory.release(outer);
-            return;
-        }
-    };
-    let buffers = [back, gpu.destination];
-    let source = Surface { va: gpu.source.va, ..gpu.surface };
-    let mut made = [None, None];
-    for (slot, buffer) in made.iter_mut().zip(&buffers) {
-        let surface = Surface { va: buffer.va, ..gpu.surface };
-        match Output::new(memory, &gpu.programs, &target, &source, &surface, PIXEL_EVENT) {
-            Ok(output) => *slot = Some(output),
-            Err(error) => {
-                println!("  output: {:?}", error);
-                memory.release(outer);
-                return;
-            }
-        }
-    }
-    let outputs = made.map(|output| output.expect("made"));
     memory.mmu().sync();
     gpu.uk.owe_cache_control(sgx_uk::CC_INVAL_BIF_PT | sgx_uk::CC_INVAL_BIF_SL);
     println!(
-        "  context {:#010x}, target's RT data set {:#010x}, back buffer at {:#010x}, outputs: {} KiB",
-        context.hw.va,
-        target.rt_data_set.va,
-        back.pa,
+        "  context {:#010x} (PB {} pages), target's RT data set {:#010x}, back buffers at {:#010x} and {:#010x}: {} KiB",
+        animation.context.hw.va,
+        animation.context.pb_pages,
+        animation.target.rt_data_set.va,
+        animation.buffers[0].pa,
+        animation.buffers[1].pa,
         (memory.used() - used_before) / 1024
     );
-    fimd::enable_vsync_interrupt();
-    let vsyncs_before = VSYNCS.load(Ordering::Relaxed);
-    // What the flips did: frames rendered into the buffer on screen (which would tear),
-    // flips not taken by the vertical sync after them, flips waited for in vain; and between
-    // two flips (neither after a checked frame) the vertical syncs and the time.
-    let (mut on_screen, mut late, mut missed) = (0u32, 0u32, 0u32);
-    let mut refreshes = [0u32; 4];
-    let (mut shortest, mut longest, mut intervals, mut interval_us) = (u64::MAX, 0u64, 0u32, 0u64);
-    let mut last_flip: Option<(u64, u32)> = None;
+    let Animation { context, target, buffers, outputs, mut arenas, source } = animation;
 
     let irqs_before = GPU_IRQS.load(Ordering::Relaxed);
-    let ticks_before = TICKS.load(Ordering::Relaxed);
-    let (mut build_us, mut render_us, mut worst_render, mut frame_pages) = (0u64, 0u64, 0u64, 0u32);
-    let mut failed = None;
-    let mut checking_us = 0;
-    let begin = mct.micros();
-    for frame in 0..FRAMES {
-        let mark = memory.mark();
-        let test = scenes::animated(frame, FRAMES);
-        let t0 = mct.micros();
-        // Only what is the frame's own, packed; the code is the program cache's.
-        let packed = &mut Packed::new(memory);
-        let n = (frame % 2) as usize;
-        let built = scenes::with_meshes(&test, &source, |meshes: &[Mesh]| Scene::new(packed, &gpu.programs, &outputs[n], meshes));
-        let scene = match built {
-            Ok(scene) => scene,
-            Err(error) => {
-                println!("  frame {}: scene: {:?}", frame, error);
-                failed = Some(frame);
-                memory.release(mark);
-                break;
-            }
-        };
-        memory.mmu().sync();
-        // The new scene's pages are at the addresses the last one's were: the BIF's page table
-        // and system level caches, and the GPU's data caches, must not keep what was there.
-        gpu.uk.owe_cache_control(sgx_uk::CC_INVAL_BIF_PT | sgx_uk::CC_INVAL_BIF_SL | sgx_uk::CC_INVAL_DATA);
-        build_us += mct.micros() - t0;
-
-        // Each frame its own values, so nothing is reset between them.
-        let ta = 0x7A00_0000 | frame;
-        let done = 0x3D00_0000 | frame;
-        let status = Status { ta: (gpu.status.va, ta), render: (gpu.status.va + 4, done) };
-        if gpu.window.scanning() == buffers[n].pa {
-            on_screen += 1;
-        }
-        if let Err(error) = sgx_render::kick(&gpu.uk, &context, &target, &scene, status, None) {
-            println!("  frame {}: kick: {:?}", frame, error);
-            failed = Some(frame);
-            memory.release(mark);
+    let mut ok = true;
+    for run in RUNS {
+        if !run_frames(gpu, &context, &target, &buffers, &outputs, &mut arenas, &source, run) {
+            ok = false;
             break;
         }
-        match sgx_render::wait(&gpu.status, 4, done, 1_000_000) {
-            Some(us) => {
-                render_us += us;
-                worst_render = worst_render.max(us);
-            }
-            None => {
-                println!("  frame {}: no render status in 1 s (word {:#010x})", frame, gpu.status.read(4));
-                // The GPU may still read the scene: it is not handed back.
-                failed = Some(frame);
-                break;
-            }
-        }
-        if CHECKED.contains(&frame) {
-            let c = mct.micros();
-            mmu::invalidate_dcache_range(buffers[n].pa as usize, buffers[n].size as usize);
-            println!("  frame {} (into {:#010x}):", frame, buffers[n].pa);
-            compare_scene(gpu, &buffers[n], &test, &[], false);
-            checking_us += mct.micros() - c;
-        }
-
-        // The flip: taken at the next vertical sync, after which the other buffer is free.
-        let seen = VSYNCS.load(Ordering::Relaxed);
-        gpu.window.set_buffer(buffers[n].pa);
-        if !wait_vsync(seen, 100_000) {
-            missed += 1;
-        }
-        if gpu.window.scanning() != buffers[n].pa {
-            late += 1;
-        }
-        let (now, count) = (mct.micros(), VSYNCS.load(Ordering::Relaxed));
-        if let Some((at, then)) = last_flip
-            && !CHECKED.contains(&frame)
-            && !CHECKED.contains(&frame.wrapping_sub(1))
-        {
-            refreshes[((count - then) as usize).min(3)] += 1;
-            let us = now - at;
-            (shortest, longest, intervals, interval_us) = (shortest.min(us), longest.max(us), intervals + 1, interval_us + us);
-        }
-        last_flip = Some((now, count));
-        frame_pages = memory.release(mark);
-    }
-    // The window back on the first framebuffer, as the other tests and the keys expect.
-    if gpu.window.scanning() != gpu.destination.pa {
-        let seen = VSYNCS.load(Ordering::Relaxed);
-        gpu.window.set_buffer(gpu.destination.pa);
-        wait_vsync(seen, 100_000);
-    }
-    let vsyncs = VSYNCS.load(Ordering::Relaxed) - vsyncs_before;
-    fimd::disable_vsync_interrupt();
-    let total = (mct.micros() - begin - checking_us).max(1);
-    let rendered = failed.unwrap_or(FRAMES) as u64;
-    if rendered > 0 {
-        println!(
-            "  {} frames in {} ms without the checks: {}.{} frames/s; each built in {} us, rendered in {} us (worst {}), {} pages a frame handed back",
-            rendered,
-            total / 1000,
-            rendered * 1_000_000 / total,
-            rendered * 10_000_000 / total % 10,
-            build_us / rendered,
-            render_us / rendered,
-            worst_render,
-            frame_pages
-        );
     }
     println!(
-        "  flips: {} frames rendered into the buffer on screen, {} flips not taken by the next vertical sync, {} vertical syncs waited for in vain; {} vertical syncs in all",
-        on_screen, late, missed, vsyncs
-    );
-    if intervals > 0 {
-        println!(
-            "  between flips ({} not next to a check): 1 vertical sync {} times, 2 {} times, 3 or more {} times; {} us on average ({} to {}), {}.{} flips/s",
-            intervals,
-            refreshes[1],
-            refreshes[2],
-            refreshes[3],
-            interval_us / intervals as u64,
-            shortest,
-            longest,
-            1_000_000 * intervals as u64 / interval_us,
-            10_000_000 * intervals as u64 / interval_us % 10
-        );
-    }
-    println!("  the window scans {:#010x} again", gpu.window.scanning());
-    println!(
-        "  GPU interrupts {}, timer ticks {} meanwhile; complete count {}",
+        "\n  GPU interrupts {} in all the runs; complete count {}",
         GPU_IRQS.load(Ordering::Relaxed) - irqs_before,
-        TICKS.load(Ordering::Relaxed) - ticks_before,
         target.complete_count()
     );
-    if failed.is_some() {
+    if !ok {
         println!("  the animation's context and target are left as they are");
         report(gpu);
         return;
@@ -686,6 +577,250 @@ fn animate(gpu: &Gpu, memory: &mut Memory) {
 
     println!("\nthe copy again, with the first context:");
     render(gpu, &gpu.scene, None, compare);
+}
+
+/// The animation's context, target, buffers, outputs and arenas.
+fn prepare(gpu: &Gpu, memory: &mut Memory) -> Result<Animation, &'static str> {
+    let context = sgx_render::create_context(memory, ANIMATION_PB).map_err(|_| "render context")?;
+    let target = sgx_render::create_target(memory, &context, gpu.surface.width, gpu.surface.height).map_err(|_| "render target")?;
+    // The back buffers: framebuffers of the window's layout, physically contiguous, for the
+    // controller to scan out too; cache consistent, as the first, for what the GPU writes.
+    let size = gpu.destination.size;
+    let back = memory.alloc(GENERAL_HEAP, size, 0x1000, sgx_mem::CONSISTENT).map_err(|_| "back buffer")?;
+    let other = memory.alloc(GENERAL_HEAP, size, 0x1000, sgx_mem::CONSISTENT).map_err(|_| "back buffer")?;
+    let buffers = [back, other, gpu.destination];
+    let source = Surface { va: gpu.source.va, ..gpu.surface };
+    let mut outputs = [None, None, None];
+    for (slot, buffer) in outputs.iter_mut().zip(&buffers) {
+        let surface = Surface { va: buffer.va, ..gpu.surface };
+        *slot = Some(Output::new(memory, &gpu.programs, &target, &source, &surface, PIXEL_EVENT).map_err(|_| "output")?);
+    }
+    let outputs = outputs.map(|output| output.expect("made"));
+    // Cache consistent: an arena's pages are used again and again, which the GPU's system level
+    // cache must not keep old lines of.
+    let first = Arena::new(memory, &ARENA, sgx_mem::CONSISTENT).map_err(|_| "arena")?;
+    let second = Arena::new(memory, &ARENA, sgx_mem::CONSISTENT).map_err(|_| "arena")?;
+    Ok(Animation { context, target, buffers, outputs, arenas: [first, second], source })
+}
+
+/// The status words of frame slot `slot`: the TA's and the render's (the status buffer has a
+/// pair for each frame in flight).
+fn status_of(gpu: &Gpu, slot: usize) -> (u32, u32) {
+    let at = gpu.status.va + 8 * slot as u32;
+    (at, at + 4)
+}
+
+/// One run: [`FRAMES`] frames, each built into an arena of its own and kicked; with
+/// `in_flight` 2 the next is built and kicked before the one before is waited for. A frame is
+/// retired (waited for, checked if it is one of [`CHECKED`], shown if the run shows, its arena
+/// reset) before the frame that takes its arena is built. Returns whether it went through.
+#[allow(clippy::too_many_arguments)]
+fn run_frames(
+    gpu: &Gpu,
+    context: &RenderContext,
+    target: &RenderTarget,
+    buffers: &[Buffer; 3],
+    outputs: &[Output; 3],
+    arenas: &mut [Arena; MAX_IN_FLIGHT],
+    source: &Surface,
+    run: Run,
+) -> bool {
+    println!("\n{}:", run.name);
+    let mct = Mct::new();
+    // Shown: the back buffers and the framebuffer in turn, frame 0 into a back buffer (the
+    // framebuffer is on screen). Not shown: the back buffers only.
+    let buffer_count = if run.shown { 3 } else { 2 };
+    if run.shown {
+        fimd::enable_vsync_interrupt();
+    }
+    let vsyncs_before = VSYNCS.load(Ordering::Relaxed);
+    let (mut on_screen, mut late, mut missed) = (0u32, 0u32, 0u32);
+    let mut refreshes = [0u32; 4];
+    let mut flip_interval = Interval::new();
+    let mut done_interval = Interval::new();
+    let (mut build_us, mut most_in_flight, mut busy, mut checking_us, mut most_used) = (0u64, 0u32, 0u32, 0u64, 0u32);
+    let mut failed = None;
+    let begin = mct.micros();
+
+    'frames: for frame in 0..FRAMES + run.in_flight as u32 {
+        // Retire the frame whose arena and status words this one takes.
+        if let Some(old) = frame.checked_sub(run.in_flight as u32) {
+            let slot = old as usize % run.in_flight;
+            let buffer = &buffers[old as usize % buffer_count];
+            let (_, render_word) = status_of(gpu, slot);
+            let done = 0x3D00_0000 | old;
+            if sgx_render::wait(&gpu.status, render_word - gpu.status.va, done, 1_000_000).is_none() {
+                println!("  frame {}: no render status in 1 s (word {:#010x})", old, gpu.status.read(render_word - gpu.status.va));
+                failed = Some(old);
+                break 'frames;
+            }
+            let checked = CHECKED.contains(&old);
+            if !CHECKED.contains(&old.wrapping_sub(1)) && !checked {
+                done_interval.mark(mct.micros(), old > 0);
+            } else {
+                done_interval.restart(mct.micros());
+            }
+            if checked {
+                let c = mct.micros();
+                mmu::invalidate_dcache_range(buffer.pa as usize, buffer.size as usize);
+                println!("  frame {} (into {:#010x}):", old, buffer.pa);
+                compare_scene(gpu, buffer, &scenes::animated(old, FRAMES), &[], false);
+                checking_us += mct.micros() - c;
+            }
+            if run.shown {
+                // The flip, taken at the next vertical sync; after it the buffer three frames
+                // back is off screen and free.
+                let seen = VSYNCS.load(Ordering::Relaxed);
+                gpu.window.set_buffer(buffer.pa);
+                if !wait_vsync(seen, 100_000) {
+                    missed += 1;
+                }
+                if gpu.window.scanning() != buffer.pa {
+                    late += 1;
+                }
+                let (now, count) = (mct.micros(), VSYNCS.load(Ordering::Relaxed));
+                if flip_interval.mark(now, old > 0 && !checked && !CHECKED.contains(&old.wrapping_sub(1))) {
+                    refreshes[((count - flip_interval.last_count) as usize).min(3)] += 1;
+                }
+                flip_interval.last_count = count;
+            }
+            most_used = most_used.max(arenas[slot].used());
+            arenas[slot].reset();
+        }
+        if frame >= FRAMES {
+            continue;
+        }
+
+        // Build and kick this one.
+        let slot = frame as usize % run.in_flight;
+        let b = frame as usize % buffer_count;
+        let t0 = mct.micros();
+        let test = scenes::animated(frame, FRAMES);
+        let arena = &mut arenas[slot];
+        let built = scenes::with_meshes(&test, source, |meshes: &[Mesh]| {
+            let layered = [meshes[0]; sgx_render::MAX_MESHES];
+            Scene::new(arena, &gpu.programs, &outputs[b], &layered[..run.layers.min(layered.len())])
+        });
+        let scene = match built {
+            Ok(scene) => scene,
+            Err(error) => {
+                println!("  frame {}: scene: {:?}", frame, error);
+                failed = Some(frame);
+                break;
+            }
+        };
+        // The arena's words are at the addresses an earlier frame's were: the GPU's data caches
+        // must not keep what was there (its pages are cache consistent: not in the SLC).
+        gpu.uk.owe_cache_control(sgx_uk::CC_INVAL_DATA);
+        build_us += mct.micros() - t0;
+
+        let (ta_word, render_word) = status_of(gpu, slot);
+        let status = Status { ta: (ta_word, 0x7A00_0000 | frame), render: (render_word, 0x3D00_0000 | frame) };
+        if run.shown && gpu.window.scanning() == buffers[b].pa {
+            on_screen += 1;
+        }
+        let in_flight = target.in_flight();
+        if in_flight > 0 {
+            busy += 1;
+        }
+        most_in_flight = most_in_flight.max(in_flight + 1);
+        if let Err(error) = sgx_render::kick(&gpu.uk, context, target, &scene, status, None) {
+            println!("  frame {}: kick: {:?}", frame, error);
+            failed = Some(frame);
+            break;
+        }
+    }
+    let total = (mct.micros() - begin - checking_us).max(1);
+
+    // The window back on the framebuffer, as the other tests and the keys expect.
+    if run.shown {
+        if gpu.window.scanning() != gpu.destination.pa {
+            let seen = VSYNCS.load(Ordering::Relaxed);
+            gpu.window.set_buffer(gpu.destination.pa);
+            wait_vsync(seen, 100_000);
+        }
+        fimd::disable_vsync_interrupt();
+    }
+    if failed.is_some() {
+        return false;
+    }
+    let frames = FRAMES as u64;
+    println!(
+        "  {} frames in {} ms without the checks: {}.{} frames/s; built in {} us each (arena: {} bytes at most); {} kicked while the GPU had one in flight, at most {} in flight",
+        frames,
+        total / 1000,
+        frames * 1_000_000 / total,
+        frames * 10_000_000 / total % 10,
+        build_us / frames,
+        most_used,
+        busy,
+        most_in_flight
+    );
+    done_interval.print("between two renders' ends");
+    if run.shown {
+        println!(
+            "  flips: {} frames rendered into the buffer on screen, {} flips not taken by the next vertical sync, {} waited for in vain; {} vertical syncs",
+            on_screen,
+            late,
+            missed,
+            VSYNCS.load(Ordering::Relaxed) - vsyncs_before
+        );
+        println!("    vertical syncs between flips: 1 {} times, 2 {} times, 3 or more {} times", refreshes[1], refreshes[2], refreshes[3]);
+        flip_interval.print("between two flips");
+        println!("  the window scans {:#010x} again", gpu.window.scanning());
+    }
+    true
+}
+
+/// Times between events, those next to a check left out.
+struct Interval {
+    last: Option<u64>,
+    last_count: u32,
+    count: u32,
+    sum: u64,
+    shortest: u64,
+    longest: u64,
+}
+
+impl Interval {
+    fn new() -> Self {
+        Interval { last: None, last_count: 0, count: 0, sum: 0, shortest: u64::MAX, longest: 0 }
+    }
+
+    /// An event at `now`; the time since the last counts if `counts`. Returns whether it
+    /// counted.
+    fn mark(&mut self, now: u64, counts: bool) -> bool {
+        let counted = match self.last {
+            Some(at) if counts => {
+                let us = now - at;
+                (self.count, self.sum, self.shortest, self.longest) = (self.count + 1, self.sum + us, self.shortest.min(us), self.longest.max(us));
+                true
+            }
+            _ => false,
+        };
+        self.last = Some(now);
+        counted
+    }
+
+    /// An event at `now` that starts the next interval only.
+    fn restart(&mut self, now: u64) {
+        self.last = Some(now);
+    }
+
+    fn print(&self, what: &str) {
+        if self.count > 0 {
+            println!(
+                "  {} ({} measured): {} us on average ({} to {}), {}.{} a second",
+                what,
+                self.count,
+                self.sum / self.count as u64,
+                self.shortest,
+                self.longest,
+                1_000_000 * self.count as u64 / self.sum,
+                10_000_000 * self.count as u64 / self.sum % 10
+            );
+        }
+    }
 }
 
 /// Draws the pattern into the source, clears the framebuffer to [`CLEAR`], kicks `scene` with
@@ -947,10 +1082,10 @@ fn report(gpu: &Gpu) {
         "PB: free list HT {:#010x}, alloc pages {}; render details: render flags {:#x}, TE state {:#x} {:#x} {:#x}",
         gpu.context.pb_desc.read(0x18),
         gpu.context.pb_desc.read(0x14),
-        gpu.target.details.read(0x108),
-        gpu.target.details.read(0x14C),
-        gpu.target.details.read(0x150),
-        gpu.target.details.read(0x154)
+        gpu.target.last_details().read(0x108),
+        gpu.target.last_details().read(0x14C),
+        gpu.target.last_details().read(0x150),
+        gpu.target.last_details().read(0x154)
     );
     for (name, core) in [("master", None), ("core 0", Some(0)), ("core 1", Some(1)), ("core 2", Some(2))] {
         if let Some(fault) = BifFault::read(core)

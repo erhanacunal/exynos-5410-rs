@@ -872,3 +872,51 @@ measurable. Over the 240 frames:
 
 The checked frames (0, 1, 80, 239), into both buffers, pixel exact as before. Afterwards the
 window is flipped back to the bootloader's framebuffer for the other tests.
+
+## Two frames in flight
+
+One frame at a time, the GPU waits while the CPU builds the next frame, and the next TA waits
+for the last 3D pass. With two in flight, frame n + 1 is built and kicked while frame n
+renders, so that its TA runs beside n's 3D pass. What a render uses while it is in flight
+must then be its own:
+
+- RT data: the target's two, taken in turn by `kick` (they always were). So at most two in
+  flight: `RenderTarget::in_flight` (the pending count less `ui32CompleteCount`), and `kick`
+  answers `Error::Busy` to a third.
+- Render details: `kick` writes the 3D registers into the render details the command names;
+  with one set, the next kick rewrote those of the render in flight. `SGXAddRenderTarget`
+  makes three sets, each with its lock, and so does `create_target` now, used in turn.
+- Status words: a pair for each frame in flight (the render word of n + 1 would overwrite
+  n's before it is seen).
+- Frame memory: `Memory::mark`/`release` is a stack, which two frames done in order but
+  allocated interleaved do not fit. `sgx_mem::Arena`: a fixed block in each of some heaps
+  (here 64 KiB general, 16 KiB PDS vertex, 8 KiB PDS pixel), handed out upwards and reset at
+  once when its frame is done; one for each frame in flight. Nothing is mapped or unmapped a
+  frame, so no BIF page table invalidation; the pages are cache consistent, so the system
+  level cache keeps none of an earlier frame's words (an SLC invalidation with a render in
+  flight could drop what its TA wrote to the parameter buffer); `INVAL_DATA` with each kick
+  for the GPU's own caches.
+- The parameter buffer holds both frames at once: the animation's context takes 4 MiB.
+
+The test retires frame n − k (k frames in flight) before building frame n into the arena it
+frees: waits for its render, checks it if it is a checked frame, flips to it if the run is
+shown, resets its arena. Shown, three buffers are needed: frame n's buffer is the one frame
+n − 3 used, off screen once the flip to n − 2 is taken, which retiring n − 2 waits for.
+
+Measured, 240 frames a run (frames 1 and 239 of each checked, pixel exact; times without the
+checks):
+
+| Run | Frames/s | Between two renders' ends | Built in |
+|---|---|---|---|
+| one at a time, unshown | 206.9 | 4843 µs | 55 µs |
+| two in flight, unshown | 223.7 | 4496 µs | 50 µs |
+| the grid 16 times, one at a time | 178.8 | 5604 µs | 369 µs |
+| the grid 16 times, two in flight | 201.5 | 4991 µs | 398 µs |
+| shown, triple buffered, two in flight | 59.9 | 16681 µs | 50 µs |
+
+Two in flight gain 8 % with one grid and 13 % with 16, where the TA has more to do (each
+triangle binned again; the ISP's hidden surface removal keeps the pixel work as with one).
+Already one at a time is faster than before (195.9): no pages mapped, unmapped and zeroed a
+frame. Shown, every flip one vertical sync after the last, none into the buffer on screen;
+at 5 ms a frame the second frame in flight is not needed there, it would be for frames
+longer than a refresh.

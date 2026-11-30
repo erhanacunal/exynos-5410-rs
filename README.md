@@ -665,6 +665,15 @@ core 1 started in 269 us
   every interval between flips one vertical sync, 16681 µs (16681 to 16682), 59.9 flips a
   second. Frames 0, 1, 80 and 239 checked in whichever buffer they went to, pixel exact as
   before; the window back on the framebuffer afterwards.
+- Two frames in flight: the next frame built and kicked while the GPU renders the one before,
+  so that its TA runs beside the 3D pass before it. Each render has its own RT data, render
+  details (three a target, used in turn, as `SGXAddRenderTarget` makes them), status words and
+  frame memory (`sgx_mem::Arena`, one for each frame in flight, reset once its frame is done:
+  nothing mapped or unmapped a frame); `kick` refuses a third (`Error::Busy`). Unshown, as
+  fast as the GPU goes: 206.9 frames a second one at a time, 223.7 with two in flight; the
+  grid drawn 16 times a frame, 178.8 against 201.5. Shown and triple buffered (two back
+  buffers and the framebuffer): every flip one vertical sync after the last, 59.9 a second,
+  none into the buffer on screen. Frames 1 and 239 of each of the five runs pixel exact.
 - The assembler (`exynos_5410_usse`, on the host, no phone): 33 instructions (`mov`, `limm`,
   `vmad`, the two-source vector ones, `vrcp`/`vrsq`/`vlog`/`vexp`, `vpcku8f32`, `vpckf32u8`, the texture
   samples `smp1d/2d/3d` with their bias, replace and gradient forms and F16/C10 coordinates,

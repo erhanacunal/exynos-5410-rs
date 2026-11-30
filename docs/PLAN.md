@@ -151,7 +151,9 @@ GPUs took teams years). Phases, each a stopping point:
   `Output`, `sgx_mem::Packed`): a frame built in 108 µs and 4 pages, 195.9 frames a second
   (README). No tearing: a back buffer, the window flipped at the vertical sync
   (`Window::set_buffer`, FIMD1's frame interrupt): every flip one vertical sync apart, 59.9
-  frames a second, never a render into the buffer on screen (README).
+  frames a second, never a render into the buffer on screen (README). Two frames in flight
+  (render details a render, `sgx_mem::Arena` a frame): 223.7 frames a second against 206.9
+  unshown, 201.5 against 178.8 with the grid 16 times; shown triple buffered at 59.9 (README).
 - **G3: a usable 3D path.** Only if G2 succeeds.
 
 **Our own shader compiler**, in steps, each usable on its own:
@@ -173,9 +175,9 @@ GPUs took teams years). Phases, each a stopping point:
 
 ## Open items, smaller
 
-- GPU render: frames overlapped (build frame n + 1 while n renders or waits for the vertical
-  sync, the two RT data in turn, so two marks alive). Not needed at 60 Hz for this scene (5 ms
-  of 16.7), only for heavier ones.
+- GPU render: the render itself (5 ms for 1080 x 1920) is now almost all of a frame. Where it
+  goes (the background object's copy of the whole source, the three cores' split) is the
+  next thing to measure before G3.
 
 - The vibration motor's pulses wait in a busy loop, and each on or off costs about 2.5 ms of
   bit-banged I2C. For the UI: stop it from a timer interrupt instead, and keep `LSCNFG` cached

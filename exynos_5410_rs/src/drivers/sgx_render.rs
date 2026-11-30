@@ -53,6 +53,9 @@ pub enum Error {
     Size,
     /// More meshes in a scene than [`MAX_MESHES`].
     TooManyMeshes,
+    /// The target has [`RT_DATA`] renders in flight already: wait for the oldest first
+    /// ([`RenderTarget::in_flight`]).
+    Busy,
     /// A mesh whose indices are not whole triangles, are none or more than [`MAX_INDICES`], or
     /// name a vertex it does not have.
     Indices,
@@ -224,6 +227,9 @@ pub fn create_context(memory: &mut Memory, pb_size: u32) -> Result<RenderContext
 
 /// RT data in a set: `ui32RendersPerFrame` (1) × 2, used in turn.
 pub const RT_DATA: usize = 2;
+/// Render details a target has, used in turn (`SGXAddRenderTarget` makes 3 sets, each with its
+/// lock and device sync list).
+pub const RENDER_DETAILS: usize = 3;
 /// `SGXMKIF_HWRTDATA`.
 const HWRTDATA_SIZE: u32 = 0x74;
 
@@ -307,8 +313,9 @@ pub struct RenderTarget {
     pub rt_data_set: Buffer,
     /// The count of renders kicked (`sPendingCountDevAddr`).
     pub pending: Buffer,
-    /// `SGXMKIF_HWRENDERDETAILS`.
-    pub details: Buffer,
+    /// `SGXMKIF_HWRENDERDETAILS`, [`RENDER_DETAILS`] of them used in turn, so that a kick does
+    /// not rewrite the 3D registers of a render still in flight.
+    pub details: [Buffer; RENDER_DETAILS],
     /// Region headers, per RT data and core.
     pub regions: [[Buffer; 3]; RT_DATA],
     /// Tail pointers, per core.
@@ -337,6 +344,17 @@ impl RenderTarget {
     pub fn complete_count(&self) -> u32 {
         self.rt_data_set.read(0x04)
     }
+
+    /// Renders kicked and not finished: the pending count less the complete count. [`kick`]
+    /// takes at most [`RT_DATA`] (one an RT data).
+    pub fn in_flight(&self) -> u32 {
+        self.pending.read(0).wrapping_sub(self.complete_count())
+    }
+
+    /// The render details of the last render kicked.
+    pub fn last_details(&self) -> &Buffer {
+        &self.details[(self.frame.get() as usize + RENDER_DETAILS - 1) % RENDER_DETAILS]
+    }
 }
 
 /// `SGXAddRenderTarget` and `SetupRTDataSet` for a `width` × `height` surface rendered with
@@ -348,25 +366,31 @@ pub fn create_target(memory: &mut Memory, context: &RenderContext, width: u32, h
     let tiling = Tiling::new(width, height);
     let (m, tx, ty) = (tiling.macro_tiles, tiling.mtile_x, tiling.mtile_y);
 
-    // The render details, and the lock that goes with them.
-    let details = memory.alloc(KERNEL_DATA_HEAP, 0x49C, 0x20, sgx_mem::CONSISTENT)?;
-    let lock = memory.alloc(SYNC_HEAP, 8, 4, sgx_mem::CONSISTENT)?;
-    details.write(0x104, lock.va); // sAccessDevAddr
+    // The render details, each with the lock that goes with it.
+    let first = memory.alloc(KERNEL_DATA_HEAP, 0x49C, 0x20, sgx_mem::CONSISTENT)?;
+    let mut details = [first; RENDER_DETAILS];
+    for (i, slot) in details.iter_mut().enumerate() {
+        if i > 0 {
+            *slot = memory.alloc(KERNEL_DATA_HEAP, 0x49C, 0x20, sgx_mem::CONSISTENT)?;
+        }
+        let lock = memory.alloc(SYNC_HEAP, 8, 4, sgx_mem::CONSISTENT)?;
+        slot.write(0x104, lock.va); // sAccessDevAddr
+    }
 
     let pending = memory.alloc(KERNEL_DATA_HEAP, 4, 0x20, sgx_mem::KERNEL)?;
     let set = memory.alloc(KERNEL_DATA_HEAP, RT_DATA as u32 * HWRTDATA_SIZE + 0x18, 0x20, sgx_mem::KERNEL)?;
 
     let power = tiling.width().max(m * ty).next_power_of_two();
     let tail_size = power * power * 8;
-    let mut tails = [details; 3];
+    let mut tails = [first; 3];
     for tail in &mut tails {
         *tail = memory.alloc(TA_DATA_HEAP, tail_size, 0x40, sgx_mem::PLAIN)?;
     }
-    let mut controls = [details; 3];
+    let mut controls = [first; 3];
     for control in &mut controls {
         *control = memory.alloc(TA_DATA_HEAP, 0x80, 0x10, sgx_mem::PLAIN)?;
     }
-    let mut otpms = [details; 3];
+    let mut otpms = [first; 3];
     for otpm in &mut otpms {
         *otpm = memory.alloc(TA_DATA_HEAP, 0x90, 0x100, sgx_mem::PLAIN)?;
     }
@@ -397,7 +421,7 @@ pub fn create_target(memory: &mut Memory, context: &RenderContext, width: u32, h
     set.write(0x14, RT_DATA as u32); // ui32NumRTData
 
     let region_size = (m * ty * tiling.width() * 12 + 0x10B) & !0xFF;
-    let mut regions = [[details; 3]; RT_DATA];
+    let mut regions = [[first; 3]; RT_DATA];
     for (n, cores) in regions.iter_mut().enumerate() {
         for region in cores.iter_mut() {
             *region = memory.alloc(TA_DATA_HEAP, region_size, 0x40, sgx_mem::PLAIN)?;
@@ -1645,6 +1669,11 @@ pub struct Kicked {
 /// `SGXKickTA`, `SGXDoKickKM`: one render of `scene` into `target`, the whole scene in this
 /// one kick. `status` is written by the microkernel at the end of the TA and of the render.
 /// With `depth`, the render loads and stores its depth there (else it keeps it on chip only).
+///
+/// Up to [`RT_DATA`] renders of a target may be in flight: a kick while one renders lets the
+/// TA of the next run beside the 3D pass of the one before, each in its own RT data and
+/// render details. Each must then have its own status words and its own scene memory, kept
+/// until its render is done. With [`RT_DATA`] in flight, [`Error::Busy`].
 pub fn kick(
     uk: &Microkernel,
     context: &RenderContext,
@@ -1657,6 +1686,9 @@ pub fn kick(
     // stencil one): render flag 0x80, without which the microkernel neither loads nor stores
     // (measured: the buffer untouched, ZLSCtl and the bases set alone).
     let k = KICK_FLAGS | if depth.is_some() { 0x8_0000 } else { 0 };
+    if target.in_flight() >= RT_DATA as u32 {
+        return Err(Error::Busy);
+    }
     let n = target.selected.get();
     let next = (n + 1) % RT_DATA;
     target.selected.set(next);
@@ -1664,8 +1696,9 @@ pub fn kick(
     target.frame.set(frame + 1);
     let tiling = &target.tiling;
 
-    // The render details: the 3D registers at the start of a render.
-    let d = &target.details;
+    // The render details: the 3D registers at the start of a render, a set of its own for
+    // each render in flight.
+    let d = &target.details[frame as usize % RENDER_DETAILS];
     // The depth load and store (SGXKickTA): the ZLS requests are made relative to the lowest
     // of the addresses, at 1 MiB; each base register is its address less that, and the
     // stencil's carry 1 for a separate stencil, even with no stencil (address 0).

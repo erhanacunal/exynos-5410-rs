@@ -2,6 +2,9 @@
 //!
 //!     cargo run --release -- asm FILE [--rust NAME]
 //!         assembles FILE: each instruction's words and text, or (--rust) a Rust constant
+//!     cargo run --release -- check FILE
+//!         assembles FILE and has libusc assemble each of its instructions too: the words of
+//!         each, and whether the two agree (a program's exact lines, not random ones)
 //!     cargo run --release -- diff [--count N] [--seed S] [--op NAME] [--show K] [--vectors FILE]
 //!         random instructions, each assembled by exynos_5410_usse and by libusc (the stock
 //!         driver's assembler, `tools/libusc.py` under Unicorn), the words compared; also
@@ -24,6 +27,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
         Some("asm") => cmd_asm(&args[1..]),
+        Some("check") => cmd_check(&args[1..]),
         Some("diff") => cmd_diff(&args[1..]),
         _ => Err(USAGE.into()),
     };
@@ -60,6 +64,33 @@ fn cmd_asm(args: &[String]) -> Result<ExitCode, String> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_check(args: &[String]) -> Result<ExitCode, String> {
+    let path = args.first().ok_or(USAGE)?;
+    let src = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut insts = Vec::new();
+    for (k, line) in src.lines().enumerate() {
+        if let Some(i) = parse(line).map_err(|e| format!("{path}:{}: {e}", k + 1))? {
+            insts.push(i);
+        }
+    }
+    let lowered: Vec<useasm::UseInst> = insts.iter().map(useasm::lower).collect();
+    let theirs = Oracle::start()?.assemble(&lowered)?;
+    let mut bad = 0;
+    for (i, t) in insts.iter().zip(theirs) {
+        let ours = encode(i).map_err(|e| format!("{i}: {e}"))?;
+        let verdict = match t {
+            Ok(w) if w[..] == ours[..] => "same".to_string(),
+            Ok(w) => format!("DIFFER: libusc {:08x} {:08x}", w[0], w[1]),
+            Err(why) => format!("libusc rejects it: {why}"),
+        };
+        if verdict != "same" {
+            bad += 1;
+        }
+        println!("{:08x} {:08x}  {:<48} {verdict}", ours[0], ours[1], i.to_string());
+    }
+    Ok(if bad == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 /// A small, seeded random source (xorshift64*).

@@ -640,32 +640,67 @@ pub struct ColourAffine {
 /// The FPU iterator's single precision result (four floats a colour, not packed bytes).
 const FLOAT_ITERATION: u32 = 0x10_0000;
 
-/// The temporaries [`colour_pixel_code`] uses: r0..r11.
-const COLOUR_TEMPS: u32 = 12;
+/// The temporaries [`colour_pixel_code`] uses: r0..r3.
+const COLOUR_TEMPS: u32 = 4;
 
-/// The core of [`colour_pixel_code`], after the constants: red and green, blue and alpha,
-/// scaled and biased, then packed to bytes over the colour.
+/// The secondary attributes [`colour_pixel_code`] reads: the scale in sa0..sa3, the bias in
+/// sa4..sa7 ([`ColourAffine::uniforms`]).
+const COLOUR_SECONDARIES: u32 = 8;
+
+/// The core of [`colour_pixel_code`]: red and green, blue and alpha, scaled and biased by the
+/// uniforms in the secondary attributes, then packed to bytes over the colour.
 pub const COLOUR_PIXEL_CORE: &str = "
-    vmad.skipinv r8.xy, pa0, r0, r4
-    vmad.skipinv r10.xy, pa2, r2, r6
-    vpcku8f32.skipinv.scale pa0, r8, r10, xyzw
+    vmad.skipinv r0.xy, pa0, sa0, sa4
+    vmad.skipinv r2.xy, pa2, sa2, sa6
+    vpcku8f32.skipinv.scale pa0, r0, r2, xyzw
 ";
 
-/// The pixel program of a [`Triangle`] with a colour transform, assembled by [`usse`]. The
-/// FPU iterator leaves the colour as four floats in pa0..pa3:
+impl ColourAffine {
+    /// The secondary attributes [`colour_pixel_code`] reads: scale, then bias.
+    pub fn uniforms(&self) -> [u32; COLOUR_SECONDARIES as usize] {
+        let mut words = [0; COLOUR_SECONDARIES as usize];
+        for (w, v) in words.iter_mut().zip(self.scale.iter().chain(self.bias.iter())) {
+            *w = v.to_bits();
+        }
+        words
+    }
+}
+
+/// The pixel program of a [`Triangle`] with a colour transform, assembled by [`usse`]: the same
+/// code for any transform, whose values the secondary program loads
+/// ([`ColourAffine::uniforms`], [`uniform_program`]). The FPU iterator leaves the colour as
+/// four floats in pa0..pa3:
 ///
-///     limm r0..r3, scale; limm r4..r7, bias
+///     phas
 ///     COLOUR_PIXEL_CORE                          the transform and the pack
 ///     mov o0, pa0                                the clear's, which ends the program
-pub fn colour_pixel_code(c: &ColourAffine) -> [u32; 26] {
-    let mut code = [0; 26];
-    code[..2].copy_from_slice(&CLEAR_PIXEL_CODE[..2]);
-    for (i, v) in c.scale.iter().chain(c.bias.iter()).enumerate() {
-        code[2 + 2 * i..4 + 2 * i].copy_from_slice(&limm_f32(i as u32, *v));
-    }
-    assemble_into(COLOUR_PIXEL_CORE, &mut code[18..24]);
-    code[24..].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
+pub fn colour_pixel_code() -> [u32; 10] {
+    let mut code = [0; 10];
+    code[..2].copy_from_slice(&PHAS);
+    assemble_into(COLOUR_PIXEL_CORE, &mut code[2..8]);
+    code[8..].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
     code
+}
+
+/// The most words [`uniform_program`] loads: one DMA burst (`EncodeDmaBurst`).
+pub const MAX_UNIFORMS: usize = 256;
+
+/// The PDS program that loads uniforms into the secondary attributes, as `libGLESv2`'s
+/// `WritePDSUSEShaderSAProgram` has `PDSGeneratePixelShaderSAProgram` make it (for vertex and
+/// pixel programs alike; run under an emulator): one DMA burst of the words at `values`
+/// (`count` of them, at most [`MAX_UNIFORMS`]) to sa0 up, then the dummy USSE program `dummy`
+/// (its task control word) started. The same words as the MTE state copy; what a burst lands
+/// in, primary or secondary attributes, is the kind of program it runs as. 32 bytes of data.
+fn uniform_program(values: u32, count: u32, dummy: u32) -> [u32; 11] {
+    [values, count - 1, 0, 0, dummy, 0, 0, 0, 0x0701_8113, 0x0704_01A5, 0xAF00_0000]
+}
+
+/// The uniforms `words` in GPU memory and the PDS program in `heap` that loads them
+/// ([`uniform_program`]), with its data size in bytes.
+fn uniforms(memory: &mut Memory, heap: u32, words: &[u32], dummy: u32) -> Result<(Buffer, u32), Error> {
+    let values = memory.alloc_words(GENERAL_HEAP, words, 16, sgx_mem::PLAIN)?;
+    let program = uniform_program(values.va, words.len() as u32, dummy);
+    Ok((memory.alloc_words(heap, &program, 16, sgx_mem::PLAIN)?, 32))
 }
 
 /// The temporaries [`TEXTURE_PIXEL_CORE`] uses: none, the texel goes back over the
@@ -706,12 +741,6 @@ fn texture_secondary_program(code: u32, words: &[u32; 4]) -> ([u32; 18], u32) {
         0x0700_01A5, 0x0705_81A6, 0x0760_1B06, 0x0709_81A6, 0x0760_2B06, 0xAF00_0000,
     ];
     (program, 48)
-}
-
-/// `limm.skipinv r<n>, #v`.
-fn limm_f32(n: u32, v: f32) -> [u32; 2] {
-    let i = usse::Inst::new(usse::Op::Limm, &[usse::Operand::r(n), usse::Operand::imm(v.to_bits())]);
-    usse::encode(&i.with(usse::Mods::SKIPINV)).expect("limm of a temporary")
 }
 
 /// Assembles `src`, which must fill `out` exactly (the programs here are constant text, the
@@ -756,36 +785,41 @@ impl Affine {
     }
 }
 
-/// The temporaries [`transform_vertex_code`] uses: r0..r7.
-const TRANSFORM_TEMPS: u32 = 8;
+/// The temporaries [`transform_vertex_code`] uses: r0, r1.
+const TRANSFORM_TEMPS: u32 = 2;
 
-/// The core of [`transform_vertex_code`], after the constants: column 0 · x + offset,
-/// column 1 · y + that, z passed through.
+/// The core of [`transform_vertex_code`]: column 0 · x + offset, column 1 · y + that, z passed
+/// through; the columns and the offset are uniforms in the secondary attributes, pairs for the
+/// x and y lanes ([`Affine::uniforms`]). (`vmad`'s first source takes only temporaries and
+/// primary attributes, so the position is that one, its lane chosen by the swizzle.)
 pub const TRANSFORM_VERTEX_CORE: &str = "
-    vmad.skipinv r6.xy, r0, pa0.xxxx, r4
-    vmad.skipinv o0.xy, r2, pa0.yyyy, r6
+    vmad.skipinv r0.xy, pa0.xxxx, sa0, sa4
+    vmad.skipinv o0.xy, pa0.yyyy, sa2, r0
     mov.skipinv o2, pa2
 ";
 
+impl Affine {
+    /// The secondary attributes [`transform_vertex_code`] reads: column 0 (`xx`, `yx`) in
+    /// sa0, sa1, column 1 (`xy`, `yy`) in sa2, sa3, the offset in sa4, sa5.
+    pub fn uniforms(&self) -> [u32; 6] {
+        [self.xx, self.yx, self.xy, self.yy, self.x, self.y].map(f32::to_bits)
+    }
+}
+
 /// The vertex program of a [`Triangle`] with a transform: the clear's
 /// ([`CLEAR_VERTEX_CODE`]), with the copy of the position replaced by the transform,
-/// assembled by [`usse`]: the matrix columns and the offset as immediates, then two `vmad`s on
-/// the x and y lanes.
+/// assembled by [`usse`]: two `vmad`s on the x and y lanes, the same code for any transform,
+/// whose values the vertex secondary update loads ([`Affine::uniforms`], [`uniform_program`]).
 ///
-///     limm r0, xx; limm r1, yx            column 0
-///     limm r2, xy; limm r3, yy            column 1
-///     limm r4, x;  limm r5, y             offset
+///     phas
 ///     TRANSFORM_VERTEX_CORE
-pub fn transform_vertex_code(t: &Affine) -> [u32; 32] {
-    let mut code = [0; 32];
+///     the rest of the clear's
+pub fn transform_vertex_code() -> [u32; 20] {
+    let mut code = [0; 20];
     code[..2].copy_from_slice(&CLEAR_VERTEX_CODE[..2]);
-    let constants = [t.xx, t.yx, t.xy, t.yy, t.x, t.y];
-    for (i, v) in constants.iter().enumerate() {
-        code[2 + 2 * i..4 + 2 * i].copy_from_slice(&limm_f32(i as u32, *v));
-    }
-    assemble_into(TRANSFORM_VERTEX_CORE, &mut code[14..20]);
+    assemble_into(TRANSFORM_VERTEX_CORE, &mut code[2..8]);
     // The rest of the clear's: o3 = 1.0, the colour unpacked to o4..o7, the emit.
-    code[20..].copy_from_slice(&CLEAR_VERTEX_CODE[4..]);
+    code[8..].copy_from_slice(&CLEAR_VERTEX_CODE[4..]);
     code
 }
 
@@ -985,8 +1019,17 @@ fn pds_state(secondary: &Buffer, secondary_data: u32, primary: &Buffer, primary_
 
 /// The VDM words that draw `mesh`, before the terminate: the MTE state update and the
 /// primitive block (`SendClearPrims`, `WriteMTEStateCopyPrograms`, `SetupStateUpdate`,
-/// `SetupVerticesAndShaderForClear`, `GLES2EmitState`). Returns them and the vertex buffer.
-fn mesh_stream(memory: &mut Memory, mesh: &Mesh, secondary: &Buffer, dummy: u32) -> Result<([u32; 8], Buffer), Error> {
+/// `SetupVerticesAndShaderForClear`, `GLES2EmitState`), and before them the vertex secondary
+/// update that loads the vertex program's uniforms, if it has any. `dummy` and `dummy_vertex`
+/// are the task control words of the dummy pixel and vertex USSE programs a secondary program
+/// starts. Returns the words, how many there are, and the vertex buffer.
+fn mesh_stream(
+    memory: &mut Memory,
+    mesh: &Mesh,
+    secondary: &Buffer,
+    dummy: u32,
+    dummy_vertex: u32,
+) -> Result<([u32; MESH_STREAM_WORDS], usize, Buffer), Error> {
     let code = sgx_mem::PLAIN;
     let index_count = mesh.indices.len();
     if index_count == 0 || index_count % 3 != 0 || index_count > MAX_INDICES || mesh.indices.iter().any(|&i| i as usize >= mesh.vertices.len()) {
@@ -999,12 +1042,17 @@ fn mesh_stream(memory: &mut Memory, mesh: &Mesh, secondary: &Buffer, dummy: u32)
     // With a colour transform, our own program, the colour iterated as four floats.
     // With a texture, the sample: the coordinates iterated as floats like the transformed
     // colour, the TAG state put in by a secondary program of the mesh's own.
+    // With a colour transform, its values as uniforms, loaded by a secondary program of the
+    // mesh's own.
     let mut secondary = *secondary;
     let (mut secondary_data, mut secondaries) = (16, 0);
     if let Some(texture) = &mesh.texture {
         let (program, size) = texture_secondary_program(dummy, &tag_state(texture));
         secondary = memory.alloc_words(PDS_PIXEL_HEAP, &program, 16, code)?;
         (secondary_data, secondaries) = (size, 4);
+    } else if let Some(c) = &mesh.colour {
+        (secondary, secondary_data) = uniforms(memory, PDS_PIXEL_HEAP, &c.uniforms(), dummy)?;
+        secondaries = COLOUR_SECONDARIES;
     }
     let (pixel_use, iterator, temps, primaries) = match (&mesh.texture, &mesh.colour) {
         (Some(_), _) => (
@@ -1013,8 +1061,8 @@ fn mesh_stream(memory: &mut Memory, mesh: &Mesh, secondary: &Buffer, dummy: u32)
             TEXTURE_TEMPS,
             4,
         ),
-        (None, Some(c)) => (
-            memory.alloc_words(PIXEL_USSE_HEAP, &colour_pixel_code(c), 16, code)?,
+        (None, Some(_)) => (
+            memory.alloc_words(PIXEL_USSE_HEAP, &colour_pixel_code(), 16, code)?,
             mesh.shading.iterator() | FLOAT_ITERATION,
             COLOUR_TEMPS,
             4,
@@ -1052,9 +1100,18 @@ fn mesh_stream(memory: &mut Memory, mesh: &Mesh, secondary: &Buffer, dummy: u32)
     // one element of 16 bytes to attribute 0) and starts it (PDSGenerateVertexShaderProgram,
     // run under an emulator).
     // With a transform, our own program; its temporaries go in the task control word
-    // (`(temps + 3) >> 2 << 24`, WritePDSVertexShaderProgramWithVAO).
+    // (`(temps + 3) >> 2 << 24`, WritePDSVertexShaderProgramWithVAO), its uniforms in the
+    // vertex secondary attributes, loaded by a secondary update in the VDM stream before the
+    // primitive block (SetupStateUpdate without an MTE state: 0xe100, the secondaries in
+    // 4-register units).
+    let mut sa_update = None;
     let (vertex_use, temps) = match &mesh.transform {
-        Some(t) => (memory.alloc_words(VERTEX_USSE_HEAP, &transform_vertex_code(t), 16, code)?, TRANSFORM_TEMPS),
+        Some(t) => {
+            let words = t.uniforms();
+            let (program, data) = uniforms(memory, PDS_VERTEX_HEAP, &words, dummy_vertex)?;
+            sa_update = Some([program.va >> 4 | 0x4000_0000, data_size(data) | 0xE100 | (words.len() as u32 + 3) >> 2]);
+            (memory.alloc_words(VERTEX_USSE_HEAP, &transform_vertex_code(), 16, code)?, TRANSFORM_TEMPS)
+        }
         None => (memory.alloc_words(VERTEX_USSE_HEAP, &CLEAR_VERTEX_CODE, 16, code)?, 0),
     };
     let task = vertex_code(&vertex_use) | (temps + 3) >> 2 << 24;
@@ -1065,23 +1122,35 @@ fn mesh_stream(memory: &mut Memory, mesh: &Mesh, secondary: &Buffer, dummy: u32)
         code,
     )?;
 
-    let data_size = |bytes: u32| (bytes >> 4) << 27;
-    Ok((
-        [
-            // State update: the MTE state copy on USE pipe 0, its attributes in 4-word units.
-            copy.va >> 4 | 0x4000_0000,
-            data_size(32) | 0x0202_2200 | (count + 3) >> 2,
-            // Primitive block (GLES2EmitState): the index count, a triangle list (VDM primitive
-            // type 0), 16-bit indices, the vertex PDS program.
-            0x81C0_0000 | index_count as u32,
-            indices.va & !1,
-            0x7000_0000,
-            0x003F_FFFF,
-            vertex.va >> 4 | 0x7000_0000,
-            32 >> 4 | dms_word5(temps),
-        ],
-        vertices,
-    ))
+    let mut stream = [0; MESH_STREAM_WORDS];
+    let mut n = 0;
+    if let Some(update) = sa_update {
+        stream[..2].copy_from_slice(&update);
+        n = 2;
+    }
+    stream[n..n + 8].copy_from_slice(&[
+        // State update: the MTE state copy on USE pipe 0, its attributes in 4-word units.
+        copy.va >> 4 | 0x4000_0000,
+        data_size(32) | 0x0202_2200 | (count + 3) >> 2,
+        // Primitive block (GLES2EmitState): the index count, a triangle list (VDM primitive
+        // type 0), 16-bit indices, the vertex PDS program.
+        0x81C0_0000 | index_count as u32,
+        indices.va & !1,
+        0x7000_0000,
+        0x003F_FFFF,
+        vertex.va >> 4 | 0x7000_0000,
+        32 >> 4 | dms_word5(temps),
+    ]);
+    Ok((stream, n + 8, vertices))
+}
+
+/// The most VDM words [`mesh_stream`] gives a mesh: a vertex secondary update, the MTE state
+/// update, the primitive block.
+const MESH_STREAM_WORDS: usize = 10;
+
+/// A PDS program's data size, in 16-byte units at bit 27 of a VDM state word.
+const fn data_size(bytes: u32) -> u32 {
+    (bytes >> 4) << 27
 }
 
 /// `WritePBEEmitState` for `destination`: e0 to e5, and the sideband word.
@@ -1151,13 +1220,15 @@ impl Scene {
         let dummy_fragment = memory.alloc_words(PIXEL_USSE_HEAP, &NOP_END, 8, code)?;
         let secondary = memory.alloc_words(PDS_PIXEL_HEAP, &[pixel_code(&dummy_fragment), 0, 0, 0, 0x0700_01A5, 0xAF00_0000], 16, code)?;
 
+        let dummy_vertex = memory.alloc_words(VERTEX_USSE_HEAP, &NOP_END, 8, code)?;
+
         // The meshes, each its state update and primitive block, before the terminate.
-        let mut stream = [0; 8 * MAX_MESHES + 11];
+        let mut stream = [0; MESH_STREAM_WORDS * MAX_MESHES + 11];
         let mut len = 0;
         for mesh in meshes {
-            let (words, _) = mesh_stream(memory, mesh, &secondary, pixel_code(&dummy_fragment))?;
-            stream[len..len + words.len()].copy_from_slice(&words);
-            len += words.len();
+            let (words, n, _) = mesh_stream(memory, mesh, &secondary, pixel_code(&dummy_fragment), vertex_code(&dummy_vertex))?;
+            stream[len..len + n].copy_from_slice(&words[..n]);
+            len += n;
         }
 
         // The TA side: secondary attribute update, dummy state, terminate (OutputTerminateState).
@@ -1167,7 +1238,6 @@ impl Scene {
             8,
             code,
         )?;
-        let dummy_vertex = memory.alloc_words(VERTEX_USSE_HEAP, &NOP_END, 8, code)?;
         let sa_update = memory.alloc_words(PDS_VERTEX_HEAP, &[vertex_code(&dummy_vertex), 0, 0, 0, 0x0700_01A5, 0xAF00_0000], 16, code)?;
         let region = target.tiling.screen_y_max | target.tiling.screen_x_max << 16;
         let state_program = |header: u32, region: u32| -> [u32; 16] {
@@ -1185,7 +1255,6 @@ impl Scene {
         let states = memory.alloc_words(PDS_VERTEX_HEAP, &both, 16, code)?;
         let terminate = states.va;
         let dummy = states.va + 64;
-        let data_size = |bytes: u32| (bytes >> 4) << 27;
         let terminate_words = [
                 sa_update.va >> 4 | 0x4000_0000,
                 data_size(16) | 0x0000_E100,

@@ -17,11 +17,12 @@ under Unicorn and changing one thing at a time, and is checked against it contin
 | `tools/libusc.py` | The oracle: `UseAssembleInstruction` for the SGX544 revision 0x73 core description, as a library or a line server (`--serve`). A rejection names the check's address. |
 | `tools/usse_probe.py` | Finds where fields go: changes each flag bit, register number bit, type, argument flag and index of an instruction in turn and prints the bits of the words that change (`--map` compact). |
 | `tools/usse_ops.py` | `USEASM_OP_*`, from the DWARF. |
-| `tools/usse/` | Host tool (its own workspace): `usse asm FILE [--rust NAME]`, and `usse diff`, the differential tester. |
+| `tools/usse/` | Host tool (its own workspace): `usse asm FILE [--rust NAME]`; `usse check FILE`, each line of a program through libusc too; and `usse diff`, the differential tester. |
 
     cargo test -p exynos_5410_usse --target host-tuple
     cd tools/usse; cargo run --release -- diff --count 20000 --seed 7
     cd tools/usse; cargo run --release -- asm program.usse --rust PROGRAM
+    cd tools/usse; cargo run --release -- check program.usse
     python -I tools/usse_probe.py vmul --f1 601 8:0 0:0 688:f 0:0 688:f --map
 
 ## The differential tester

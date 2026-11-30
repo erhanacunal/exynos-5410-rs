@@ -609,6 +609,13 @@ core 1 started in 269 us
   near triangle: every checked pixel right (worst error 1), 6.5 ms a render. The colour is
   iterated at each pixel's top left corner, not its centre (the reference rasteriser off by 3
   where the colour changes 2.7 a pixel, exact at the corner).
+- Uniforms in secondary attributes, as GLES loads them (`WritePDSUSEShaderSAProgram`): the
+  values in GPU memory, a PDS program that DMAs them into the secondaries (for the pixel
+  program, its secondary program; for the vertex program, a secondary update in the VDM stream
+  before its primitive block), and `vmad` reading them in place of the `limm` constants. The
+  vertex transform and the colour transform are now one program each for any values, with 2
+  and 4 temporaries instead of 8 and 12. All 16 scenes as before: every checked pixel right,
+  the same pixel counts, worst error 1.
 - The assembler (`exynos_5410_usse`, on the host, no phone): 32 instructions (`mov`, `limm`,
   `vmad`, the two-source vector ones, `vrcp`/`vrsq`/`vlog`/`vexp`, `vpcku8f32`, the texture
   samples `smp1d/2d/3d` with their bias, replace and gradient forms and F16/C10 coordinates,
@@ -616,7 +623,8 @@ core 1 started in 269 us
   Over 100000 random instructions per check through it and through `libusc`'s assembler:
   every one both accept encodes to the same words, none it accepts is rejected there, and
   each prints and parses back to itself. The two GPU programs above are now assembled from
-  text, to the same words as before.
+  text, to the same words as before. `usse check FILE` has `libusc` assemble each line of a
+  program too (the uniform-reading lines above agree).
 
 `pmic_test`:
 

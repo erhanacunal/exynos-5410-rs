@@ -77,6 +77,17 @@ fn first_programs() {
         words("vmad.skipinv o4.y, r10.wwww, pa6.zzzz, r12.xxxx"),
         [0x80AC_50C6, 0x0080_0101]
     );
+    // vmad with uniforms in the secondary attributes (`usse check`: libusc's words).
+    let uniforms = [
+        ("vmad.skipinv r0.xy, pa0.xxxx, sa0, sa4", [0xF000_0002, 0x0080_9184]),
+        ("vmad.skipinv o0.xy, pa0.yyyy, sa2, r0", [0xC004_0040, 0x0080_9185]),
+        ("vmad.skipinv r0.xy, pa0, sa0, sa4", [0xF000_0002, 0x00A0_9184]),
+        ("vmad.skipinv r2.xy, pa2, sa2, sa6", [0xF040_1043, 0x00A0_9184]),
+        ("vpcku8f32.skipinv.scale pa0, r0, r2, xyzw", [0x001D_8002, 0x4080_0C3E]),
+    ];
+    for (text, w) in uniforms {
+        assert_eq!(words(text), w, "{text}");
+    }
     // vpcku8f32 with the scale.
     assert_eq!(
         words("vpcku8f32.skipinv.scale o0, pa0, pa2, xyzw"),

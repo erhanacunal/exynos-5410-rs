@@ -522,9 +522,9 @@ field at bit 9 is (4*R* + 15) >> 4: 1 for the clear's program, 3 with 8 temporar
 vertex count stays 8 (0x70000000): the core has 0x8c0 attribute registers.
 
 The program (`transform_vertex_code`) is the clear's with the copy of the position replaced
-by a 2D affine transform, before the viewport: the matrix columns and offset by `limm` into
-r0..r5, then `vmad r6.xy, r0, pa0.xxxx, r4` and `vmad o0.xy, r2, pa0.yyyy, r6`, then `mov
-o2, pa2` for z. Measured through the viewport: the Gouraud triangle turned 30° and scaled
+by a 2D affine transform, before the viewport: first the matrix columns and offset by `limm`
+into r0..r5, then `vmad r6.xy, r0, pa0.xxxx, r4` and `vmad o0.xy, r2, pa0.yyyy, r6`, then `mov
+o2, pa2` for z. (Now the constants are uniforms: see "Uniforms" below.) Measured through the viewport: the Gouraud triangle turned 30° and scaled
 0.7, and the intersecting pair (depth less) turned −20° and scaled 0.9 about an off-centre
 point, every checked pixel as the reference rasteriser has them with the transform applied to
 the corners (206678 and 391613 pixels drawn, worst error 1 per channel), 6.5 ms.
@@ -553,9 +553,9 @@ the texture program below. (The first port of this, `((P + T + 3) >> 2) << 27 | 
 came from a run where the emulator's integer division was a stub that returned its
 dividend: bits 22–26 were always 0, 16 pixels a task, which the colour program ran with.)
 
-The program (`colour_pixel_code`): the scale and bias by `limm` into r0..r7, `vmad r8.xy,
+The program (`colour_pixel_code`): first the scale and bias by `limm` into r0..r7, `vmad r8.xy,
 pa0, r0, r4` and `vmad r10.xy, pa2, r2, r6`, `vpcku8f32.scale pa0, r8, r10`, then the clear's
-`mov o0, pa0` (0xa0000000 0x50a50009), which ends it. Measured: the colour through floats
+`mov o0, pa0` (0xa0000000 0x50a50009), which ends it. (Now the scale and bias are uniforms.) Measured: the colour through floats
 unchanged (as the 8-bit path, worst error 1), each channel graded differently together with
 our vertex program's 30° turn, and the intersecting depth pair inverted: every checked pixel
 right, 6.5 ms.
@@ -620,3 +620,36 @@ than (*x* + ½, *y* + ½). With the turned grid, where blue changes 2.7 a pixel,
 centre was off by 3 on 77% of the pixels; at the corner, six printed pixels matched exactly and
 every pixel is within 1. The earlier scenes' colours change at most 2 a pixel, inside the
 check's tolerance, so they never showed it.
+
+## Uniforms
+
+`libGLESv2` keeps a shader's constants out of its code: `WritePDSUSEShaderSAProgram` writes the
+values the patched shader asks for (`psRegConstLoads`: each uniform's float to its secondary
+attribute) into a buffer in GPU memory, and makes a PDS program
+(`PDSGeneratePixelShaderSAProgram`, for vertex and pixel programs alike) that DMAs the buffer
+into the secondary attributes (`EncodeDmaBurst`: address, `(count − 1) | first register << 8`,
+up to 256 words a burst, up to 3 bursts) and starts a USSE program after it: the shader's
+secondary program if it has one, else the dummy (`phas.end`). Run under the emulator, with one
+burst and the dummy:
+
+    data  values, count − 1, 0, 0, U(dummy), 0, 0, 0                         (32 bytes)
+    code  0x07018113 0x070401a5 0xaf000000
+
+the same words as the MTE state copy (whether a burst lands in primary or secondary attributes
+is the kind of program it runs as). Without any values it is the dummy secondary, 16 bytes.
+
+- **Pixel**: the program is the pixel secondary, named by the MTE state's PDS words; the DMS
+  info counts the secondaries (`(count + 31) >> 5` at bit 17, `pixel_dms`).
+- **Vertex**: the program is started by a VDM state update before the primitive block
+  (`SetupStateUpdate` with no MTE state): `program >> 4 | 0x40000000`, `(data size >> 4) << 27
+  | 0xe100 | (count + 3) >> 2`. The terminate stream's first update is this one with the dummy.
+  `CalculateVertexDMSInfo` takes the secondaries only for word 2's vertex count, which stays 8
+  for a few of them.
+
+`vmad` reads a secondary in its second and third sources (its first takes only temporaries and
+primary attributes). Bare metal: the transform as `vmad r0.xy, pa0.xxxx, sa0, sa4`, `vmad
+o0.xy, pa0.yyyy, sa2, r0` (sa0..sa5 the columns and the offset, a pair each), 2 temporaries;
+the colour as `vmad r0.xy, pa0, sa0, sa4`, `vmad r2.xy, pa2, sa2, sa6`, `vpcku8f32.scale pa0,
+r0, r2` (sa0..sa3 the scale, sa4..sa7 the bias), 4 temporaries; each line checked against
+`libusc` (`usse check`). One program each, whatever the values. Measured: all 16 scenes as
+before, every checked pixel right with the same counts (worst error 1), 6.1 to 6.5 ms a render.

@@ -137,6 +137,20 @@ GPUs took teams years). Phases, each a stopping point:
   kept across renders (a depth buffer through `ZLSCtl`, the Z load/store).
 - **G3: a usable 3D path.** Only if G2 succeeds.
 
+**Our own shader compiler**, in steps, each usable on its own:
+
+1. done: the assembler and the differential tester (`exynos_5410_usse`, `tools/usse`,
+   [usse.md](usse.md)): text to words for 22 instructions, every encoding checked against
+   `libusc`'s assembler over random instructions (120000, no difference); the GPU programs
+   assembled from text.
+2. Next, as the work needs them, each through `usse diff`: the `smp` forms for textures (bias,
+   replace, gradient; the data formats), the instruction test and predicates (`setp`),
+   branches and labels, the integer and bitwise instructions, the other packs and unpacks,
+   dual issue; a disassembler (decode by the same tables, checked by round trips).
+3. The compiler: a small shading language (or a Rust embedded one) to these instructions,
+   with register allocation over temporaries and pairs; checked on the phone against the
+   reference rasteriser as the hand-written programs were.
+
 ## Open items, smaller
 
 - GPU render: `sgx_render` builds one scene and reuses it; for animation, a render per frame

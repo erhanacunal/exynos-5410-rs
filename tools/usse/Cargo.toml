@@ -1,0 +1,13 @@
+[package]
+name = "usse"
+version = "0.1.0"
+edition = "2024"
+description = "Host tool for exynos_5410_usse: assembles USSE programs, and checks the assembler against the stock driver's (libusc under Unicorn)"
+license = "MIT"
+publish = false
+
+# Its own workspace: the repository's builds for the phone only.
+[workspace]
+
+[dependencies]
+exynos_5410_usse = { path = "../../exynos_5410_usse" }

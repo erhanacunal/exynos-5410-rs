@@ -1,0 +1,175 @@
+//! An instruction as `libusc`'s assembler takes it: the `USE_INST` its
+//! `UseAssembleInstruction` encodes (the layout and the enumerations are in `libusc`'s DWARF;
+//! the flag bits, which are preprocessor definitions there, were found by probing it). The
+//! differential tester (`tools/usse`) sends this to the stock assembler and compares the
+//! words with [`encode`](crate::encode)'s.
+
+use crate::isa::{Bank, Inst, Mods, Op, Operand, Role};
+
+/// `USE_INST` in short: the opcode, the three flag words, the test word and the arguments
+/// (number, type, flags, index each).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UseInst {
+    pub op: u32,
+    pub flags1: u32,
+    pub flags2: u32,
+    pub flags3: u32,
+    pub test: u32,
+    pub args: [[u32; 4]; 11],
+    pub nargs: usize,
+}
+
+/// `USEASM_OPFLAGS1_*`.
+pub mod flags1 {
+    pub const SKIPINVALID: u32 = 1 << 0;
+    pub const END: u32 = 1 << 2;
+    pub const NOSCHED: u32 = 1 << 3;
+    /// The repeat count, 0..16 (0 and 1 the same but for `smp`).
+    pub const REPEAT_SHIFT: u32 = 4;
+    /// The write mask.
+    pub const MASK_SHIFT: u32 = 9;
+    /// `USEASM_PRED_*`.
+    pub const PRED_SHIFT: u32 = 13;
+    /// Meaning unknown (`.f17`).
+    pub const BIT17: u32 = 1 << 17;
+}
+
+/// `USEASM_OPFLAGS2_*`.
+pub mod flags2 {
+    /// `vpck`'s scale to the integer range.
+    pub const SCALE: u32 = 1 << 8;
+}
+
+/// `USEASM_OPFLAGS3_*` (these are in the DWARF).
+pub mod flags3 {
+    pub const SAMPLEDATA: u32 = 4;
+    pub const SAMPLEINFO: u32 = 8;
+    pub const MINPACK: u32 = 0x1_0000;
+    pub const FREEP: u32 = 0x10_0000;
+}
+
+/// `USEASM_ARGFLAGS_*`.
+pub mod argflags {
+    pub const NEGATE: u32 = 1 << 0;
+    pub const ABSOLUTE: u32 = 1 << 1;
+    /// The component a complex instruction reads.
+    pub const COMP_SHIFT: u32 = 5;
+}
+
+/// `USEASM_REGTYPE_*`.
+pub mod regtype {
+    pub const TEMP: u32 = 0;
+    pub const OUTPUT: u32 = 1;
+    pub const PRIMATTR: u32 = 2;
+    pub const SECATTR: u32 = 3;
+    pub const FPCONSTANT: u32 = 6;
+    pub const IMMEDIATE: u32 = 8;
+    pub const DRC: u32 = 0xA;
+    pub const SWIZZLE: u32 = 0xF;
+    pub const INTSRCSEL: u32 = 0x10;
+}
+
+/// `USEASM_INTSRCSEL_*` a sample's result format takes.
+pub mod intsrcsel {
+    pub const NONE: u32 = 0x15;
+    pub const F32: u32 = 0x4E;
+    pub const F16: u32 = 0x4F;
+}
+
+impl Op {
+    /// `USEASM_OP_*`.
+    pub const fn useasm(self) -> u32 {
+        match self {
+            Op::Mov => 163,
+            Op::Limm => 155,
+            Op::Vmad => 278,
+            Op::Vmul => 279,
+            Op::Vadd => 280,
+            Op::Vfrc => 281,
+            Op::Vmin => 282,
+            Op::Vmax => 283,
+            Op::Vdsx => 284,
+            Op::Vdsy => 285,
+            Op::Vdp => 286,
+            Op::Vrcp => 298,
+            Op::Vrsq => 299,
+            Op::Vlog => 300,
+            Op::Vexp => 301,
+            Op::Vpcku8f32 => 308,
+            Op::Smp1d => 111,
+            Op::Smp2d => 112,
+            Op::Smp3d => 113,
+            Op::Phas => 216,
+            Op::Emitstate => 159,
+            Op::Emitvertex => 160,
+        }
+    }
+}
+
+fn reg(o: &Operand) -> [u32; 4] {
+    let t = match o.bank {
+        Bank::Temp => regtype::TEMP,
+        Bank::Output => regtype::OUTPUT,
+        Bank::Primary => regtype::PRIMATTR,
+        Bank::Secondary => regtype::SECATTR,
+        Bank::Const => regtype::FPCONSTANT,
+        Bank::Imm => regtype::IMMEDIATE,
+        Bank::Drc => regtype::DRC,
+        Bank::Swizzle => regtype::SWIZZLE,
+    };
+    let f = (o.neg as u32) * argflags::NEGATE | (o.abs as u32) * argflags::ABSOLUTE | (o.comp as u32) << argflags::COMP_SHIFT;
+    [o.num, t, f, 0]
+}
+
+/// The `USE_INST` for `i`.
+pub fn lower(i: &Inst) -> UseInst {
+    let mut u = UseInst { op: i.op.useasm(), flags1: 0, flags2: 0, flags3: 0, test: 0, args: [[0; 4]; 11], nargs: 0 };
+    let m = i.mods;
+    let set = |cond: bool, bit: u32| if cond { bit } else { 0 };
+    let mut mask = 0;
+    let push = |u: &mut UseInst, a: [u32; 4]| {
+        u.args[u.nargs] = a;
+        u.nargs += 1;
+    };
+    for (o, role) in i.args.iter().zip(i.op.roles()) {
+        match role {
+            Role::Dest => {
+                mask = o.mask as u32;
+                push(&mut u, reg(o));
+            }
+            Role::VecSrc => {
+                push(&mut u, reg(o));
+                push(&mut u, [o.swizzle.0 as u32, regtype::SWIZZLE, 0, 0]);
+            }
+            _ => push(&mut u, reg(o)),
+        }
+    }
+    if matches!(i.op, Op::Smp1d | Op::Smp2d | Op::Smp3d) {
+        let f = if m.has(Mods::F32) {
+            intsrcsel::F32
+        } else if m.has(Mods::F16) {
+            intsrcsel::F16
+        } else {
+            intsrcsel::NONE
+        };
+        let both = if m.has(Mods::F32) && m.has(Mods::F16) { intsrcsel::F16 + 1 } else { f };
+        push(&mut u, [both, regtype::INTSRCSEL, 0, 0]);
+        // Without a repeat, a sample's mask selects one register.
+        if i.repeat == 0 && mask == 0 {
+            mask = 1;
+        }
+    }
+    u.flags1 = set(m.has(Mods::SKIPINV), flags1::SKIPINVALID)
+        | set(m.has(Mods::END), flags1::END)
+        | set(m.has(Mods::NOSCHED), flags1::NOSCHED)
+        | set(m.has(Mods::F17), flags1::BIT17)
+        | (i.repeat as u32) << flags1::REPEAT_SHIFT
+        | mask << flags1::MASK_SHIFT
+        | i.pred.useasm() << flags1::PRED_SHIFT;
+    u.flags2 = set(m.has(Mods::SCALE), flags2::SCALE);
+    u.flags3 = set(m.has(Mods::DATA), flags3::SAMPLEDATA)
+        | set(m.has(Mods::INFO), flags3::SAMPLEINFO)
+        | set(m.has(Mods::MINPACK), flags3::MINPACK)
+        | set(m.has(Mods::FREEP), flags3::FREEP);
+    u
+}

@@ -1,0 +1,342 @@
+//! The USSE assembler on the host, and its differential tester.
+//!
+//!     cargo run --release -- asm FILE [--rust NAME]
+//!         assembles FILE: each instruction's words and text, or (--rust) a Rust constant
+//!     cargo run --release -- diff [--count N] [--seed S] [--op NAME] [--show K] [--vectors FILE]
+//!         random instructions, each assembled by exynos_5410_usse and by libusc (the stock
+//!         driver's assembler, `tools/libusc.py` under Unicorn), the words compared; also
+//!         that each prints and parses back to itself. --vectors writes the agreed ones as
+//!         `text ; words` lines (the crate's test corpus).
+//!
+//! The oracle needs Python with `unicorn` and `pyelftools`, and the blob (`$LIBUSC`, by
+//! default E:/repo/galaxy_s4/vendor/lib/libusc.so). Python is `$PYTHON` or `python`.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
+
+use exynos_5410_usse::{
+    assemble, encode, parse, useasm, Bank, Inst, Mods, Op, Operand, Pred, Role, Swizzle,
+};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let r = match args.first().map(String::as_str) {
+        Some("asm") => cmd_asm(&args[1..]),
+        Some("diff") => cmd_diff(&args[1..]),
+        _ => Err(USAGE.into()),
+    };
+    match r {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+const USAGE: &str = "usage: usse asm FILE [--rust NAME]\n       usse diff [--count N] [--seed S] [--op NAME] [--show K] [--vectors FILE]";
+
+fn opt<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter().position(|a| a == name).and_then(|k| args.get(k + 1)).map(String::as_str)
+}
+
+fn cmd_asm(args: &[String]) -> Result<ExitCode, String> {
+    let path = args.first().ok_or(USAGE)?;
+    let src = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut words = vec![0u32; 2 * src.lines().count()];
+    let n = assemble(&src, &mut words).map_err(|e| format!("{path}:{e}"))?;
+    let texts: Vec<String> = src.lines().filter_map(|l| parse(l).ok().flatten()).map(|i| i.to_string()).collect();
+    if let Some(name) = opt(args, "--rust") {
+        println!("pub const {name}: [u32; {n}] = [");
+        for (k, t) in texts.iter().enumerate() {
+            println!("    {:#010x}, {:#010x}, // {t}", words[2 * k], words[2 * k + 1]);
+        }
+        println!("];");
+    } else {
+        for (k, t) in texts.iter().enumerate() {
+            println!("{:08x} {:08x}  {t}", words[2 * k], words[2 * k + 1]);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A small, seeded random source (xorshift64*).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+    fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
+        xs[self.below(xs.len() as u64) as usize]
+    }
+}
+
+/// A register number: mostly small and even (what the vector instructions want), sometimes
+/// anything up to past the fields' range, to check that both sides reject the same.
+fn number(r: &mut Rng) -> u32 {
+    match r.below(10) {
+        0..=6 => 2 * r.below(16) as u32,
+        6..=8 => r.below(128) as u32,
+        _ => r.below(400) as u32,
+    }
+}
+
+fn bank(r: &mut Rng, extra: bool) -> Bank {
+    let common = [Bank::Temp, Bank::Temp, Bank::Primary, Bank::Output, Bank::Secondary];
+    if extra && r.chance(10) { r.pick(&[Bank::Const, Bank::Imm]) } else { r.pick(&common) }
+}
+
+/// The swizzles worth trying: the identity and the replicates often, else any.
+fn swizzle(r: &mut Rng) -> Swizzle {
+    match r.below(4) {
+        0 => Swizzle::XYZW,
+        1 => r.pick(&[Swizzle::XXXX, Swizzle::YYYY, Swizzle::ZZZZ, Swizzle::WWWW]),
+        _ => Swizzle(r.below(4096) as u16),
+    }
+}
+
+fn random_inst(r: &mut Rng, op: Op) -> Inst {
+    let mut args = [Operand::imm(0); 4];
+    for (k, role) in op.roles().iter().enumerate() {
+        let mut o = Operand::new(Bank::Temp, number(r));
+        match role {
+            Role::Dest => {
+                o.bank = bank(r, false);
+                let def = op.default_mask();
+                o.mask = if r.chance(70) {
+                    def
+                } else if def == 0 {
+                    r.below(2) as u8
+                } else {
+                    1 + r.below(15) as u8
+                };
+            }
+            Role::Src | Role::VecSrc | Role::CompSrc => {
+                o.bank = bank(r, true);
+                o.neg = r.chance(15);
+                o.abs = r.chance(15);
+                if *role == Role::VecSrc {
+                    o.swizzle = swizzle(r);
+                }
+                if *role == Role::CompSrc {
+                    o.comp = r.below(4) as u8;
+                }
+                if o.bank == Bank::Imm {
+                    o = Operand::imm(r.below(140) as u32);
+                }
+            }
+            Role::Imm => {
+                o = Operand::imm(match op {
+                    Op::Limm => r.next() as u32,
+                    _ if r.chance(90) => r.below(4) as u32,
+                    _ => r.below(200) as u32,
+                });
+            }
+            Role::Drc => o = Operand::new(Bank::Drc, if r.chance(90) { r.below(2) as u32 } else { 2 }),
+            Role::Swizzle => {
+                let lanes = if r.chance(85) { 4 } else { 8 };
+                let s = [0, 1, 2, 3].map(|_| r.below(lanes) as u8);
+                o = Operand::new(Bank::Swizzle, Swizzle::new(s).0 as u32);
+            }
+        }
+        args[k] = o;
+    }
+    let mut i = Inst::new(op, &args[..op.roles().len()]);
+    if r.chance(40) {
+        i.pred = r.pick(&Pred::ALL);
+    }
+    for (m, _) in Mods::NAMES {
+        let p = match m {
+            Mods::SKIPINV => 50,
+            Mods::END => 15,
+            Mods::NOSCHED | Mods::F17 => 10,
+            Mods::SCALE if op == Op::Vpcku8f32 => 50,
+            Mods::F32 | Mods::F16 | Mods::DATA | Mods::INFO | Mods::MINPACK if is_smp(op) => 20,
+            Mods::FREEP if matches!(op, Op::Emitstate | Op::Emitvertex) => 30,
+            // The others have no meaning on this instruction, for either assembler.
+            _ => 0,
+        };
+        if r.chance(p) {
+            i.mods = i.mods.with(m);
+        }
+    }
+    // Up to 16: libusc takes more and silently wraps the 4-bit count (17 is 1).
+    if r.chance(25) {
+        i.repeat = 1 + r.below(16) as u8;
+    }
+    i
+}
+
+fn is_smp(op: Op) -> bool {
+    matches!(op, Op::Smp1d | Op::Smp2d | Op::Smp3d)
+}
+
+/// `tools/libusc.py --serve`, a request a line.
+struct Oracle {
+    _child: Child,
+    to: ChildStdin,
+    from: BufReader<ChildStdout>,
+}
+
+impl Oracle {
+    fn start() -> Result<Oracle, String> {
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../libusc.py");
+        let python = std::env::var("PYTHON").unwrap_or_else(|_| "python".into());
+        let mut child = Command::new(&python)
+            .args(["-I", script, "--serve"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{python} {script}: {e}"))?;
+        let to = child.stdin.take().unwrap();
+        let from = BufReader::new(child.stdout.take().unwrap());
+        Ok(Oracle { _child: child, to, from })
+    }
+
+    /// The replies to a batch: the words, or the rejection.
+    fn assemble(&mut self, batch: &[useasm::UseInst]) -> Result<Vec<Result<Vec<u32>, String>>, String> {
+        let mut req = String::new();
+        for u in batch {
+            write!(req, "{:x} {:x} {:x} {:x} {:x} {:x}", u.op, u.flags1, u.flags2, u.flags3, u.test, u.nargs).unwrap();
+            for a in &u.args[..u.nargs] {
+                write!(req, " {:x} {:x} {:x} {:x}", a[0], a[1], a[2], a[3]).unwrap();
+            }
+            req.push('\n');
+        }
+        self.to.write_all(req.as_bytes()).and_then(|_| self.to.flush()).map_err(|e| format!("oracle: {e}"))?;
+        let mut out = Vec::with_capacity(batch.len());
+        for _ in batch {
+            let mut line = String::new();
+            if self.from.read_line(&mut line).map_err(|e| format!("oracle: {e}"))? == 0 {
+                return Err("oracle: exited (is unicorn installed, the blob there?)".into());
+            }
+            let line = line.trim_end();
+            out.push(if let Some(rest) = line.strip_prefix("ok ") {
+                let mut f = rest.split(' ').skip(1);
+                Ok(f.by_ref().map(|w| u32::from_str_radix(w, 16).unwrap()).collect())
+            } else {
+                Err(line.strip_prefix("err ").unwrap_or(line).to_string())
+            });
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    same: u32,
+    differ: u32,
+    too_lax: u32,
+    gap: u32,
+    both_reject: u32,
+    text: u32,
+}
+
+fn cmd_diff(args: &[String]) -> Result<ExitCode, String> {
+    let count: u32 = opt(args, "--count").map_or(Ok(5000), str::parse).map_err(|_| "bad --count")?;
+    let seed: u64 = opt(args, "--seed").map_or(Ok(1), str::parse).map_err(|_| "bad --seed")?;
+    let show: u32 = opt(args, "--show").map_or(Ok(3), str::parse).map_err(|_| "bad --show")?;
+    let ops: Vec<Op> = match opt(args, "--op") {
+        Some(names) => names
+            .split(',')
+            .map(|n| Op::from_name(n).ok_or(format!("unknown instruction {n}")))
+            .collect::<Result<_, _>>()?,
+        None => Op::ALL.to_vec(),
+    };
+    let mut vectors = opt(args, "--vectors").map(|_| String::new());
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut oracle = Oracle::start()?;
+    let mut tally: BTreeMap<&'static str, Tally> = BTreeMap::new();
+    let mut shown: BTreeMap<(&'static str, &'static str), u32> = BTreeMap::new();
+    let mut report = |op: Op, kind: &'static str, msg: String| {
+        let n = shown.entry((op.name(), kind)).or_insert(0);
+        *n += 1;
+        if *n <= show {
+            println!("{:<10} {kind:<11} {msg}", op.name());
+        }
+    };
+    let hex = |w: &[u32]| w.iter().map(|x| format!("{x:08x}")).collect::<Vec<_>>().join(" ");
+
+    let mut done = 0;
+    while done < count {
+        let n = (count - done).min(256);
+        let insts: Vec<Inst> = (0..n)
+            .map(|k| {
+                let op = ops[(done + k) as usize % ops.len()];
+                // Two in three from what ours accepts (does libusc agree, word for word?),
+                // the rest from anywhere (what does libusc take that ours does not?).
+                let mut i = random_inst(&mut rng, op);
+                if k % 3 != 0 {
+                    for _ in 0..500 {
+                        if encode(&i).is_ok() {
+                            break;
+                        }
+                        i = random_inst(&mut rng, op);
+                    }
+                }
+                i
+            })
+            .collect();
+        let lowered: Vec<useasm::UseInst> = insts.iter().map(useasm::lower).collect();
+        let theirs = oracle.assemble(&lowered)?;
+        for (i, t) in insts.iter().zip(theirs) {
+            let e = tally.entry(i.op.name()).or_default();
+            let text = i.to_string();
+            match parse(&text) {
+                Ok(Some(back)) if back == *i => {}
+                other => {
+                    e.text += 1;
+                    report(i.op, "TEXT", format!("{text}  parses to {other:?}"));
+                }
+            }
+            match (encode(i), t) {
+                (Ok(ours), Ok(theirs)) if ours[..] == theirs[..] => {
+                    e.same += 1;
+                    if let Some(v) = vectors.as_mut() {
+                        writeln!(v, "{text:<56} ; {}", hex(&ours)).unwrap();
+                    }
+                }
+                (Ok(ours), Ok(theirs)) => {
+                    e.differ += 1;
+                    let x: Vec<u32> = ours.iter().zip(&theirs).map(|(a, b)| a ^ b).collect();
+                    report(i.op, "DIFFER", format!("{text}\n{:22}ours {}  libusc {}  xor {}", "", hex(&ours), hex(&theirs), hex(&x)));
+                }
+                (Ok(ours), Err(why)) => {
+                    e.too_lax += 1;
+                    report(i.op, "TOO-LAX", format!("{text}\n{:22}ours {}  libusc: {why}", "", hex(&ours)));
+                }
+                (Err(why), Ok(theirs)) => {
+                    e.gap += 1;
+                    report(i.op, "gap", format!("{text}\n{:22}libusc {}  ours: {why}", "", hex(&theirs)));
+                }
+                (Err(_), Err(_)) => e.both_reject += 1,
+            }
+        }
+        done += n;
+    }
+
+    println!("\n{:<11} {:>6} {:>6} {:>7} {:>6} {:>6} {:>5}", "", "same", "DIFFER", "TOO-LAX", "gap", "both-x", "TEXT");
+    let mut bad = 0;
+    for (name, t) in &tally {
+        println!("{name:<11} {:>6} {:>6} {:>7} {:>6} {:>6} {:>5}", t.same, t.differ, t.too_lax, t.gap, t.both_reject, t.text);
+        bad += t.differ + t.too_lax + t.text;
+    }
+    println!("\nDIFFER: both accept, the words differ. TOO-LAX: ours accepts what libusc rejects.");
+    println!("gap: libusc accepts what ours rejects (not covered yet). both-x: both reject.");
+    if let (Some(path), Some(v)) = (opt(args, "--vectors"), vectors) {
+        std::fs::write(path, v).map_err(|e| format!("{path}: {e}"))?;
+    }
+    Ok(if bad == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}

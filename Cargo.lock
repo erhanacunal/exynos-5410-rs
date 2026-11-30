@@ -74,8 +74,13 @@ dependencies = [
 name = "exynos_5410_rs"
 version = "0.1.0"
 dependencies = [
+ "exynos_5410_usse",
  "smoltcp",
 ]
+
+[[package]]
+name = "exynos_5410_usse"
+version = "0.1.0"
 
 [[package]]
 name = "fimd_test"

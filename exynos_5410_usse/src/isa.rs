@@ -1,0 +1,459 @@
+//! The instructions, their operands and modifiers, independent of the encoding.
+
+/// The most operands an instruction has here (the text's; `useasm` adds its swizzle and
+/// format arguments to these).
+pub const MAX_ARGS: usize = 4;
+
+/// The instructions this assembler knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    /// `mov d, s`: copies a 32-bit register.
+    Mov,
+    /// `limm d, #v`: a 32-bit immediate.
+    Limm,
+    /// `vmad d, a, b, c`: d = a × b + c, two single-precision lanes (x, y).
+    Vmad,
+    /// `vmul d, a, b`: d = a × b.
+    Vmul,
+    /// `vadd d, a, b`: d = a + b.
+    Vadd,
+    /// `vfrc d, a, b`: the fraction (a − floor(b)).
+    Vfrc,
+    /// `vdsx d, a, b`: the derivative in x.
+    Vdsx,
+    /// `vdsy d, a, b`: the derivative in y.
+    Vdsy,
+    /// `vmin d, a, b`.
+    Vmin,
+    /// `vmax d, a, b`.
+    Vmax,
+    /// `vdp d, a, b`: the dot product.
+    Vdp,
+    /// `vrcp d, s`: 1 / s, of one component.
+    Vrcp,
+    /// `vrsq d, s`: 1 / √s.
+    Vrsq,
+    /// `vlog d, s`: log₂ s.
+    Vlog,
+    /// `vexp d, s`: 2^s.
+    Vexp,
+    /// `vpcku8f32 d, a, b, swizzle`: four floats (x, y of the pair `a`, z, w of `b`) to the
+    /// bytes of `d`; with `.scale`, 0.0..1.0 to 0..255.
+    Vpcku8f32,
+    /// `smp1d d, coord, state, drc`: a texture sample.
+    Smp1d,
+    /// `smp2d d, coord, state, drc`.
+    Smp2d,
+    /// `smp3d d, coord, state, drc`.
+    Smp3d,
+    /// `phas #a, #b`: a phase.
+    Phas,
+    /// `emitstate #a, #b`: emits the state (the MTE's).
+    Emitstate,
+    /// `emitvertex #a, #b`: emits the vertex.
+    Emitvertex,
+}
+
+/// What each operand of an instruction is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// A register written, with a write mask.
+    Dest,
+    /// A register read (with negate and absolute value where the instruction has them).
+    Src,
+    /// A register read through a four-component swizzle.
+    VecSrc,
+    /// A register read, one component of it.
+    CompSrc,
+    /// An immediate value.
+    Imm,
+    /// A data-return counter (`drc0`, `drc1`).
+    Drc,
+    /// A bare swizzle (`xyzw`).
+    Swizzle,
+}
+
+impl Op {
+    /// All of them, in order.
+    pub const ALL: [Op; 22] = [
+        Op::Mov,
+        Op::Limm,
+        Op::Vmad,
+        Op::Vmul,
+        Op::Vadd,
+        Op::Vfrc,
+        Op::Vdsx,
+        Op::Vdsy,
+        Op::Vmin,
+        Op::Vmax,
+        Op::Vdp,
+        Op::Vrcp,
+        Op::Vrsq,
+        Op::Vlog,
+        Op::Vexp,
+        Op::Vpcku8f32,
+        Op::Smp1d,
+        Op::Smp2d,
+        Op::Smp3d,
+        Op::Phas,
+        Op::Emitstate,
+        Op::Emitvertex,
+    ];
+
+    /// The mnemonic.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Op::Mov => "mov",
+            Op::Limm => "limm",
+            Op::Vmad => "vmad",
+            Op::Vmul => "vmul",
+            Op::Vadd => "vadd",
+            Op::Vfrc => "vfrc",
+            Op::Vdsx => "vdsx",
+            Op::Vdsy => "vdsy",
+            Op::Vmin => "vmin",
+            Op::Vmax => "vmax",
+            Op::Vdp => "vdp",
+            Op::Vrcp => "vrcp",
+            Op::Vrsq => "vrsq",
+            Op::Vlog => "vlog",
+            Op::Vexp => "vexp",
+            Op::Vpcku8f32 => "vpcku8f32",
+            Op::Smp1d => "smp1d",
+            Op::Smp2d => "smp2d",
+            Op::Smp3d => "smp3d",
+            Op::Phas => "phas",
+            Op::Emitstate => "emitstate",
+            Op::Emitvertex => "emitvertex",
+        }
+    }
+
+    /// The instruction named `name`.
+    pub fn from_name(name: &str) -> Option<Op> {
+        Op::ALL.iter().copied().find(|op| op.name() == name)
+    }
+
+    /// Its operands.
+    pub const fn roles(self) -> &'static [Role] {
+        use Role::*;
+        match self {
+            Op::Mov => &[Dest, Src],
+            Op::Limm => &[Dest, Imm],
+            Op::Vmad => &[Dest, VecSrc, VecSrc, VecSrc],
+            Op::Vmul | Op::Vadd | Op::Vfrc | Op::Vdsx | Op::Vdsy | Op::Vmin | Op::Vmax | Op::Vdp => &[Dest, VecSrc, VecSrc],
+            Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => &[Dest, CompSrc],
+            Op::Vpcku8f32 => &[Dest, Src, Src, Swizzle],
+            Op::Smp1d | Op::Smp2d | Op::Smp3d => &[Dest, Src, Src, Drc],
+            Op::Phas | Op::Emitstate | Op::Emitvertex => &[Imm, Imm],
+        }
+    }
+
+    /// The write mask when the text gives none: the two single-precision lanes of the vector
+    /// instructions, one component for the complex ones, four bytes for a pack.
+    pub const fn default_mask(self) -> u8 {
+        match self {
+            Op::Vmad | Op::Vmul | Op::Vadd | Op::Vfrc | Op::Vdsx | Op::Vdsy | Op::Vmin | Op::Vmax | Op::Vdp => 0b11,
+            Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => 0b01,
+            Op::Vpcku8f32 => 0b1111,
+            _ => 0,
+        }
+    }
+}
+
+/// A register bank, or what else an operand is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bank {
+    /// r*n*: the program's temporaries.
+    Temp,
+    /// o*n*: the outputs (a vertex program's vertex, a pixel program's colour).
+    Output,
+    /// pa*n*: the primary attributes (per instance: the vertex, the iterated values).
+    Primary,
+    /// sa*n*: the secondary attributes (per program: constants, texture state).
+    Secondary,
+    /// c*n*: the floating-point constants of the hardware.
+    Const,
+    /// #*n*: an immediate.
+    Imm,
+    /// drc*n*: a data-return counter.
+    Drc,
+    /// A bare swizzle (its code in `num`).
+    Swizzle,
+}
+
+impl Bank {
+    /// The register prefix in the text.
+    pub const fn prefix(self) -> &'static str {
+        match self {
+            Bank::Temp => "r",
+            Bank::Output => "o",
+            Bank::Primary => "pa",
+            Bank::Secondary => "sa",
+            Bank::Const => "c",
+            Bank::Imm => "#",
+            Bank::Drc => "drc",
+            Bank::Swizzle => "",
+        }
+    }
+}
+
+/// A four-component swizzle: for each lane (x first), the component read, three bits each
+/// as `libusc` keeps them: 0 x, 1 y, 2 z, 3 w, 4 the constant 0, 5 1, 6 2, 7 ½.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Swizzle(pub u16);
+
+impl Swizzle {
+    /// Each lane its own component.
+    pub const XYZW: Swizzle = Swizzle::new([0, 1, 2, 3]);
+    /// Every lane x.
+    pub const XXXX: Swizzle = Swizzle::new([0, 0, 0, 0]);
+    /// Every lane y.
+    pub const YYYY: Swizzle = Swizzle::new([1, 1, 1, 1]);
+    /// Every lane z.
+    pub const ZZZZ: Swizzle = Swizzle::new([2, 2, 2, 2]);
+    /// Every lane w.
+    pub const WWWW: Swizzle = Swizzle::new([3, 3, 3, 3]);
+
+    /// The letters, in lane order.
+    pub const CHARS: [u8; 8] = *b"xyzw012h";
+
+    /// From the four selects.
+    pub const fn new(s: [u8; 4]) -> Swizzle {
+        Swizzle((s[0] as u16 & 7) | (s[1] as u16 & 7) << 3 | (s[2] as u16 & 7) << 6 | (s[3] as u16 & 7) << 9)
+    }
+
+    /// Lane `i`'s select.
+    pub const fn lane(self, i: usize) -> u8 {
+        (self.0 >> (3 * i) & 7) as u8
+    }
+
+    /// From four letters of [`Swizzle::CHARS`].
+    pub fn parse(s: &str) -> Option<Swizzle> {
+        let b = s.as_bytes();
+        if b.len() != 4 {
+            return None;
+        }
+        let mut sel = [0u8; 4];
+        for (i, c) in b.iter().enumerate() {
+            sel[i] = Swizzle::CHARS.iter().position(|x| x == c)? as u8;
+        }
+        Some(Swizzle::new(sel))
+    }
+}
+
+/// An instruction's predicate: it runs only where the predicate register holds (or, with
+/// `!`, does not).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pred {
+    /// Always.
+    None,
+    /// `p0`.
+    P0,
+    /// `p1`.
+    P1,
+    /// `!p0`.
+    NotP0,
+    /// `!p1`.
+    NotP1,
+    /// `p2`.
+    P2,
+    /// `p3`.
+    P3,
+    /// `pn`: the per-instance predicate.
+    Pn,
+    /// `!p2`.
+    NotP2,
+}
+
+impl Pred {
+    /// All of them, in `libusc`'s order (`USEASM_PRED_*`).
+    pub const ALL: [Pred; 9] =
+        [Pred::None, Pred::P0, Pred::P1, Pred::NotP0, Pred::NotP1, Pred::P2, Pred::P3, Pred::Pn, Pred::NotP2];
+
+    /// Its text ("" for none).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Pred::None => "",
+            Pred::P0 => "p0",
+            Pred::P1 => "p1",
+            Pred::NotP0 => "!p0",
+            Pred::NotP1 => "!p1",
+            Pred::P2 => "p2",
+            Pred::P3 => "p3",
+            Pred::Pn => "pn",
+            Pred::NotP2 => "!p2",
+        }
+    }
+
+    /// `USEASM_PRED_*`.
+    pub const fn useasm(self) -> u32 {
+        self as u32
+    }
+}
+
+/// Instruction modifiers, the `.name` suffixes of the mnemonic.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods(pub u32);
+
+impl Mods {
+    /// `.skipinv`: instances that are only padding do nothing.
+    pub const SKIPINV: Mods = Mods(1 << 0);
+    /// `.end`: the program ends after this instruction.
+    pub const END: Mods = Mods(1 << 1);
+    /// `.nosched`: no task switch after it.
+    pub const NOSCHED: Mods = Mods(1 << 2);
+    /// `.f17`: `libusc`'s flags-1 bit 17, meaning unknown; `libGLESv2`'s vertex programs end
+    /// with an `emitvertex.f17.freep`.
+    pub const F17: Mods = Mods(1 << 3);
+    /// `.scale` (`vpck`): 0.0..1.0 to the integer range.
+    pub const SCALE: Mods = Mods(1 << 4);
+    /// `.f32` (`smp`): the sample returned as single-precision floats.
+    pub const F32: Mods = Mods(1 << 5);
+    /// `.f16` (`smp`): as half-precision floats.
+    pub const F16: Mods = Mods(1 << 6);
+    /// `.data` (`smp`): the raw texel data.
+    pub const DATA: Mods = Mods(1 << 7);
+    /// `.info` (`smp`): the sample's information instead.
+    pub const INFO: Mods = Mods(1 << 8);
+    /// `.minpack` (`smp`).
+    pub const MINPACK: Mods = Mods(1 << 9);
+    /// `.freep` (`emit`): frees the partition.
+    pub const FREEP: Mods = Mods(1 << 10);
+
+    /// Each with its name, in printing order.
+    pub const NAMES: [(Mods, &'static str); 11] = [
+        (Mods::SKIPINV, "skipinv"),
+        (Mods::NOSCHED, "nosched"),
+        (Mods::F17, "f17"),
+        (Mods::SCALE, "scale"),
+        (Mods::F32, "f32"),
+        (Mods::F16, "f16"),
+        (Mods::DATA, "data"),
+        (Mods::INFO, "info"),
+        (Mods::MINPACK, "minpack"),
+        (Mods::FREEP, "freep"),
+        (Mods::END, "end"),
+    ];
+
+    pub const fn has(self, m: Mods) -> bool {
+        self.0 & m.0 != 0
+    }
+
+    pub const fn with(self, m: Mods) -> Mods {
+        Mods(self.0 | m.0)
+    }
+}
+
+/// One operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Operand {
+    pub bank: Bank,
+    /// The register number, the immediate value, the counter or the swizzle's code.
+    pub num: u32,
+    /// `-r0`.
+    pub neg: bool,
+    /// `|r0|`.
+    pub abs: bool,
+    /// A vector source's swizzle (`r0.xxyy`; identity when none is written).
+    pub swizzle: Swizzle,
+    /// A component source's component (`r0.y`): 0 x .. 3 w.
+    pub comp: u8,
+    /// A destination's write mask (`r8.xy`): bit 0 x .. 3 w.
+    pub mask: u8,
+}
+
+impl Operand {
+    /// A plain register or value.
+    pub const fn new(bank: Bank, num: u32) -> Operand {
+        Operand { bank, num, neg: false, abs: false, swizzle: Swizzle::XYZW, comp: 0, mask: 0 }
+    }
+
+    pub const fn r(n: u32) -> Operand {
+        Operand::new(Bank::Temp, n)
+    }
+
+    pub const fn o(n: u32) -> Operand {
+        Operand::new(Bank::Output, n)
+    }
+
+    pub const fn pa(n: u32) -> Operand {
+        Operand::new(Bank::Primary, n)
+    }
+
+    pub const fn sa(n: u32) -> Operand {
+        Operand::new(Bank::Secondary, n)
+    }
+
+    pub const fn imm(v: u32) -> Operand {
+        Operand::new(Bank::Imm, v)
+    }
+
+    pub const fn neg(mut self) -> Operand {
+        self.neg = !self.neg;
+        self
+    }
+
+    pub const fn abs(mut self) -> Operand {
+        self.abs = true;
+        self
+    }
+
+    pub const fn swz(mut self, s: Swizzle) -> Operand {
+        self.swizzle = s;
+        self
+    }
+
+    pub const fn mask(mut self, m: u8) -> Operand {
+        self.mask = m;
+        self
+    }
+
+    pub const fn comp(mut self, c: u8) -> Operand {
+        self.comp = c;
+        self
+    }
+}
+
+/// One instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Inst {
+    pub op: Op,
+    pub pred: Pred,
+    pub mods: Mods,
+    /// The repeat count (`.rpt4`: the instruction runs on four registers in turn); 0 none.
+    pub repeat: u8,
+    pub args: [Operand; MAX_ARGS],
+}
+
+impl Inst {
+    /// `op` with `args` (as many as it takes) and no modifiers; a destination without a mask
+    /// gets the instruction's default one.
+    pub fn new(op: Op, args: &[Operand]) -> Inst {
+        let mut a = [Operand::imm(0); MAX_ARGS];
+        a[..args.len()].copy_from_slice(args);
+        if op.roles().first() == Some(&Role::Dest) && a[0].mask == 0 {
+            a[0].mask = op.default_mask();
+        }
+        Inst { op, pred: Pred::None, mods: Mods(0), repeat: 0, args: a }
+    }
+
+    pub fn with(mut self, m: Mods) -> Inst {
+        self.mods = self.mods.with(m);
+        self
+    }
+
+    pub fn pred(mut self, p: Pred) -> Inst {
+        self.pred = p;
+        self
+    }
+
+    pub fn rpt(mut self, n: u8) -> Inst {
+        self.repeat = n;
+        self
+    }
+
+    /// The operands in use.
+    pub fn operands(&self) -> &[Operand] {
+        &self.args[..self.op.roles().len()]
+    }
+}

@@ -1,0 +1,540 @@
+//! Instructions to machine words: two 32-bit words each, w0 and w1 (the second holds the
+//! opcode in its top five bits).
+//!
+//! Each family's layout is `libusc`'s (see the crate's documentation for how it was found and
+//! is checked). Fields are named here by the bit they start at: `w1[24]` is bit 24 of the
+//! second word.
+
+use crate::isa::{Bank, Inst, Mods, Op, Operand, Pred, Swizzle};
+
+/// Why an instruction cannot be encoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Error {
+    /// What is wrong.
+    pub what: &'static str,
+    /// The operand it is about (0 the first), if one.
+    pub arg: Option<u8>,
+}
+
+type R<T> = Result<T, Error>;
+
+const fn err<T>(what: &'static str) -> R<T> {
+    Err(Error { what, arg: None })
+}
+
+fn at<T>(arg: usize, r: R<T>) -> R<T> {
+    r.map_err(|e| Error { arg: Some(arg as u8), ..e })
+}
+
+/// The instruction's two words.
+pub fn encode(i: &Inst) -> R<[u32; 2]> {
+    let a = &i.args;
+    match i.op {
+        Op::Mov => mov(i),
+        Op::Limm => limm(i),
+        Op::Vmad => vmad(i),
+        Op::Vmul | Op::Vadd | Op::Vfrc | Op::Vdsx | Op::Vdsy | Op::Vmin | Op::Vmax | Op::Vdp => vec2(i),
+        Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp => vcomplex(i),
+        Op::Vpcku8f32 => vpck(i),
+        Op::Smp1d | Op::Smp2d | Op::Smp3d => smp(i),
+        Op::Phas => {
+            only(i, Mods::NOSCHED.with(Mods::F17), Preds::None, 0)?;
+            let (x, y) = (at(0, imm(&a[0], 7))?, at(1, imm(&a[1], 7))?);
+            let w1 = 0xFA40_0000 | 3 << 16 | flag(i, Mods::NOSCHED, 11) | flag(i, Mods::F17, 19);
+            Ok([0xA000_0000 | x << 7 | y, w1])
+        }
+        Op::Emitstate | Op::Emitvertex => {
+            only(i, Mods::NOSCHED.with(Mods::F17).with(Mods::FREEP), Preds::None, 0)?;
+            let (x, y) = (at(0, imm(&a[0], 2))?, at(1, imm(&a[1], 7))?);
+            // The second operand: source 1 for the state, source 2 for the vertex.
+            let (vertex, y) = if i.op == Op::Emitvertex { (1, y) } else { (0, y << 7) };
+            let w1 = 0xFB20_4000 | 3 << 16 | vertex << 12 | flag(i, Mods::NOSCHED, 11) | flag(i, Mods::F17, 18) | x;
+            Ok([0xA000_0000 | y | flag(i, Mods::FREEP, 21), w1])
+        }
+    }
+}
+
+/// Which predicate encoding a family has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Preds {
+    /// None at all.
+    None,
+    /// Three bits: p0 1, p1 2, p2 3, p3 4, !p0 5, !p1 6, pn 7.
+    Long,
+    /// Three bits, the vector order: p0 1, p1 2, p2 3, !p0 4, !p1 5, !p2 6, pn 7.
+    Vector,
+    /// Two bits (`vmad`): p0 1, !p0 2, pn 3.
+    Short,
+}
+
+fn pred(p: Pred, kind: Preds) -> R<u32> {
+    use Pred::*;
+    let code = match (kind, p) {
+        (_, None) => Some(0),
+        (Preds::None, _) => Option::None,
+        (Preds::Long, P0) => Some(1),
+        (Preds::Long, P1) => Some(2),
+        (Preds::Long, P2) => Some(3),
+        (Preds::Long, P3) => Some(4),
+        (Preds::Long, NotP0) => Some(5),
+        (Preds::Long, NotP1) => Some(6),
+        (Preds::Long, Pn) => Some(7),
+        (Preds::Vector, P0) => Some(1),
+        (Preds::Vector, P1) => Some(2),
+        (Preds::Vector, P2) => Some(3),
+        (Preds::Vector, NotP0) => Some(4),
+        (Preds::Vector, NotP1) => Some(5),
+        (Preds::Vector, NotP2) => Some(6),
+        (Preds::Vector, Pn) => Some(7),
+        (Preds::Short, P0) => Some(1),
+        (Preds::Short, NotP0) => Some(2),
+        (Preds::Short, Pn) => Some(3),
+        _ => Option::None,
+    };
+    code.ok_or(Error { what: "predicate not encodable on this instruction", arg: Option::None })
+}
+
+/// Checks the modifiers, predicate and repeat against what the family takes.
+fn only(i: &Inst, mods: Mods, preds: Preds, max_repeat: u8) -> R<()> {
+    if i.mods.0 & !mods.0 != 0 {
+        return err("modifier not taken by this instruction");
+    }
+    if i.repeat > max_repeat {
+        return err("repeat not taken (or too large) on this instruction");
+    }
+    pred(i.pred, preds).map(|_| ())
+}
+
+fn flag(i: &Inst, m: Mods, bit: u32) -> u32 {
+    (i.mods.has(m) as u32) << bit
+}
+
+fn imm(o: &Operand, bits: u32) -> R<u32> {
+    if o.bank != Bank::Imm {
+        return err("an immediate is wanted");
+    }
+    if bits < 32 && o.num >> bits != 0 {
+        return err("immediate out of range");
+    }
+    Ok(o.num)
+}
+
+fn plain(o: &Operand) -> R<()> {
+    if o.neg || o.abs {
+        return err("no negate or absolute value here");
+    }
+    Ok(())
+}
+
+/// A register number for a field of `bits` bits; `pair`: a 64-bit register (even, halved).
+fn number(o: &Operand, bits: u32, pair: bool) -> R<u32> {
+    if o.bank == Bank::Const && o.num > 63 {
+        return err("constant number out of range (c0..c63)");
+    }
+    let n = if pair && !matches!(o.bank, Bank::Const | Bank::Imm) {
+        if o.num & 1 != 0 {
+            return err("register pair: an even number is wanted");
+        }
+        o.num >> 1
+    } else {
+        o.num
+    };
+    // The last four values of a field are not temporaries (r124.. in a 32-bit field,
+    // r120.. in a pair field: libusc rejects them).
+    let last = if o.bank == Bank::Temp { (1 << bits) - 5 } else { (1 << bits) - 1 };
+    if n > last {
+        return err("register number out of range");
+    }
+    Ok(n)
+}
+
+/// A destination in the usual banks: the bits of w1 (bank at w1[0], the extended bank bit at
+/// w1[19]).
+fn dest_bank(o: &Operand) -> R<u32> {
+    match o.bank {
+        Bank::Temp => Ok(0),
+        Bank::Output => Ok(1),
+        Bank::Primary => Ok(2),
+        Bank::Secondary => Ok(1 << 19),
+        _ => err("destination bank not encodable"),
+    }
+}
+
+/// A source in one of the two usual slots: (the two-bit bank, the extended bank bit).
+fn src_bank(o: &Operand, special: bool) -> R<(u32, u32)> {
+    match o.bank {
+        Bank::Temp => Ok((0, 0)),
+        Bank::Output => Ok((1, 0)),
+        Bank::Primary => Ok((2, 0)),
+        Bank::Secondary => Ok((3, 0)),
+        Bank::Const if special => Ok((1, 1)),
+        Bank::Imm if special => Ok((2, 1)),
+        _ => err("source bank not encodable"),
+    }
+}
+
+/// Source slot 1: bank w0[30], extended w1[17]. Returns (w0, w1) bits.
+fn slot1(o: &Operand, special: bool) -> R<(u32, u32)> {
+    let (b, x) = src_bank(o, special)?;
+    Ok((b << 30, x << 17))
+}
+
+/// Source slot 2: bank w0[28], extended w1[16].
+fn slot2(o: &Operand, special: bool) -> R<(u32, u32)> {
+    let (b, x) = src_bank(o, special)?;
+    Ok((b << 28, x << 16))
+}
+
+fn mov(i: &Inst) -> R<[u32; 2]> {
+    only(i, Mods::SKIPINV.with(Mods::END).with(Mods::NOSCHED).with(Mods::F17), Preds::Long, 16)?;
+    let (d, s) = (&i.args[0], &i.args[1]);
+    if d.mask > 1 {
+        return at(0, err("mov writes one register: no mask"));
+    }
+    at(1, plain(s))?;
+    let dn = at(0, number(d, 7, false))?;
+    let db = at(0, dest_bank(d))?;
+    let sn = at(1, number(s, 7, false))?;
+    let (s0, s1) = at(1, slot1(s, true))?;
+    let rpt = if i.repeat > 1 { (i.repeat as u32 - 1) << 12 } else { 0 };
+    let w0 = 0x2000_0000 | dn << 21 | sn << 7 | s0;
+    let w1 = 0x5001_0008
+        | pred(i.pred, Preds::Long)? << 24
+        | flag(i, Mods::SKIPINV, 23)
+        | flag(i, Mods::NOSCHED, 22)
+        | flag(i, Mods::END, 20)
+        | flag(i, Mods::F17, 18)
+        | rpt
+        | s1
+        | db;
+    Ok([w0, w1])
+}
+
+fn limm(i: &Inst) -> R<[u32; 2]> {
+    only(i, Mods::SKIPINV.with(Mods::NOSCHED).with(Mods::F17), Preds::Long, 0)?;
+    let d = &i.args[0];
+    if d.mask > 1 {
+        return at(0, err("limm writes one register: no mask"));
+    }
+    let v = at(1, imm(&i.args[1], 32))?;
+    let dn = at(0, number(d, 7, false))?;
+    let db = at(0, dest_bank(d))?;
+    let w0 = (v & 0x1F_FFFF) | dn << 21;
+    let w1 = 0xFC20_0000
+        | flag(i, Mods::SKIPINV, 23)
+        | flag(i, Mods::NOSCHED, 22)
+        | flag(i, Mods::F17, 18)
+        | (v >> 30) << 16
+        | (v >> 26 & 0xF) << 12
+        | pred(i.pred, Preds::Long)? << 9
+        | (v >> 21 & 0x1F) << 4
+        | db;
+    Ok([w0, w1])
+}
+
+/// The swizzles each `vmad` source takes, by code.
+const VMAD_A: [Swizzle; 8] = swizzles(*b"xxxxyyyyzzzzwwwwxyzwyzxwxywwzwxy");
+const VMAD_B: [Swizzle; 8] = swizzles(*b"xxxxyyyyzzzzwwwwxyzwxyyzyywwwyzw");
+const VMAD_C: [Swizzle; 8] = swizzles(*b"xxxxyyyyzzzzwwwwxyzwxzwwxxyzxyzz");
+/// Those of the second source of the two-source vector instructions.
+const VEC2_B: [Swizzle; 16] = swizzles(*b"xxxxyyyyzzzzwwwwxyzwyzwwxyzzxxyzxyxyxywzzxywzwzwyzxzxxyyxzwwxyz1");
+
+const fn swizzles<const N: usize, const C: usize>(s: [u8; C]) -> [Swizzle; N] {
+    let mut out = [Swizzle(0); N];
+    let mut i = 0;
+    while i < N {
+        let mut sel = [0u8; 4];
+        let mut l = 0;
+        while l < 4 {
+            let c = s[4 * i + l];
+            let mut k = 0;
+            while Swizzle::CHARS[k] != c {
+                k += 1;
+            }
+            sel[l] = k as u8;
+            l += 1;
+        }
+        out[i] = Swizzle::new(sel);
+        i += 1;
+    }
+    out
+}
+
+fn table(t: &[Swizzle], s: Swizzle) -> R<u32> {
+    t.iter().position(|&x| x == s).map(|c| c as u32).ok_or(Error { what: "swizzle not encodable on this source", arg: None })
+}
+
+/// A vector destination: two single-precision lanes, the mask x 1, y 2.
+fn vec_mask(d: &Operand) -> R<u32> {
+    if d.mask == 0 || d.mask > 3 {
+        return err("mask: x, y or xy");
+    }
+    Ok(d.mask as u32)
+}
+
+fn vmad(i: &Inst) -> R<[u32; 2]> {
+    only(i, Mods::SKIPINV.with(Mods::END).with(Mods::NOSCHED), Preds::Short, 0)?;
+    let [d, a, b, c] = &i.args;
+    let mask = at(0, vec_mask(d))?;
+    let dn = at(0, number(d, 6, true))?;
+    let db = at(0, dest_bank(d))?;
+    let an = at(1, number(a, 6, true))?;
+    let ab = match a.bank {
+        Bank::Temp => 0,
+        Bank::Primary => 1 << 2,
+        _ => return at(1, err("source bank not encodable")),
+    };
+    if c.neg && c.abs {
+        return at(3, err("-|c| not checked"));
+    }
+    let bn = at(2, number(b, 6, true))?;
+    let (b0, b1) = at(2, slot1(b, true))?;
+    let cn = at(3, number(c, 6, true))?;
+    let (c0, c1) = at(3, slot2(c, true))?;
+    let sa = at(1, table(&VMAD_A, a.swizzle))?;
+    let sb = at(2, table(&VMAD_B, b.swizzle))?;
+    let sc = at(3, table(&VMAD_C, c.swizzle))?;
+    let w0 = b0 | c0 | dn << 22 | (sb & 3) << 20 | (sa & 3) << 18 | an << 12 | bn << 6 | cn;
+    let w1 = pred(i.pred, Preds::Short)? << 24
+        | flag(i, Mods::SKIPINV, 23)
+        | (sa >> 2) << 21
+        | flag(i, Mods::END, 20)
+        | (a.abs as u32) << 18
+        | b1
+        | c1
+        | sc << 13
+        | (sb >> 2) << 12
+        | flag(i, Mods::NOSCHED, 11)
+        | mask << 7
+        | (b.abs as u32) << 6
+        | ((a.neg != b.neg) as u32) << 5
+        | (c.abs as u32) << 4
+        | (c.neg as u32) << 3
+        | ab
+        | db;
+    Ok([w0, w1])
+}
+
+fn vec2(i: &Inst) -> R<[u32; 2]> {
+    only(i, Mods::SKIPINV.with(Mods::END).with(Mods::NOSCHED), Preds::Vector, 0)?;
+    let [d, a, b, _] = &i.args;
+    let op2 = match i.op {
+        Op::Vmul => 0,
+        Op::Vadd => 1,
+        Op::Vfrc => 2,
+        Op::Vdsx => 3,
+        Op::Vdsy => 4,
+        Op::Vmin => 5,
+        Op::Vmax => 6,
+        _ => 7, // vdp
+    };
+    let mask = at(0, vec_mask(d))?;
+    let dn = at(0, number(d, 6, true))?;
+    let db = at(0, dest_bank(d))?;
+    let an = at(1, number(a, 6, true))?;
+    if matches!(a.bank, Bank::Output | Bank::Primary | Bank::Secondary) && an > 62 {
+        return at(1, err("register number out of range (four components past it)"));
+    }
+    let (a0, a1) = at(1, slot1(a, true))?;
+    let bn = at(2, number(b, 6, true))?;
+    let (b0, b1) = at(2, slot2(b, true))?;
+    if b.bank == Bank::Imm {
+        return at(2, err("no immediate as the second source"));
+    }
+    if b.neg && i.op != Op::Vmul {
+        return at(2, err("negate the first source"));
+    }
+    // The first source takes any swizzle, a lane's select at a time.
+    let s = a.swizzle;
+    let (l0, l1, l2, l3) = (s.lane(0) as u32, s.lane(1) as u32, s.lane(2) as u32, s.lane(3) as u32);
+    let sb = at(2, table(&VEC2_B, b.swizzle))?;
+    let w0 = a0 | b0 | dn << 22 | (l2 & 1) << 21 | l1 << 18 | l0 << 15 | op2 << 12 | an << 6 | bn;
+    let w1 = 0x0800_0000
+        | pred(i.pred, Preds::Vector)? << 24
+        | flag(i, Mods::SKIPINV, 23)
+        | (l3 >> 1) << 21
+        | flag(i, Mods::END, 20)
+        | (l3 & 1) << 18
+        | a1
+        | b1
+        | sb << 12
+        | flag(i, Mods::NOSCHED, 11)
+        | mask << 7
+        | (a.abs as u32) << 6
+        | ((a.neg != b.neg) as u32) << 5
+        | (b.abs as u32) << 4
+        | (l2 >> 1) << 2
+        | db;
+    Ok([w0, w1])
+}
+
+fn vcomplex(i: &Inst) -> R<[u32; 2]> {
+    only(i, Mods::SKIPINV.with(Mods::END).with(Mods::NOSCHED).with(Mods::F17), Preds::Long, 16)?;
+    let [d, s, _, _] = &i.args;
+    let op2 = match i.op {
+        Op::Vrcp => 0,
+        Op::Vrsq => 1,
+        Op::Vlog => 2,
+        _ => 3, // vexp
+    };
+    let mask = at(0, vec_mask(d))?;
+    let dn = at(0, number(d, 7, true))?;
+    let db = at(0, dest_bank(d))?;
+    let sn = at(1, number(s, 7, true))?;
+    let (s0, s1) = at(1, slot1(s, true))?;
+    if s.comp > 3 {
+        return at(1, err("component: x, y, z or w"));
+    }
+    let rpt = if i.repeat > 1 { (i.repeat as u32 - 1) << 12 } else { 0 };
+    let w0 = s0 | dn << 21 | sn << 7 | mask;
+    let w1 = 0x3000_0000
+        | pred(i.pred, Preds::Long)? << 24
+        | flag(i, Mods::SKIPINV, 23)
+        | flag(i, Mods::END, 20)
+        | flag(i, Mods::F17, 18)
+        | s1
+        | rpt
+        | flag(i, Mods::NOSCHED, 11)
+        | op2 << 9
+        | (s.abs as u32) << 6
+        | (s.neg as u32) << 5
+        | (s.comp as u32) << 3
+        | db;
+    Ok([w0, w1])
+}
+
+fn vpck(i: &Inst) -> R<[u32; 2]> {
+    only(i, Mods::SKIPINV.with(Mods::END).with(Mods::NOSCHED).with(Mods::SCALE).with(Mods::F17), Preds::Long, 16)?;
+    let [d, a, b, s] = &i.args;
+    if d.mask == 0 || d.mask > 0xF {
+        return at(0, err("mask: the bytes written"));
+    }
+    at(1, plain(a))?;
+    at(2, plain(b))?;
+    let dn = at(0, number(d, 7, false))?;
+    let db = at(0, dest_bank(d))?;
+    let an = at(1, number(a, 6, true))?;
+    let (a0, a1) = at(1, slot1(a, true))?;
+    let bn = at(2, number(b, 6, true))?;
+    let (b0, b1) = at(2, slot2(b, true))?;
+    if s.bank != Bank::Swizzle {
+        return at(3, err("a swizzle is wanted"));
+    }
+    let sw = Swizzle(s.num as u16);
+    // Scaled, each written byte's select in its own slot; not scaled, the written bytes'
+    // selects in consecutive slots, of which there are two: the third and fourth repeat the
+    // first and second.
+    let scale = i.mods.has(Mods::SCALE);
+    let mut l = [0u32; 4];
+    let mut k = 0;
+    for ch in 0..4 {
+        if d.mask >> ch & 1 != 0 {
+            let sel = sw.lane(ch) as u32;
+            if sel > 3 {
+                return at(3, err("swizzle: x, y, z or w in each lane written"));
+            }
+            l[if scale { ch } else { k }] = sel;
+            k += 1;
+        }
+    }
+    if !scale && k == 3 {
+        return at(0, err("without .scale, one, two or four bytes"));
+    }
+    if !scale && k == 4 && (l[2] != l[0] || l[3] != l[1]) {
+        return at(3, err("without .scale, the third and fourth bytes written repeat the first two selects"));
+    }
+    let w0 = a0
+        | b0
+        | dn << 21
+        | l[3] << 19
+        | flag(i, Mods::SCALE, 18)
+        | l[1] << 16
+        | l[2] << 14
+        | an << 8
+        | (l[0] >> 1) << 7
+        | bn << 1
+        | (l[0] & 1);
+    let rpt = if i.repeat > 1 { (i.repeat as u32 - 1) << 12 } else { 0 };
+    let w1 = 0x4000_0000
+        | pred(i.pred, Preds::Long)? << 24
+        | flag(i, Mods::SKIPINV, 23)
+        | flag(i, Mods::NOSCHED, 22)
+        | flag(i, Mods::END, 20)
+        | flag(i, Mods::F17, 18)
+        | a1
+        | b1
+        | rpt
+        | 6 << 9
+        | (d.mask as u32) << 2
+        | db;
+    Ok([w0, w1])
+}
+
+fn smp(i: &Inst) -> R<[u32; 2]> {
+    let mods = Mods::SKIPINV
+        .with(Mods::END)
+        .with(Mods::NOSCHED)
+        .with(Mods::F32)
+        .with(Mods::F16)
+        .with(Mods::DATA)
+        .with(Mods::INFO)
+        .with(Mods::MINPACK);
+    only(i, mods, Preds::Long, 4)?;
+    let [d, c, s, drc] = &i.args;
+    if d.mask > 1 {
+        return at(0, err("no mask on a sample"));
+    }
+    at(1, plain(c))?;
+    at(2, plain(s))?;
+    let dim = match i.op {
+        Op::Smp1d => 0,
+        Op::Smp2d => 1,
+        _ => 2,
+    };
+    let dn = at(0, number(d, 7, false))?;
+    let db = match d.bank {
+        Bank::Temp => 0,
+        Bank::Primary => 1 << 7,
+        _ => return at(0, err("destination: a temporary or a primary attribute")),
+    };
+    let cn = at(1, number(c, 7, true))?;
+    let cb = match c.bank {
+        Bank::Temp => 0,
+        Bank::Primary => 1 << 2,
+        Bank::Output => 1 << 18,
+        Bank::Secondary => 1 << 18 | 1 << 2,
+        _ => return at(1, err("source bank not encodable")),
+    };
+    let sn = at(2, number(s, 7, true))?;
+    let (s0, s1) = at(2, slot1(s, true))?;
+    if drc.bank != Bank::Drc || drc.num > 1 {
+        return at(3, err("drc0 or drc1"));
+    }
+    if i.mods.has(Mods::DATA) && i.mods.has(Mods::INFO) {
+        return err("one of .data and .info");
+    }
+    let format = match (i.mods.has(Mods::F32), i.mods.has(Mods::F16)) {
+        (false, false) => 0,
+        (false, true) => 2,
+        (true, false) => 3,
+        _ => return err("one format: .f32 or .f16"),
+    };
+    let rpt = if i.repeat > 0 { 1 << 21 | (i.repeat as u32 - 1) << 12 } else { 0 };
+    let w0 = 0x2000_0000 | s0 | dn << 21 | cn << 14 | sn << 7;
+    let w1 = 0xE001_0000
+        | pred(i.pred, Preds::Long)? << 24
+        | flag(i, Mods::SKIPINV, 23)
+        | flag(i, Mods::NOSCHED, 22)
+        | flag(i, Mods::END, 20)
+        | flag(i, Mods::MINPACK, 19)
+        | rpt
+        | s1
+        | format << 14
+        | dim << 10
+        | flag(i, Mods::INFO, 6)
+        | flag(i, Mods::DATA, 5)
+        | db
+        | cb
+        | drc.num;
+    Ok([w0, w1])
+}

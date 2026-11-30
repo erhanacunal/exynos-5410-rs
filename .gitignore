@@ -1,3 +1,4 @@
 /target/
 __pycache__/
 /firmware/
+/tools/usse/target/

@@ -1,0 +1,1626 @@
+mov.rpt11 r12, r16                                       ; 21800800 5001a008
+p1 limm o20, #0xb4822883                                 ; 02822883 fc22d441
+vmad r20, r2.wwww, r4.xxxx, sa20                         ; 328c108a 00008180
+!p0 vadd.skipinv o10, pa12.2y0y, r18                     ; 81471189 0c844189
+p0 vfrc.skipinv r44, |r8|.xxxx, sa10.zzzz                ; 35802105 098021c0
+vdsy.skipinv sa20, |o16|.1wxh, c20                       ; 528ec214 08ed41c0
+!p0 vmin.skipinv r76, |c18|.yyyy, r14.zzzz               ; 49a4d487 0c8621c0
+vmax.skipinv r24, r22.zwz2, r8.wwww                      ; 030d62c4 08e03184
+vdp o20, sa2.zwhz, |r102|                                ; c2ad7073 0820419d
+p0 vrcp.skipinv pa22, r28.y                              ; 01600701 3180000a
+vlog.nosched sa44, #102                                  ; 82c03301 300a0c00
+vexp.skipinv.f17.rpt6 r226, sa6.y                        ; ce200181 30845608
+smp1d.skipinv.f16 pa30, o16, o108, drc0                  ; 63c21b00 e0858080
+smp2d.info.minpack pa30, sa2, r0, drc1                   ; 23c04000 e00d04c5
+phas.nosched #1, #3                                      ; a0000083 fa430800
+emitstate #0, #1                                         ; a0000080 fb234000
+emitvertex.nosched.f17 #3, #2                            ; a0000002 fb275803
+mov.skipinv.rpt9.end pa14, r28                           ; 21c00e00 5091800a
+limm.skipinv sa14, #0x702bb989                           ; 01cbb989 fca9c010
+!p0 vmul.skipinv o74, sa2.y0hy, pa8.xxxx                 ; e9708044 0c84018d
+vadd pa0, |sa22|.yyyy, r22.zzzz                          ; c02492cb 080421c2
+vdsx r78, pa34.wyy1, |r2|.yyyy                           ; 89e5b441 08441190
+vdsy.skipinv.end r4, o0.yyyy, sa122                      ; 70a4c03d 08944180
+vmax.skipinv pa26, r22.yyyy, r14                         ; 0364e2c7 08844182
+p1 vdp pa12, -r26.ww1w, r54.zzzz                         ; 01adf35b 0a2421aa
+vrcp.rpt1.end r14, o4                                    ; 40e00101 30100000
+vrsq pa6, pa26                                           ; 80600681 30000202
+vlog.skipinv.rpt9 pa26, r4.y                             ; 01a00101 3080840a
+!p1 vexp r8, -r22                                        ; 00800581 36000620
+vpcku8f32.skipinv.nosched.scale.rpt9 r14, r4, c4, yyxw   ; 11dd0209 40c18c3c
+p1 smp1d.info r16, pa46, r8, drc1                        ; 2205c200 e2010045
+smp3d.f32 pa8.x, pa16, r14, drc1                         ; 21020380 e001c885
+phas.f17 #0, #0                                          ; a0000000 fa4b0000
+emitstate #1, #1                                         ; a0000080 fb234001
+emitvertex #1, #3                                        ; a0000003 fb235001
+p0 mov.rpt11 r26, r18                                    ; 23400900 5101a008
+limm.skipinv o10, #0x4f72dde4                            ; 0152dde4 fca131b1
+vmad.skipinv r24, pa0.zzzz, r106.zzzz, sa28.wwww         ; 33280d4e 00806184
+vmul.skipinv o14, pa20.yyyy, sa4                         ; b1e48282 08844181
+p0 vfrc.skipinv sa4, -o16.zzzz, pa4                      ; 60892202 09a841a4
+vdsx.skipinv pa14, r10.wh2z, |o116|                      ; 11ddb17a 08a0419e
+vmin.skipinv pa0, o64.hyxh, o20                          ; 5007d80a 08e44182
+p2 vmax.skipinv o2, r12, r32                             ; 00446190 0ba44185
+!p0 vrcp pa112, sa18.y                                   ; c7000481 3500000a
+vrsq r2, c30.y                                           ; 40200f01 30020208
+p1 vexp r10, pa24                                        ; 80a00601 32000600
+!p0 vpcku8f32.skipinv.scale sa22, c55, pa14, xxwz        ; 62d4f70e 458a0c3c
+smp2d.skipinv.f16.data pa16, pa12, r2, drc1              ; 22018080 e08184a5
+smp3d.minpack r30.x, sa22, r2, drc1                      ; 23c2c080 e00d0805
+emitstate.nosched #3, #2                                 ; a0000100 fb234803
+emitvertex.freep #0, #3                                  ; a0200003 fb235000
+mov r0, pa2                                              ; a0000100 50010008
+limm.skipinv sa6, #0x6989eeeb                            ; 00c9eeeb fca9a0c0
+vmad.end r14, r10.zzzz, r26.wwww, o4                     ; 11f85342 00108180
+vadd r12, o8.1y0y, pa10                                  ; 61869105 08044188
+vfrc.skipinv.nosched sa24, pa4.yyyy, o32                 ; 9324a090 088c4980
+vdsx pa30, pa20.yxy0, pa20.wwww                          ; a3e0b28a 08403182
+vdsy.skipinv pa16, pa14.001x, r20.wwww                   ; 823241ca 0880318a
+!p0 vmin.skipinv.nosched o20, sa30.z12z, sa14.zzzz       ; f29553c7 0ca0298d
+!p1 vdp r14, -|sa28|.x0hh, r116.zzzz                     ; c1f073ba 0d6421ec
+p0 vrcp.nosched o10, o10                                 ; 40a00281 31000801
+vrsq pa22, #18                                           ; 81600901 30020202
+p1 vlog o30, |sa0|.y                                     ; c1e00001 32000449
+vexp.skipinv.end r30, sa16                               ; c1e00401 30900600
+smp1d r18, r18, o4, drc0                                 ; 62424100 e0010000
+smp2d.nosched.f32 r12, sa16, r72, drc1                   ; 21821200 e045c405
+phas #0, #3                                              ; a0000003 fa430000
+emitstate #0, #1                                         ; a0000080 fb234000
+mov.skipinv r20, pa79                                    ; a2802780 50810008
+limm.skipinv pa28, #0x88e1cf2a                           ; 0381cf2a fca22072
+!p0 vmul r30, pa16.011z, r18                             ; 83f60209 0c204188
+!p0 vadd.skipinv o4.x, sa2.wzx0, sa4.zzzz                ; f0899042 0cc02081
+vdsx sa2, c20.12z0, o26.xxxx                             ; 505ab50d 084a0184
+vdsy.skipinv r12, #39, o8                                ; 918449c4 08a64184
+vmax.end o68, sa58.wwww, pa0.wwww                        ; e8ade740 08343185
+vdp pa24, r4.yzwx, o6.yyyy                               ; 1328f083 08001186
+p0 vrsq r24, r20.y                                       ; 01800501 31000208
+vlog.f17 pa6, o12                                        ; 40600301 30040402
+vexp.skipinv.rpt9 r4, |pa4|.w                            ; 80400101 30808658
+vpcku8f32.scale r29, r2, o24, xwxx                       ; 13a70118 40000c3c
+!p0 smp1d.minpack pa127, sa14, r20, drc0                 ; 2fe1c500 e50d0084
+!p0 smp3d.skipinv r22, r20, pa6, drc0                    ; a2c28180 e5810800
+phas #0, #2                                              ; a0000002 fa430000
+emitvertex.freep #1, #0                                  ; a0200000 fb235001
+mov.skipinv pa55, r26                                    ; 26e00d00 5081000a
+limm.skipinv o18, #0x4050f262                            ; 0250f262 fca10021
+vmad r18, pa24.wwww, sa24.yyyy, |r30|.zzzz               ; c25cc30f 00004194
+p0 vmul.skipinv r22, -r18.xxxx, sa108                    ; 32c00276 098041a0
+p0 vfrc.skipinv o6, |r28|.xxxx, r22.wwww                 ; 00c0238b 098031c1
+vdsx pa12, sa20.2yx2, c19                                ; d1873293 08614182
+vmin.skipinv o60, o12.yhzy, r116                         ; 479cd1ba 08844185
+p0 vmax sa20, r10.wwww, r6                               ; 02ade143 092c4184
+p0 vrcp.skipinv.nosched r20.y, -pa14.y                   ; 81400382 31800828
+vrsq o2, |pa24|                                          ; 80200601 30000241
+vexp.skipinv sa22, sa2.z                                 ; c1600081 30880610
+vpcku8f32.skipinv.scale r18, o0, r2, zwzx                ; 42478082 40800c3c
+smp2d.skipinv r27, r18, o114, drc1                       ; 63625c80 e0810401
+smp3d r28, r22, r20, drc0                                ; 2382c500 e0010800
+phas #0, #0                                              ; a0000000 fa430000
+emitstate #0, #0                                         ; a0000000 fb234000
+emitvertex #0, #2                                        ; a0000002 fb235000
+mov.nosched r24, r95                                     ; 23002f80 50410008
+limm.skipinv r111, #0x302c3e4e                           ; 0dec3e4e fca0c010
+!p0 vmad.skipinv r24, r14.yyyy, pa42, r4.zzzz            ; 83047542 02805180
+vadd.skipinv r88, -pa10.yyyy, sa14                       ; bb249147 088441a0
+vfrc.skipinv sa0, r18.xxxx, pa28.wwww                    ; 2000224e 08883180
+!p1 vdsx.skipinv o18, -pa22.xxxx, |r30|.xxxx             ; 824032cf 0d8001b1
+p0 vdsy sa2, r94.12wx, r26                               ; 007acbcd 09084184
+vmin.nosched.end o20, sa2.2hyz, r12.xxxx                 ; c2bf5046 08300981
+p0 vdp.skipinv sa16.y, r6, sa8                           ; 320470c4 09ac4104
+vrcp r86, o20.w                                          ; 45600501 30000018
+vlog.skipinv.rpt14 o24, o18                              ; 41800481 3080d401
+pn vexp o18, |c30|.y                                     ; 41200f01 37020649
+vpcku8f32.rpt7 pa2.yw, o4, r4, yyzx                      ; 40400205 40006c2a
+smp1d.f32.end r6, r16, r10, drc1                         ; 20c20280 e011c001
+p3 smp2d.minpack.end r14, r26, o6, drc1                  ; 61c34180 e4190401
+phas #1, #3                                              ; a0000083 fa430000
+emitstate.freep #2, #1                                   ; a0200080 fb234002
+emitvertex #0, #3                                        ; a0000003 fb235000
+mov.skipinv sa30, r24                                    ; 23c00c00 50890008
+limm.skipinv r6, #0x62f41b02                             ; 00d41b02 fca18170
+!p2 vmul r26, pa14, sa8                                  ; b34401c4 0e244184
+vadd.skipinv.end r46, r108.yyyy, r16.wwww                ; 05e49d88 08943180
+vfrc.skipinv r60, o30, r22.zzzz                          ; 478423cb 08a42184
+!p2 vdsx r18, pa106.1200, r8.wwww                        ; 825abd44 0e403188
+vdsy pa26, sa4.xxxx, r4.xxxx                             ; c3404082 08000182
+p1 vmax r12, -|pa12|.zwwh, pa6.yyyy                      ; a1ad6183 0a6411e4
+!p0 vdp.skipinv sa2, |pa16|.yyyy, o26.yyyy               ; 9064f20d 0c8c11c0
+!p0 vrcp r234, r24                                       ; 0ea00601 35000000
+vrsq pa28, pa18.z                                        ; 81c00481 30000212
+pn vlog.end o22, sa12.y                                  ; c1600301 37100409
+vexp r10, o4.y                                           ; 40a00101 30000608
+p2 vpcku8f32.scale r111.xyw, #37, o30, zzxx              ; 9de6259e 43020c2c
+p2 smp1d.data r40, sa16, o28, drc0                       ; 65020700 e3050024
+smp3d.nosched.info r6, sa16, pa8, drc1                   ; a0c20200 e0450845
+phas.nosched.f17 #1, #123                                ; a00000fb fa4b0800
+emitstate.freep #2, #0                                   ; a0200000 fb234002
+emitvertex #3, #2                                        ; a0000002 fb235003
+p3 mov.rpt2 sa30, sa61                                   ; e3c01e80 54091008
+vmad r50, pa84.wwww, o8, r14                             ; 464ea107 00009184
+vmul.skipinv sa20, pa14.yyyy, r4.zzzz                    ; 82a481c2 088c2180
+vfrc o22, r0, r26                                        ; 02c4200d 08244185
+vdsx.skipinv o28, sa12.xxxx, pa24                        ; e380318c 08804181
+p2 vmin sa12, sa24.xh2x, sa4                             ; f19c5302 0b08418c
+vmax.skipinv sa22, c30.wzzz, pa6.xxxx                    ; 62c9e783 08aa0184
+!p0 vrcp.skipinv o12, sa18.y                             ; c0c00481 35800009
+vrsq o130, sa6.z                                         ; c8200181 30000211
+p1 vexp r14, #38                                         ; 80e01301 32020600
+vpcku8f32.skipinv.scale r30, sa20, sa0, zxwy             ; f3ccca80 40800c3c
+smp2d.skipinv.f16.info r25, r18, sa18, drc0              ; e3224480 e0818440
+smp3d.f32 r59, r12, r0, drc1                             ; 27618000 e001c801
+emitstate #2, #0                                         ; a0000000 fb234002
+emitvertex #0, #0                                        ; a0000000 fb235000
+!p1 limm.skipinv sa30, #0xccf1b606                       ; 03d1b606 fcab3c70
+vmad.end r16, pa28, pa26.zzzz, pa26.wwww                 ; a220e34d 00306184
+vadd.skipinv pa12, c2.hz0w, r10.zzzz                     ; 418b9085 08a6218a
+vfrc.skipinv o18, -o0.02w0, o24                          ; 527a200c 08c041a5
+vdsy sa18, o20.21y2, |r26|.zzzz                          ; 4277428d 08682190
+vmin.nosched o18, o8.wwww, pa18.xxxx                     ; 626dd109 08240985
+p1 vdp r56, #54, r16                                     ; 87047d88 0a264184
+vrcp sa108.y, o4.z                                       ; 46c00102 30080010
+p2 vlog o28, r74.y                                       ; 01c01281 33000409
+p0 vexp.skipinv.rpt9 r2, o24                             ; 40200601 31808600
+vpcku8f32.skipinv.scale.rpt4 pa0, pa26, c2, zyyw         ; 901d4d84 40813c3e
+p0 smp1d.f32.info r0, r4, sa12, drc0                     ; e0008300 e101c040
+smp2d.skipinv.f16.end r26, sa10, sa28, drc0              ; e3414700 e0958404
+phas #0, #113                                            ; a0000071 fa430000
+emitstate #3, #30                                        ; a0000f00 fb234003
+mov.skipinv.end o4, sa28                                 ; e0800e00 50910009
+limm.skipinv sa24, #0x1ba04b5f                           ; 03004b5f fca861d0
+vmul o20, o20, r26                                       ; 4284028d 08244185
+vadd.skipinv r2, pa48.zzzz, pa24                         ; a049160c 08a04184
+p1 vdsx pa10, -|pa64|.h1ww, sa10.wwww                    ; b177b805 0a2431e6
+vdsy.skipinv pa8, pa26.zwww, pa92                        ; a12d436e 08a44186
+vmax.skipinv o18, o0.0wz1, |r30|.xxxx                    ; 424e600f 08c40195
+p2 vdp pa0, r28.y10y, r20                                ; 0014f38a 0b04418a
+vrcp.skipinv r4, pa22.w                                  ; 80400581 30800018
+vrsq.rpt16 o12, #88                                      ; 80c02c01 3002f201
+!p1 vlog.skipinv.rpt6 o8, -r12.y                         ; 00800301 36805429
+vexp.skipinv o4, #19                                     ; 80400981 30820601
+vpcku8f32.scale.end sa10.xw, pa14, pa0, zhxy             ; a14c0780 40180c24
+smp1d.data r78, o2, #101, drc0                           ; a9c07280 e0070020
+smp3d.skipinv.f16.info r16, sa20, sa12, drc0             ; e2028300 e0858844
+phas.nosched #2, #3                                      ; a0000103 fa430800
+emitvertex.freep #1, #0                                  ; a0200000 fb235001
+p3 mov.nosched.rpt16 o7, r14                             ; 20e00700 5441f009
+!p0 limm.skipinv r4.x, #0x18435050                       ; 00835050 fca06a20
+vmad.skipinv.end pa2, r6.wwww, sa14.wwww, r22            ; c07c31cb 00908182
+!p2 vmul r4, pa8, |r8|                                   ; 80840104 0e244194
+vfrc.end pa28, o18.xxxx, r54.zzzz                        ; 4380225b 08102182
+pn vdsx.end r2, pa12.zzzz, c14.wwww                      ; 9049318e 0f313184
+vmin.skipinv r12, o28.yyyy, r30.zzzz                     ; 41a4d38f 08842180
+vmax.skipinv sa46, -r90, sa14.wwww                       ; 35c46b47 08ac31a4
+p0 vrcp.skipinv r0, o6                                   ; 40000181 31800000
+pn vrsq.skipinv.end r8, o2                               ; 40800081 37900200
+vexp.rpt13 pa8, |c18|.y                                  ; 40800901 3002c64a
+vpcku8f32.skipinv.scale r6.xyw, r92, pa12, wzzz          ; 20d62e8d 40800c2c
+smp1d.f32 pa30, r30, r8, drc0                            ; 23c3c200 e001c080
+smp3d.skipinv.f16.info.minpack r16, r6, pa2, drc0        ; a200c080 e0898840
+phas #2, #2                                              ; a0000102 fa430000
+emitvertex #2, #2                                        ; a0000002 fb235002
+pn mov.rpt1.end o4, r29                                  ; 20800e80 57110009
+!p1 limm.nosched sa24, #0x7045c9d2                       ; 0305c9d2 fc69cc20
+vmad pa30, r8, o28.xxxx, #58                             ; 63c043ba 00218182
+!p1 vmul r16, pa0.yyy2, sa30.zzzz                        ; b224800f 0d602180
+vfrc.skipinv.end o24, sa20.y101, r10                     ; c314a285 08d44189
+vdsx r4, o10.1y0h, r80.xxxx                              ; 4086b168 08640188
+vdsy sa14, pa26.yyyy, o18                                ; 91e4c349 080c4180
+p1 vmin r24, o6.h10w, c24.wwww                           ; 5317d0d8 0a253188
+vmax o20, r22, |r10|.wwww                                ; 028462c5 08243195
+vrcp.skipinv.nosched r222, #102                          ; 8de03301 30820800
+vrsq.rpt1 sa28, sa12.y                                   ; c1c00301 30080208
+vlog.nosched r0, sa6.y                                   ; c0000181 30000c08
+pn vexp.skipinv.end sa18, r6.y                           ; 01200181 37980608
+vpcku8f32.skipinv.scale.rpt2 r30, o24, pa10, wzwz        ; 63d6cc8b 40801c3c
+pn smp1d.nosched.f16 r10, pa8, pa0, drc0                 ; a1410000 e7418004
+p3 smp2d.skipinv r4, o22, o60, drc1                      ; 6082cf00 e4850401
+smp3d.skipinv.rpt3 pa8, r4, pa4, drc1                    ; a1008100 e0a12881
+emitstate #3, #0                                         ; a0000000 fb234003
+emitvertex #0, #1                                        ; a0000001 fb235000
+p1 limm.skipinv r4, #0x6a0f0e06                          ; 008f0e06 fca1a500
+vmad r8, |r6|, -o24, -pa10                               ; 61003305 002491a8
+!p1 vadd.skipinv.end pa12, r0.1y21, r14                  ; 01869007 0dd4418e
+!p0 vfrc.nosched o26, -o8.wwww, |r14|.wwww               ; 436da107 0c2439b5
+vdsy r10, sa30, r24                                      ; c14443cc 08244184
+vmin.skipinv.end r46, sa12.whzh, c0.wwww                 ; d5ddd180 08f53184
+vmax.skipinv.end r18, r90, o6                            ; 12446b43 08b44184
+vdp.skipinv r10, pa28.yyyy, r30                          ; 8164f38f 08844180
+vrcp.skipinv.end sa122, -r4.z                            ; 07a00101 30980030
+!p0 vlog.skipinv o16, r30.z                              ; 01000781 35800411
+p2 vexp.skipinv r2, pa2.z                                ; 80200081 33800610
+!p0 smp1d.skipinv.nosched.end r24, pa194, r0, drc0       ; 23184000 e5d10004
+p3 smp2d.data pa26, r14, pa6, drc1                       ; a341c180 e40104a1
+phas #2, #3                                              ; a0000103 fa430000
+emitstate.nosched #0, #1                                 ; a0000080 fb234800
+!p1 mov pa44, o28                                        ; 65800e00 5601000a
+p0 limm.f17 pa16.x, #0xd7dbc153                          ; 021bc153 fc2753e2
+vmul pa24, -r26.01w0, sa10.zzzz                          ; 33360345 084021a6
+vadd o4, o20.xxxx, r8.wwww                               ; 40801284 08003181
+vdsx sa16, o20.www0, sa0                                 ; 722db280 08484184
+!p2 vdsy.skipinv.end pa0, -r0.x122, sa22                 ; 3014400b 0ef041ae
+p0 vmax.skipinv.end sa0, o2.wz01, r18.yyyy               ; 4009e049 09dc1188
+vdp o6, pa20.1210, pa10.yyyy                             ; a0faf285 08401189
+p2 vrcp.end r0, pa16.w                                   ; 80000401 33100018
+vrsq r24, r30                                            ; 01800781 30000200
+p1 vlog.skipinv r26, |o28|.z                             ; 41a00701 32800450
+vpcku8f32.scale.end r8.yzw, r16, sa16, wzxy              ; 310e0810 40100c38
+smp1d.skipinv.data pa20, pa100, pa20, drc1               ; a28c8500 e08100a5
+smp3d.info pa24, r12, r2, drc0                           ; 23018080 e00108c0
+phas #3, #2                                              ; a0000182 fa430000
+emitvertex.freep #3, #76                                 ; a020004c fb235003
+mov.skipinv o61.x, o24                                   ; 67a00c00 50810009
+!p0 limm.skipinv sa10, #0xfadc9ac3                       ; 015c9ac3 fcabeb60
+vmad.skipinv.nosched o106, pa26.xxxx, -o10.xxxx, sa30    ; 7d40d14f 008089a5
+p0 vmul r20.x, sa16, r12                                 ; c2840206 09244084
+vfrc pa8, -sa30.0whh, pa20.zzzz                          ; e12e23ca 086421ae
+vdsx.nosched r10, r22.hhx1, |o24|.yyyy                   ; 115fb2cc 08441990
+vmin.skipinv r12, |r20|.w2y1, c14                        ; 11b9d28e 08c541c0
+p0 vmax.skipinv r4, |pa24|.zzzz, sa28.xxxx               ; b089630e 09a001c4
+!p1 vrcp.skipinv.end r24, sa30                           ; c1800781 36900000
+vrsq.skipinv sa18, o6.z                                  ; 41200181 30880210
+!p1 vlog.skipinv.nosched pa30, sa48.w                    ; c1e00c01 36800c1a
+vexp.skipinv pa12, pa60                                  ; 80c00f01 30800602
+vpcku8f32.rpt13 o1, r2, o22, yzyz                        ; 10324117 4000cc3d
+p3 smp2d.info.rpt4 r20, r104, r18, drc1                  ; 228d0480 e4213441
+p2 smp3d.skipinv.f16 pa22, sa14, r16, drc1               ; 22c1c400 e3858885
+emitstate #0, #1                                         ; a0000080 fb234000
+emitvertex.freep #2, #2                                  ; a0200002 fb235002
+mov.skipinv sa10.x, r24                                  ; 21400c00 50890008
+limm.skipinv o30, #0xbc9e2315                            ; 03de2315 fca2f041
+vmad.skipinv r94, |pa28|.yyyy, o4.xxxx, |o28|.xxxx       ; 5bc4e08e 00840194
+vadd sa20, -|pa6|.12hy, o6                               ; 92ba90c3 080c41ec
+vfrc.skipinv r2, c30, sa12.wwww                          ; 70442786 08a63184
+vdsx.end sa96, pa10.0w1w, r18                            ; 8c2e3149 083c4188
+!p0 vdsy.skipinv o12, pa4.01yz, r24                      ; 81b6408c 0ca04181
+vmin o24, |c0|.zzz1, r14.wwww                            ; 43095007 084631c5
+!p2 vdp sa2, sa20.xxxx, sa30                             ; f040728f 0e084180
+vrcp.skipinv.end o22, sa28                               ; c1600701 30900001
+vrsq.skipinv sa16, o28.y                                 ; 41000701 30880208
+vlog.skipinv.f17 r10, pa12.w                             ; 80a00301 30840418
+p0 vexp o8, r124.y                                       ; 00801f01 31000609
+p1 smp1d.info.rpt3 r104, r12, r10, drc1                  ; 2d018280 e2212041
+p0 smp2d.nosched.end r112, o0, r26, drc1                 ; 2e000680 e1550401
+phas.nosched #3, #2                                      ; a0000182 fa430800
+emitstate #1, #1                                         ; a0000080 fb234001
+mov.f17 sa6, pa8                                         ; a0c00400 500d0008
+limm.skipinv.nosched pa16, #0x664514a2                   ; 020514a2 fce19122
+p1 vmul.skipinv o14, r24.yy21, r20.zzzz                  ; 01c4830a 0ac4218d
+p1 vadd.skipinv.nosched.end pa4, o8, r20                 ; 4084110a 0ab44986
+p1 vdsx.skipinv.end sa6, r10.xhwy, r12.yyyy              ; 00fc3146 0a9c1184
+vdsy.skipinv o6, sa14.hzxw, pa30                         ; e0cbc1cf 08a44181
+vmax.nosched r10, pa28.wxz1, |r14|.yyyy                  ; 8141e387 08441994
+pn vdp.skipinv o8, c52, o14.yyyy                         ; 51047d07 0fa61185
+vrcp.skipinv o158, r20.w                                 ; 09e00501 30800019
+p1 vrsq o2, -r4.y                                        ; 00200101 32000229
+p0 vlog sa16, r100.y                                     ; 01001901 31080408
+vpcku8f32.skipinv.scale.end r4, pa10, sa14, yyzz         ; b095850f 40900c3c
+p0 smp1d.minpack pa26, pa8, c6, drc0                     ; 63410300 e10b0084
+p2 smp3d.nosched.f32.info pa20, sa24, #37, drc0          ; a2831280 e347c8c4
+phas #0, #0                                              ; a0000000 fa430000
+emitvertex #0, #3                                        ; a0000003 fb235000
+pn mov.skipinv pa127, r2                                 ; 2fe00100 5781000a
+limm o0, #0x59f97bf5                                     ; 00197bf5 fc2160f1
+vmad.skipinv sa24, -|r2|, sa16, |r24|                    ; c300120c 00ac91b0
+pn vmul o8, o16.y2h2, |r16|                              ; 41388208 0f60419d
+vfrc.skipinv.end r8, r26.w2y1, o18.yyyy                  ; 1139a349 08d41180
+vdsx.end pa86, -r44.z02z, |o0|.wwww                      ; 1ad13580 083031be
+p1 vmin sa74, pa20.zw2y, r28                             ; 894d528e 0a0c418c
+vmax.skipinv o10, c2.xxxx, r92                           ; 414060ae 08824181
+vdp o0, sa10, pa0.wwww                                   ; e0047140 08243185
+vrcp.rpt16 r12, o2.z                                     ; 40c00081 3000f010
+vrsq.nosched.end r24, o8                                 ; 41800201 30100a00
+p2 vexp.skipinv r6, pa30.w                               ; 80600781 33800618
+vpcku8f32.skipinv.scale pa22.x, pa82, sa16, zzyx         ; b2c42990 40800c06
+p2 smp1d pa20, o10, o14, drc0                            ; 62814380 e3050080
+pn smp2d.f16.data r20, sa8, r20, drc0                    ; 22810500 e7058424
+!p1 smp3d.skipinv r8, sa108, sa66, drc1                  ; e10d9080 e6850805
+emitstate #0, #1                                         ; a0000080 fb234000
+emitvertex #2, #2                                        ; a0000002 fb235002
+mov.skipinv.nosched.f17 sa87, sa18                       ; eae00900 50cd0008
+limm.nosched o6, #0x25a2e2c5                             ; 00c2e2c5 fc6090d1
+p0 vmad r14.y, r4.xxxx, #42, #8                          ; a1c02a88 01039100
+!p1 vadd.skipinv o28, o8.wwww, pa4.xxxx                  ; 63ad9102 0da40185
+!p1 vfrc.skipinv o6, sa2.yyyy, r6.yyyy                   ; c0e4a043 0d841181
+p0 vdsy.skipinv r28.y, r10.z12y, r14.wwww                ; 03954147 0984310c
+!p0 vmin.end pa12, o12.011w, r26                         ; 41b6518d 0c34418a
+vmax sa22, -pa2, o22.xxxx                                ; 92c4604b 082c01a4
+p1 vdp r26, -sa4.zzzz, r22                               ; c349708b 0a2041a4
+vrcp.nosched.end sa28, #59                               ; 81c01d81 301a0800
+vrsq sa18.xy, o28.y                                      ; 41200703 30080208
+vlog.skipinv.rpt16.end sa10, sa26.w                      ; c0a00681 3098f418
+vexp.skipinv.rpt16 o188, -r10.w                          ; 0bc00281 3080f639
+smp1d.skipinv.end r28, r28, r20, drc1                    ; 23838500 e0910001
+smp2d.skipinv r73, r30, r60, drc1                        ; 2923cf00 e0810401
+phas #3, #0                                              ; a0000180 fa430000
+emitstate.f17.freep #1, #3                               ; a0200180 fb274001
+pn mov pa20, r28                                         ; 22800e00 5701000a
+limm.skipinv r38, #0x52a56f4e                            ; 04c56f4e fca14150
+vmul.skipinv.nosched.end r20, r24.wwww, c38              ; 12ad8326 08b54984
+vadd o6, |pa28|.xzhy, r18.yyyy                           ; 80e81389 080411cd
+vfrc.end r6.x, pa22.1x21, o0.xxxx                        ; 90c2a2c0 0854008c
+vdsx o0, pa10.1hxw, sa26.wwww                            ; b01eb14d 08243181
+vdsy.skipinv o26, pa0.yz1h, o14                          ; 9368c007 08e44189
+!p2 vmax sa50, r20.wy00, pa10.wwww                       ; 2645e285 0e483188
+pn vdp.skipinv.end pa30, sa16, |r2|                      ; c3c47201 0fb44196
+p2 vrsq.rpt7 r110, pa2.z                                 ; 86e00081 33006210
+p2 vlog.skipinv.nosched o12.xy, #38                      ; 80c01303 33820c01
+vpcku8f32.scale.end r16.xz, pa4, r102, yyzw              ; 82048267 40100c14
+pn smp1d.data.minpack.rpt3.end pa10, r22, pa56, drc1     ; a142ce00 e73920a1
+smp3d pa6.x, r14, r10, drc1                              ; 20c1c280 e0010881
+phas #2, #119                                            ; a0000177 fa430000
+emitvertex #3, #2                                        ; a0000002 fb235003
+mov.skipinv r6, r20                                      ; 20c00a00 50810008
+limm r26, #0xccd8b1c4                                    ; 0358b1c4 fc233060
+vmad sa0, pa18.yyyy, pa30.wwww, sa84.yyyy                ; b03493ea 00082184
+p1 vmul o82, o8, pa24                                    ; 6a44010c 0a244185
+vfrc.skipinv.end sa12, r20.hxxh, r4.xxxx                 ; 0183a282 08fc0180
+vdsx.end pa10, sa12.hyz1, |r26|.zzzz                     ; c147b18d 08542196
+p2 vmin pa16, pa16, sa4.zzzz                             ; b2045202 0b242186
+p0 vmax pa74, r22.zyz0, sa8                              ; 394562c4 09404186
+vrcp o12, o12.w                                          ; 40c00301 30000019
+p1 vrsq.skipinv.end r22, -pa22                           ; 81600581 32900220
+vlog.skipinv.rpt14 pa92, -pa4.w                          ; 85c00101 3080d43a
+vexp r0, o4                                              ; 40000101 30000600
+vpcku8f32.scale.end pa22, sa88, sa0, wzyw                ; f2de6c81 40100c3e
+smp2d pa6.x, pa8, r26, drc1                              ; 20c10680 e0010485
+smp3d.skipinv.info r18, pa22, pa14, drc0                 ; a242c380 e0810844
+emitstate #3, #3                                         ; a0000180 fb234003
+emitvertex.freep #1, #1                                  ; a0200001 fb235001
+p3 limm.skipinv r22, #0xa34a424e                         ; 02ca424e fca289a0
+vmad r30, pa14, o6.xxxx, o24.xxxx                        ; 53c070cc 00200184
+vadd.nosched r24, r24.xxxx, o10.zzzz                     ; 13001305 08002980
+!p1 vfrc.skipinv r28, o4, o26.xxxx                       ; 5384208d 0da40184
+vdsy.skipinv r24, sa86, pa28.wwww                        ; e3044ace 08a43184
+vmin r14, |r16|.0z12, sa30                               ; 31ea520f 086041c8
+vdp.skipinv r10, sa6.x0z1, r12.wwww                      ; c15070c6 08c43184
+vrcp.skipinv sa8, o8                                     ; 40800201 30880000
+vrsq.nosched.rpt4 o24, sa10                              ; c1800281 30003a01
+vlog.skipinv.end r20, -pa24.z                            ; 81400601 30900430
+p2 vexp.skipinv sa16, o10.y                              ; 41000281 33880608
+smp1d.f32.data.rpt1 pa28, sa24, #4, drc0                 ; a3830200 e027c0a4
+p2 smp2d.skipinv r20.x, o28, #99, drc1                   ; a283b180 e3870401
+phas #2, #2                                              ; a0000102 fa430000
+emitstate.freep #2, #2                                   ; a0200100 fb234002
+emitvertex.freep #1, #1                                  ; a0200001 fb235001
+mov.skipinv r89, sa16                                    ; eb200800 50810008
+limm.skipinv pa18, #0x12ea51d7                           ; 024a51d7 fca04172
+vmul r14, -sa0.x1hw, o122                                ; d1f4003d 082441ac
+vadd r12, |o10|.w212, pa18                               ; 61b99149 086041c8
+vdsy.skipinv pa14, pa30.zzzz, |r12|                      ; 81c943c6 08a04196
+vmin.skipinv.nosched sa12, pa12.22w2, pa10               ; a1bb5185 08e84984
+vdp.skipinv sa4, r12.xxxx, sa2.zzzz                      ; 30807181 08882180
+vrcp.end o20, r160                                       ; 01402801 30100001
+p0 vrsq.skipinv r14, o96                                 ; 40e01801 31800200
+pn vlog.skipinv pa8, c28.z                               ; 40800e01 37820412
+vexp pa8.y, -|r10|.y                                     ; 00800282 3000066a
+vpcku8f32.skipinv.f17.scale sa26, sa12, sa24, xwyy       ; f34f4618 408c0c3c
+smp1d.skipinv.f16 r4.x, pa4, o126, drc1                  ; 60809f80 e0818005
+smp2d.info r30.x, sa14, sa30, drc1                       ; e3c1c780 e0050445
+phas #1, #0                                              ; a0000080 fa430000
+emitstate.freep #2, #3                                   ; a0200180 fb234002
+p3 mov.rpt8 o18, pa6                                     ; a2400300 54017009
+p1 limm r30, #0xe271dc33                                 ; 03d1dc33 fc238530
+vmul sa8, -sa58, r16                                     ; c1040748 082c41a4
+vadd.skipinv pa26.y, -pa20.wwww, c4                      ; 936d9284 08a54126
+vdsx r10, r52, pa16                                      ; 21443688 08244184
+vdsy r14, r2.2102, pa26                                  ; 21d7404d 08604188
+vmax pa10, pa28.xhx1, r62                                ; 815c639f 08444182
+vdp sa20, |r14|.0zww, o8                                 ; 12aa71c4 082c41c4
+p3 vrsq.skipinv o20, -sa24                               ; c1400601 34800221
+!p1 vlog.skipinv.rpt2 sa10, c16.y                        ; 40a00801 368a1408
+vexp.nosched.f17 o28, r12.y                              ; 01c00301 30040e09
+vpcku8f32.scale r18, pa4, sa8, wyyy                      ; b24d4289 40000c3c
+!p1 smp1d.skipinv r12, o24, #62, drc1                    ; a1831f00 e6870001
+p1 smp3d.skipinv r22, r24, o4, drc0                      ; 62c30100 e2810800
+phas #0, #2                                              ; a0000002 fa430000
+emitvertex #3, #1                                        ; a0000001 fb235003
+mov.rpt8 o6, o22                                         ; 60c00b00 50017009
+limm r12, #0xc59baed3                                    ; 019baed3 fc2310c0
+vmad.end sa0, pa30.yyyy, o102, pa16.xxxx                 ; 6004fcc8 00181184
+!p0 vmul.skipinv sa30, pa24, o4.yyyy                     ; 93c40302 0cac1184
+vfrc r80.y, sa98, o8                                     ; da042c44 08244104
+vdsx.skipinv r2, |c4|.wwww, sa20                         ; 706db10a 08a641c4
+vdsy pa24, o18.yyyy, o18.xxxx                            ; 5324c249 08040182
+vmin.skipinv r28, -r78.xhww, r34                         ; 03bc59d1 08a441a4
+vmax.skipinv pa18, pa4, o2.xxxx                          ; 92446081 08a40186
+vrcp.skipinv.nosched o118, -|r4|.z                       ; 07600101 30800871
+vrsq.skipinv r98, pa16.y                                 ; 86200401 30800208
+p3 vexp.skipinv sa72, sa0.z                              ; c4800001 34880610
+pn vpcku8f32.skipinv.scale.end o120, o18, sa28, wxyy     ; 7f0c499d 47900c3d
+smp2d.skipinv r105, r42, #41, drc1                       ; ad255480 e0830401
+smp3d.skipinv.data r16, r22, o18, drc1                   ; 6202c480 e0810821
+emitstate.freep #0, #3                                   ; a0200180 fb234000
+emitvertex #1, #2                                        ; a0000002 fb235001
+mov.rpt8 r12, pa4                                        ; a1800200 50017008
+p0 limm.skipinv o20, #0x1214b6e7                         ; 0294b6e7 fca04301
+!p0 vmad o10, r14, -pa24, #43                            ; a140732b 022191a1
+!p0 vmul.skipinv o0, |r26|, sa12                         ; 30040346 0ca441c5
+vadd pa12, |pa60|.y0zh, r2                               ; 81909781 086441c6
+vfrc.skipinv r20, r78.w00y, r30                          ; 0291a9cf 08844188
+p1 vdsy.skipinv r24, r28.0xx2, o76                       ; 130243a6 0ae04180
+vmin.skipinv r12, pa24, r10                              ; 81845305 08a44184
+vdp r8, #10, r8                                          ; 81047284 08264184
+vrcp.skipinv r14, sa0.w                                  ; c0e00001 30800018
+vrsq.skipinv r30, o10.w                                  ; 41e00281 30800218
+vlog.skipinv.end r20, pa28.z                             ; 81400701 30900410
+p3 vexp pa8, r16.w                                       ; 00800401 3400061a
+p1 smp1d.skipinv.f16.minpack r2.x, sa24, pa20, drc0      ; a0430500 e28d8004
+smp2d.info r4, pa12, r4, drc0                            ; 20818100 e0010444
+phas #0, #1                                              ; a0000001 fa430000
+emitstate.f17.freep #3, #1                               ; a0200080 fb274003
+p1 mov.skipinv r2, r10                                   ; 20400500 52810008
+limm pa39.x, #0xb7261444                                 ; 04e61444 fc22d192
+vmul r0, pa20, sa30                                      ; b004028f 08244184
+vadd r28, sa16.z2zw, r24.wwww                            ; c399120c 08243184
+vdsx.skipinv o12, sa16.xxxx, o14.zzzz                    ; d1803207 08802181
+vdsy.skipinv sa30, r26.xxxx, pa20.wwww                   ; 23c0434a 08883180
+p2 vmax o0, o16.h222, r20                                ; 401be20a 0b60418d
+vdp.nosched r14, o26.1hxy, o26                           ; 51def34d 08044980
+vrsq r8, -sa30.y                                         ; c0800781 30000228
+!p0 vlog.skipinv.end o4.xy, o250.z                       ; 40403e83 35900411
+vpcku8f32.skipinv.scale.rpt3 pa22, o14, o20, zzyx        ; 52c64794 40802c3e
+smp1d.skipinv.f16.info r26, r4, pa10, drc0               ; a3408280 e0818040
+p3 smp3d r112, sa24, r26, drc0                           ; 2e030680 e4050804
+phas #1, #2                                              ; a0000082 fa430000
+emitvertex #1, #0                                        ; a0000000 fb235001
+mov o0.x, r0                                             ; 20000000 50010009
+vmad.skipinv sa24, r2.yyyy, pa10.zzzz, pa12              ; a3241146 00888180
+vmul.skipinv r4.x, -sa28.xxxx, |r24|.xxxx                ; c080038c 088000b0
+vfrc.skipinv r4, pa16.wyxy, sa2.xxxx                     ; b085a201 08840180
+vdsx.skipinv.end pa10, #22, r22                          ; 8144358b 08b64186
+!p2 vmin.skipinv r20, r4.h0wz, r28                       ; 02b3d08e 0ea04184
+vmax.skipinv.nosched r4, pa20.h2zx, sa18.wwww            ; b09be289 08803984
+vdp sa116, sa28.xw10, r16                                ; ceac7388 08484188
+p0 vrcp.end o52, sa4.z                                   ; c3400101 31100011
+p0 vrsq pa100, sa182.w                                   ; c6402d81 3100021a
+vexp.rpt13.end r116, r52.w                               ; 07400d01 3010c618
+!p0 vpcku8f32.nosched.scale.end pa20.x, sa20, pa28, zwzw ; e2840a9c 45500c06
+p0 smp2d r28, pa18, pa30, drc0                           ; a3824780 e1010404
+smp3d.nosched pa19.x, sa10, r6, drc1                     ; 22614180 e0450885
+emitstate #2, #3                                         ; a0000180 fb234002
+emitvertex #3, #2                                        ; a0000002 fb235003
+limm.skipinv r33, #0x56303689                            ; 04303689 fca15110
+!p0 vmad r108, r30, sa126, r10.xxxx                      ; cd80ffc5 02201180
+!p0 vadd.skipinv o18, -o0.h111, pa8                      ; 62779004 0cc441a9
+!p0 vfrc.skipinv sa22, sa0.1w2w, r26.wwww                ; c2cea00d 0cac318c
+vdsy sa24, sa2.1z20, pa30                                ; e30ac04f 0848418c
+vmin.skipinv.nosched o14, r40.002z, pa2                  ; 21d25501 08a0498d
+p1 vdp sa26.y, r12.y0xz, r20                             ; 0350f18a 0a284100
+!p0 vrcp.nosched r12, sa6                                ; c0c00181 35000800
+vrsq sa2.y, r30.z                                        ; 00200782 30080210
+vlog r20, r2                                             ; 01400081 30000400
+p2 vexp.nosched pa28, pa14.w                             ; 81c00381 33000e1a
+vpcku8f32.skipinv.scale.rpt6 sa18.xw, o26, pa16, xyyy    ; 624c0d10 40885c24
+p3 smp1d pa10, r116, o0, drc1                            ; 614e8000 e4010081
+p2 smp2d.skipinv.info r8, r26, #82, drc0                 ; a1036900 e3830440
+phas #1, #2                                              ; a0000082 fa430000
+emitstate.freep #3, #3                                   ; a0200180 fb234003
+mov.skipinv o0, sa20                                     ; e0000a00 50810009
+limm.skipinv r28.x, #0xfeed903b                          ; 038d903b fca3f170
+vmul r14, r22.wwww, sa8.zzzz                             ; 31ed82c4 08242184
+vadd r18, r26.zw1z, sa0                                  ; 326d1340 08204188
+p2 vdsx.skipinv.nosched pa6, o124.hhzy, o8               ; 50dfbf84 0b844986
+vdsy.skipinv r22, r14, r30                               ; 02c441cf 08a44184
+vmax.skipinv.end r30, sa24.z2yx, sa20                    ; f3f9630a 08904180
+vdp pa24, #59, o2                                        ; 93047ec1 08264186
+vrcp.f17 sa2, #88                                        ; 80202c01 300e0000
+pn vrsq pa8, r28                                         ; 00800701 37000202
+vlog.skipinv o20, sa4.w                                  ; c1400101 30800419
+p0 vpcku8f32.skipinv.scale.end sa30, r90, pa4, wxyz      ; 23d46d85 41980c3c
+smp1d r28, r8, r2, drc0                                  ; 23810080 e0010000
+!p1 smp2d.skipinv.rpt1 r20, r6, r8, drc0                 ; 2280c200 e6a10400
+smp3d.skipinv.f16.minpack r24, r10, r0, drc0             ; 23014000 e0898800
+phas #1, #2                                              ; a0000082 fa430000
+emitstate.f17.freep #1, #25                              ; a0200c80 fb274001
+emitvertex #0, #116                                      ; a0000074 fb235000
+mov.skipinv.rpt6 pa24.x, r14                             ; 23000700 5081500a
+limm.skipinv r26, #0x8c88c8df                            ; 0348c8df fca23040
+pn vmad r24, r0, |o0|, sa22                              ; 7300000b 032091c0
+vmul sa4, c2.y1hx, pa12.xxxx                             ; 60b48086 080a018c
+vfrc.nosched pa28, r28, r8                               ; 03842384 08244986
+vdsx.skipinv pa60, r14, r24.zzzz                         ; 078431cc 08a42186
+p2 vmin.skipinv.nosched r2, #29, |o28|                   ; 9044574e 0ba64994
+vmax.skipinv r26, #27, pa2                               ; a34466c1 08a64184
+p2 vrcp.skipinv.rpt10 r0, r28                            ; 00000701 33809000
+p3 vrsq o24, r26                                         ; 01800681 34000201
+vexp.skipinv.end r12, r20                                ; 00c00501 30900600
+vpcku8f32.scale pa17, c2, pa12, wwwz                     ; 6237c28d 40020c3e
+smp2d.skipinv r2, r6, r2, drc1                           ; 2040c080 e0810401
+!p0 smp3d.skipinv.f16.data r12, r28, r6, drc1            ; 21838180 e5818821
+emitstate.freep #1, #0                                   ; a0200000 fb234001
+emitvertex #2, #3                                        ; a0000003 fb235002
+!p0 limm r22, #0xd9166d70                                ; 02d66d70 fc236a80
+vmad.skipinv.nosched pa20, r8, o28.zzzz, r14             ; 42a04387 00a08982
+p2 vadd o28, r10.0yhw, r22.zzzz                          ; 03a6114b 0b24218d
+p1 vfrc.skipinv r30, -sa14.x0x2, r4                      ; c3d021c2 0ae041a0
+vdsy.skipinv sa26, -r6.xhxw, o0.xxxx                     ; 135c40c0 08ac01a0
+vmin r88, r22.yzh0, r28.wwww                             ; 0b28d2ce 0840318c
+!p1 vdp.skipinv sa0, o24.yyyy, sa8                       ; 7024f304 0d8c4180
+p0 vrcp o8, r0.z                                         ; 00800001 31000011
+p0 vlog r24, -r10                                        ; 01800281 31000420
+vexp pa24, #12                                           ; 81800601 30020602
+smp1d.f16.data.minpack r22, pa2, o82, drc1               ; 62c05480 e0098025
+smp2d.skipinv.f32 r2, r26, r48, drc1                     ; 20434c00 e081c401
+phas #0, #0                                              ; a0000000 fa430000
+emitstate.f17.freep #0, #1                               ; a0200080 fb274000
+mov.skipinv sa14, r24                                    ; 21c00c00 50890008
+limm pa8, #0xdc240989                                    ; 01040989 fc237012
+p0 vmul.skipinv sa10, o26.01xz, r18.zzzz                 ; 41560349 09a82180
+vadd pa24, sa12.zxwy, pa14.wwww                          ; e3211187 08043186
+vdsx.skipinv.end sa14.y, r12.xxxx, o4.zzzz               ; 11c03182 08982100
+vdsy.skipinv r8, o6.xxxx, pa20.wwww                      ; 610040ca 08803180
+!p0 vmax.nosched r0, r10.1210, |r24|                     ; 003ae14c 0c404998
+vdp.nosched sa66, |r24|.wwww, r16.wwww                   ; 086df308 082c39c4
+p3 vrsq.nosched.rpt6 sa2.xy, -sa12.w                     ; c0200303 34085a38
+!p1 vlog.skipinv pa18, |r26|.y                           ; 01200681 3680044a
+vexp sa6, r4.z                                           ; 00600101 30080610
+vpcku8f32.skipinv.scale.end o28, sa14, r30, xyxx         ; c385071e 40900c3d
+smp1d.skipinv.minpack.rpt3.end r30, sa8, sa8, drc1       ; e3c10200 e0bd2005
+smp3d.skipinv r0, pa6, sa2, drc1                         ; e000c080 e0810805
+phas #3, #0                                              ; a0000180 fa430000
+emitstate.freep #2, #2                                   ; a0200100 fb234002
+emitvertex.freep #3, #3                                  ; a0200003 fb235003
+pn mov.skipinv.rpt12 pa4, sa28                           ; e0800e00 5781b00a
+!p0 vmad r28, pa24.xxxx, |o16|, o8.yyyy                  ; 5380c204 020031c4
+p2 vmul o22, pa56.wwww, pa30                             ; a2ed870f 0b244185
+pn vfrc.nosched o16, o30.zww0, c12.xxxx                  ; 522d23cc 0f410985
+vdsx.skipinv sa22, r20, r14.zzzz                         ; 02c43287 08ac2184
+vmin.skipinv.end r20, pa0.wwww, r28                      ; 82add00e 08b44184
+vmax pa26, |sa12|, sa10                                  ; f3446185 082441c6
+vrcp o28, |c24|                                          ; 41c00c01 30020041
+vrsq r8, sa30.y                                          ; c0800781 30000208
+vlog.skipinv.f17.rpt14.end pa18, r6.z                    ; 01200181 3094d412
+vexp.nosched sa10, #86                                   ; 80a02b01 300a0e00
+vpcku8f32.scale.rpt14 sa26, sa10, r12, zxyw              ; c35c458c 4008dc3c
+smp2d.skipinv r22, sa10, pa80, drc0                      ; a2c15400 e0850404
+smp3d.skipinv pa20, sa26, r20, drc0                      ; 22834500 e0850884
+emitvertex.freep #0, #3                                  ; a0200003 fb235000
+mov.rpt12 r16, pa22                                      ; a2000b00 5001b008
+vmad.skipinv r22, r12.wwww, |pa4|, -sa22                 ; b2cc608b 008091c8
+vmul.skipinv r6, r28.yyyy, r2                            ; 00e48381 08844180
+vfrc.skipinv.end r20, |c18|, o14.wwww                    ; 52842487 08b631c4
+pn vdsx.skipinv.end o22, r2.zzzz, |r18|                  ; 02c93049 0fb04195
+vmin r2, -|c4|.wwww, c30                                 ; 506dd11e 082741e4
+vmax.skipinv o24, |pa28|, |r14|                          ; 83046387 08a441d5
+p0 vrcp.skipinv sa100, |r10|                             ; 06400281 31880040
+vrsq.skipinv.rpt12 sa16, pa10                            ; 81000281 3088b200
+vexp.skipinv r16, pa68.z                                 ; 81001101 30800610
+vpcku8f32.skipinv.scale o4.xy, r64, o12, wxyh            ; 1084208d 40800c0d
+smp2d.f32 r78, sa12, o16, drc0                           ; 69c18400 e005c404
+smp3d.skipinv.f32 r28, r4, r2, drc0                      ; 23808080 e081c800
+emitstate.freep #3, #1                                   ; a0200080 fb234003
+emitvertex.freep #0, #3                                  ; a0200003 fb235000
+limm.skipinv o14, #0xb1b3823e                            ; 01d3823e fca2c0d1
+vmad pa42, |pa12|, r10.yyyy, pa0                         ; 25506140 00248186
+vadd.nosched sa2, sa26.wwww, o12.xxxx                    ; d06d9346 082c0984
+vfrc.skipinv.end pa18, sa24.2w0z, r16                    ; c24f2308 08b0418a
+vdsy.skipinv pa8, r26.ywzx, c22                          ; 110cc356 08814186
+pn vmin.skipinv r0, r22, pa4.yyyy                        ; 200452c2 0fa41184
+p1 vdp r0, r16.11w2, r74                                 ; 0036f225 0a604184
+vrcp.end o10, o8.w                                       ; 40a00201 30100019
+!p0 vlog.skipinv.rpt14 o2, pa30.w                        ; 80200781 3580d419
+p3 vexp.skipinv.nosched r30, c14.z                       ; 41e00701 34820e10
+smp1d.skipinv.nosched.f32 r30.x, r6, r18, drc1           ; 23c0c480 e0c1c001
+smp2d.f32.data r24, r18, o10, drc0                       ; 63024280 e001c420
+phas #0, #3                                              ; a0000003 fa430000
+emitstate.freep #2, #1                                   ; a0200080 fb234002
+emitvertex #1, #3                                        ; a0000003 fb235001
+!p0 mov.skipinv r8, #25                                  ; a1000c80 55830008
+pn limm.nosched pa10, #0x66c03937                        ; 01403937 fc619f62
+vmul r18, sa16.yyyy, o20                                 ; d264820a 08044180
+vadd r30, r24.w02z, pa12.yyyy                            ; 23d19306 0820118c
+vfrc o62, |o46|.22xx, pa2.wwww                           ; 67db25c1 080031c1
+pn vdsx.skipinv sa30, r38.002y, |sa20|                   ; 33d234ca 0f8c419c
+!p1 vdsy sa42, -o22.zx1w, o10                            ; 556142c5 0d2c41a8
+vmax.nosched r24, -pa22.zzzz, r28                        ; 830962ce 082049a4
+p2 vdp o30, |r4|, pa8.xxxx                               ; 23c47084 0b2401c5
+vrsq.f17.rpt14 o10, -r12.w                               ; 00a00301 3004d239
+vlog o8, o12.y                                           ; 40800301 30000409
+vexp sa22, pa26                                          ; 81600681 30080600
+vpcku8f32.scale.rpt14 pa12, r6, o16, xwwx                ; 1187c310 4000dc3e
+smp1d.skipinv.f32.info r55, r22, o10, drc0               ; 66e2c280 e081c040
+p2 smp3d.nosched pa14, r30, r12, drc1                    ; 21c3c300 e3410881
+phas #0, #1                                              ; a0000001 fa430000
+emitvertex #2, #1                                        ; a0000001 fb235002
+p2 mov o4, r66                                           ; 20802100 53010009
+!p1 limm o18, #0xdb10a72a                                ; 0250a72a fc236d81
+vmad.skipinv r14, r16.xxxx, pa20, r26.wwww               ; 81c0828d 00807180
+vmul.skipinv pa6, -r18.zz1h, r14.yyyy                    ; 00e90247 08e411aa
+!p0 vfrc sa10, |o22|, o14.xxxx                           ; 514422c7 0c2c01c4
+p2 vdsx r0, pa18, pa4.xxxx                               ; a0043242 0b240184
+!p1 vmin pa12, r38.yyyy, c2                              ; 11a4d4c2 0d054182
+!p1 vmax.skipinv.end r16, |r14|.10wz, pa22               ; 2232e1cb 0db041c4
+vrcp.skipinv pa18, pa8                                   ; 81200201 30800002
+p2 vrsq.rpt15 r4, o8                                     ; 40400201 3300e200
+vexp.skipinv.end r12, pa8.y                              ; 80c00201 30900608
+vpcku8f32.nosched.scale o73, c44, o4, ywyz               ; 59376c05 40420c3d
+smp2d.nosched.data.minpack r98, o6, #33, drc1            ; ac40d080 e04f0421
+smp3d.skipinv r16, r0, r222, drc1                        ; 22003780 e0810801
+emitstate.nosched.freep #3, #0                           ; a0200000 fb234803
+emitvertex #1, #0                                        ; a0000000 fb235001
+limm r8, #0xc923c168                                     ; 0103c168 fc232090
+vmad.skipinv r6, |pa12|.xxxx, pa18.wwww, r14.yyyy        ; 80f06247 00842184
+vadd.skipinv r34, sa14.xxxx, sa4.xxxx                    ; f44011c2 08800180
+vfrc r26, -o22, o30                                      ; 534422cf 082441a4
+vdsx.skipinv r2, -r16.yyhh, c18.zzzz                     ; 1064b212 08e521ac
+vdsy o12, sa24.wzzz, r8.zzzz                             ; c189c304 08202185
+p2 vmin r8, -r30, |o16|.yyyy                             ; 110453c8 0b2411b4
+!p2 vdp.skipinv.end o26, |sa4|.wwww, r28.zzzz            ; c36df08e 0eb421c5
+vrcp pa2, r12.w                                          ; 00200301 3000001a
+vlog o26.y, pa12.z                                       ; 81a00302 30000411
+vexp sa0.xy, |sa2|.w                                     ; c0000083 30080658
+smp1d.skipinv.nosched.data r2, r14, r18, drc1            ; 2041c480 e0c10021
+smp2d.skipinv pa24, o222, r0, drc1                       ; 231bc000 e0850481
+phas #2, #1                                              ; a0000101 fa430000
+emitstate #2, #2                                         ; a0000100 fb234002
+mov.skipinv sa94, #42                                    ; abc01500 508b0008
+limm r30, #0x931087e0                                    ; 03d087e0 fc224180
+pn vmul.skipinv sa18, r24, o22.wwww                      ; 1244030b 0fac3184
+vadd pa2, -r24.211z, sa18                                ; 30771309 082041aa
+vdsx r16, sa12.0yx0, sa18.zzzz                           ; f2063189 08402180
+vdsy.end r8, #2, pa16.zzzz                               ; a1044088 08362184
+vmax.skipinv r28, |pa0|.x0xw, o6.zzzz                    ; 93906003 08a421c0
+vdp.nosched pa22, pa0.2wzy, r10                          ; 82cf7005 08044986
+!p1 vrcp.skipinv.rpt14 pa4, c18.y                        ; 40400901 3682d00a
+pn vrsq.skipinv.rpt3 sa4, #29                            ; 80400e81 378a2200
+vlog pa12, o8.z                                          ; 40c00201 30000412
+pn vpcku8f32.skipinv.scale pa4, r20, pa4, yzww           ; 209eca05 47800c3e
+smp1d.f32.end r41, pa8, r6, drc0                         ; 25210180 e011c004
+smp3d r30, r12, r18, drc0                                ; 23c18480 e0010800
+phas #0, #3                                              ; a0000003 fa430000
+emitvertex #0, #2                                        ; a0000002 fb235000
+mov.rpt3 sa10, r105                                      ; 21403480 50092008
+limm.skipinv sa24, #0x5e429d82                           ; 03029d82 fca97120
+vmad.skipinv pa4.x, r28.wwww, sa4.xxxx, pa20             ; e08ce08a 00808082
+vmul.skipinv o64, pa16.zzzz, r30.yyyy                    ; 8809020f 08a01185
+!p1 vfrc.skipinv sa18, r24.2h01, sa6.wwww                ; 325f2303 0dcc3188
+vdsx.skipinv sa24, |r30|.xxxx, c18                       ; 130033d2 088941c0
+p0 vmin.skipinv.end r12, -r28, |r6|                      ; 01845383 09b441b4
+vmax.skipinv o22, pa24.zzzz, |sa12|                      ; b2c96306 08a04195
+p0 vrcp pa18, #83                                        ; 81202981 31020002
+vrsq.rpt4 sa10, |r26|                                    ; 00a00681 30083240
+vexp.rpt14.end o0, sa2                                   ; c0000081 3010d601
+pn vpcku8f32.skipinv.scale.rpt11 r8, r30, r30, zyxw      ; 011d0f9e 4780ac3c
+smp2d pa26, pa0, r8, drc1                                ; 23400200 e0010485
+p1 smp3d r65, o6, sa10, drc0                             ; e820c280 e2050800
+emitstate.nosched #2, #104                               ; a0003400 fb234802
+emitvertex.f17 #3, #2                                    ; a0000002 fb275003
+mov.f17.rpt3 pa16, sa14                                  ; e2000700 5005200a
+limm.skipinv r115, #0xe2d9063a                           ; 0e79063a fca38160
+vmad.skipinv r22, r18.wwww, -sa18, -sa8.zzzz             ; f2cc9244 008051a8
+vadd.skipinv.nosched.end r16, r0.0wz1, r26               ; 020e100d 08d44984
+vfrc.skipinv o114, -sa30.01wx, c31                       ; de7623df 088141a5
+!p2 vdsy r6, sa6.yyyy, r18.yyyy                          ; c0e4c0c9 0e041180
+vmin.skipinv pa8, r30.1x0w, pa18.yyyy                    ; 2102d3c9 08a4118a
+vmax.skipinv r16, pa8.yyyy, r14                          ; 8224e107 08844180
+vdp sa2, sa6, sa6                                        ; f04470c3 082c4184
+vrcp.skipinv.nosched.f17.end r28, o2.z                   ; 41c00081 30940810
+vlog.skipinv.end sa2, r138.y                             ; 00202281 30980408
+vexp r10, r24.y                                          ; 00a00601 30000608
+!p0 vpcku8f32.scale sa11.xw, r24, sa14, yyww             ; 317c0c0f 45080c24
+smp1d.f16 pa65, pa24, pa40, drc0                         ; a8230a00 e0018084
+p3 smp2d.rpt1 r24, sa6, o10, drc1                        ; 6300c280 e4250405
+phas #0, #0                                              ; a0000000 fa430000
+emitstate #0, #22                                        ; a0000b00 fb234000
+mov pa26.x, sa28                                         ; e3400e00 5001000a
+limm.skipinv sa6, #0x592a0f1a                            ; 00ca0f1a fca96090
+vmul r10.y, c22, r20.wwww                                ; 4144058a 08263104
+vadd.skipinv r20, pa18, |r26|                            ; 8284124d 08a44194
+pn vfrc sa2, sa54.2xxz, o2.zzzz                          ; d04326c1 0f282180
+!p0 vdsx.skipinv.nosched o48, r24.yyyy, r18.xxxx         ; 0624b309 0c840981
+vdsy.skipinv r22, pa22.1100, r18.zzzz                    ; 82d6c2c9 08c02188
+!p1 vmax.skipinv o30, r0, c6.wwww                        ; 13c46006 0da53185
+pn vdp.skipinv r28, o20.xxxx, o4.xxxx                    ; 53807282 0f800180
+vrcp r18, pa20                                           ; 81200501 30000000
+vrsq.skipinv r30, sa26                                   ; c1e00681 30800200
+vlog pa6, pa18                                           ; 80600481 30000402
+vpcku8f32.skipinv.scale sa14, r28, sa18, yxzz            ; 31d48e13 40880c3c
+smp1d.f16.info r44, pa28, pa10, drc1                     ; a5838280 e0018045
+smp3d.f32.info r20, r20, pa2, drc1                       ; a2828080 e001c841
+phas.nosched #2, #3                                      ; a0000103 fa430800
+emitvertex #0, #1                                        ; a0000001 fb235000
+mov.skipinv.end r26.x, r8                                ; 23400400 50910008
+vmad o4.x, r22.wwww, pa26, sa12                          ; b08cb346 00009081
+vmul.skipinv r18, r0, o0                                 ; 12440000 08a44184
+p1 vfrc r24, pa2, pa20.yyyy                              ; a304204a 0a241184
+vdsx.skipinv pa22, r8, o28                               ; 12c4310e 08a44186
+vmin pa12, r2.wwww, r0.xxxx                              ; 01add040 08240186
+p1 vmax.skipinv.nosched.end o30, r2.zxy2, r10            ; 03e16045 0af04981
+p1 vrcp.nosched.rpt16.end sa30, c20.w                    ; 41e00a01 321af818
+vrsq.skipinv.rpt2 r8, sa30                               ; c0800781 30801200
+vlog.skipinv r2, pa8.z                                   ; 80200201 30800410
+vexp.nosched.rpt14.end r8, -r64.z                        ; 00801001 3010de30
+vpcku8f32.skipinv.nosched.scale o4, pa12, o16, wyww      ; 909dc691 40c00c3d
+smp2d r22, r20, o8, drc0                                 ; 62c28200 e0010400
+p1 smp3d.skipinv.data r8, o78, o30, drc0                 ; 6109c780 e2850820
+emitstate #1, #2                                         ; a0000100 fb234001
+emitvertex.freep #2, #3                                  ; a0200003 fb235002
+limm pa18, #0x54f52571                                   ; 02552571 fc215072
+p0 vmad o30, -r24, r22.yyyy, |pa20|                      ; 23d0c2ca 012081b1
+p1 vadd.skipinv.nosched o2, sa6, c6                      ; d04410c6 0aa54985
+vfrc sa0, sa0.xxxx, r28                                  ; c000200e 08084180
+vdsy r30, c26.1hw1, c42                                  ; 53fec6aa 08474184
+vmin r12, #52, o2                                        ; 91845d01 08264184
+vdp r10, o20.wwzh, sa0.xxxx                              ; 714df280 08640184
+p0 vrcp.skipinv r12, r12.y                               ; 00c00301 31800008
+!p0 vlog.skipinv r12, pa24.y                             ; 80c00601 35800408
+vexp.skipinv sa2, o8.y                                   ; 40200201 30880608
+smp1d.skipinv r20, pa18, o18, drc0                       ; 62824480 e0810004
+pn smp2d.nosched.f16.minpack r25.x, o0, pa0, drc1        ; a3200000 e74d8401
+phas #0, #1                                              ; a0000001 fa430000
+emitstate #3, #3                                         ; a0000180 fb234003
+mov r14, sa18                                            ; e1c00900 50010008
+limm.skipinv.f17 pa24, #0xae5d7312                       ; 031d7312 fca6b122
+vmul.end r6, sa10.hz0y, pa26.yyyy                        ; e0cb814d 08141188
+p2 vadd.end sa20.y, sa0, c18.yyyy                        ; d2841012 0b3d1104
+vdsx.skipinv r30, sa28.h1h2, r8.wwww                     ; c3f7b384 08e0318c
+vdsy.skipinv.end pa6, -|sa12|.y01y, r14                  ; c0f0c187 089441ea
+vmax sa4, r24.x0xw, pa84                                 ; 2090632a 082c4180
+!p0 vdp.skipinv sa26, r16.2hz0, r18.xxxx                 ; 035f7209 0cc80184
+vrsq.rpt7 r18, |r0|.y                                    ; 01200001 30006248
+vlog.skipinv sa26, pa16.y                                ; 81a00401 30880408
+vexp sa12, c6.y                                          ; 40c00301 300a0608
+pn smp1d r84.x, r4, r26, drc1                            ; 2a808680 e7010001
+smp2d.skipinv.f16.end r10, sa14, r90, drc1               ; 2141d680 e0958405
+phas #0, #1                                              ; a0000001 fa430000
+emitstate #1, #2                                         ; a0000100 fb234001
+mov pa8, pa22                                            ; a1000b00 5001000a
+limm.skipinv.nosched.f17 sa2, #0xc1a06019                ; 00406019 fcef00d0
+!p2 vmul o20, o44, |o16|.xxxx                            ; 52840588 0e240195
+pn vadd.end sa12, sa22.xyhh, o16                         ; d1a412c8 0f7c418c
+p2 vdsx.skipinv pa34.y, o2, |sa118|.wwww                 ; 7444307b 0ba43116
+vdsy.skipinv.nosched r8, pa4, r2                         ; 81044081 08a44984
+pn vmax o22, -r26, sa8                                   ; 32c46344 0f2441a5
+p2 vdp o14, r2, o22                                      ; 11c4704b 0b244185
+p3 vrsq sa240, pa114.w                                   ; 8f001c81 34080218
+vlog.skipinv r14, |c26|.w                                ; 40e00d01 30820458
+p3 vexp.nosched.rpt12.end o14, o6.w                      ; 40e00181 3410be19
+vpcku8f32.scale o24.xyz, pa24, r14, zwyx                 ; 83074c8e 40000c1d
+smp1d.skipinv.f16.end r22.x, o24, #47, drc1              ; a2c31780 e0978001
+smp3d.data r80.x, r20, r6, drc0                          ; 2a028180 e0010820
+phas #1, #74                                             ; a00000ca fa430000
+emitvertex.nosched.freep #0, #2                          ; a0200002 fb235800
+mov.skipinv.rpt5.end pa28, c8                            ; 63800400 5093400a
+vmad.skipinv.end sa124, pa26, pa18, o2                   ; 9f80d241 00b89184
+vmul.skipinv r14, r24.wwww, r10                          ; 01ed8305 08a44184
+vfrc.skipinv.end r6, r64.xxxx, pa6                       ; 20c02803 08904180
+vdsx.skipinv.nosched pa10, r40.yyyy, o2                  ; 1164b501 08844982
+vmin.skipinv o16, |sa58|, r20.wwww                       ; c204574a 08a431c5
+!p2 vmax.skipinv r12, r20.0wwy, o10                      ; 11ae6285 0e844184
+vrcp.rpt5.end sa0, |sa18|.y                              ; c0000481 30184048
+vrsq sa2.y, -r12.y                                       ; 00200302 30080228
+vlog r0, |r30|.z                                         ; 00000781 30000450
+vexp.rpt1 r14, o18.w                                     ; 40e00481 30000618
+vpcku8f32.scale o0, c59, sa6, xwwy                       ; 700ffb06 40020c3d
+smp2d.info r18, o128, o22, drc0                          ; 62500580 e0050440
+smp3d r2.x, pa12, c12, drc1                              ; 60418600 e0030805
+emitstate #3, #0                                         ; a0000000 fb234003
+emitvertex #3, #1                                        ; a0000001 fb235003
+!p0 limm.skipinv r26, #0x1b60b9d7                        ; 0340b9d7 fca06bb0
+vmad.skipinv.nosched sa0, |r14|, |r24|.zzzz, o26         ; 1020730d 00ac89c0
+p2 vadd o30, sa10.xxxx, pa16                             ; e3c01148 0b004181
+vfrc.skipinv.end o6, sa26.20xx, sa12.xxxx                ; f0d32346 08900181
+vdsy o20, |o20|.yhy1, pa118.zzzz                         ; 62bcc2bb 084421c1
+p1 vmin r0, pa18, r10                                    ; 80045245 0a244184
+vdp.skipinv.nosched.end o36, sa20.wwww, pa12             ; e4adf286 08b44985
+vrcp.skipinv pa12, pa12.z                                ; 80c00301 30800012
+pn vrsq.rpt1.end r16, |r22|.y                            ; 01000581 37100248
+vlog.rpt13 sa70, sa10.z                                  ; c4600281 3008c410
+vexp.end o0, pa28.y                                      ; 80000701 30100609
+smp1d.skipinv.f16 pa10, sa2, o2, drc0                    ; 61404080 e0858084
+smp2d.skipinv.rpt1 r28, r42, pa12, drc0                  ; a3854300 e0a10400
+smp3d.minpack r2, r32, r106, drc0                        ; 20441a80 e0090800
+phas #0, #0                                              ; a0000000 fa430000
+emitstate.f17 #1, #2                                     ; a0000100 fb274001
+p3 mov r16, o8                                           ; 62000400 54010008
+!p1 limm.skipinv pa26.x, #0xad6402c0                     ; 034402c0 fca2bcb2
+vmul r18, r0.zxhh, o20                                   ; 1261000a 0864418c
+!p1 vadd.skipinv o2, r14, r28                            ; 004411ce 0da44185
+pn vdsx r30, -|sa28|.zzzz, |sa20|.xxxx                   ; f3c9338a 0f2001f4
+vdsy r22, |o20|.0h1z, r4.yyyy                            ; 42fe4282 082011c8
+pn vmax.skipinv r28, o16.1y0w, sa24                      ; 7386e20c 0fa44188
+p2 vdp.end r30, r28.0xz1, r4                             ; 03c27382 0b544184
+p2 vrcp.skipinv.rpt6.end pa28, r12                       ; 01c00301 33905002
+vrsq.skipinv r4, r8.y                                    ; 00400201 30800208
+vlog.skipinv sa4, |r142|.w                               ; 00402381 30880458
+vpcku8f32.scale r16, c14, pa16, xzyx                     ; 62064e10 40020c3c
+smp1d.skipinv pa10.x, pa110, r28, drc0                   ; 214dc700 e0810084
+pn smp3d r12, o26, sa24, drc1                            ; e1834600 e7050801
+phas #2, #76                                             ; a000014c fa430000
+emitvertex #1, #3                                        ; a0000003 fb235001
+!p1 mov.skipinv pa18, o30                                ; 62400f00 5681000a
+p1 limm r59, #0x5e2593d9                                 ; 076593d9 fc217510
+vmad.skipinv.end pa0, -pa26.zzzz, o18.zzzz, r50.wwww     ; 4028d259 009061a6
+p1 vmul r98, r30.w0hw, r2.xxxx                           ; 0c7183c1 0a24018c
+vfrc r6, o30.001w, sa26.yyyy                             ; 70f223cd 08241188
+vdsx.skipinv o18, pa4.1zxw, o20                          ; 924ab08a 08a44181
+vmin r28, -c30.h100, sa6                                 ; 7397d783 084241a8
+p1 vmax.skipinv sa16, pa14.1y00, sa94                    ; b206e1ef 0ac84188
+vrcp.skipinv r20, r30.z                                  ; 01400781 30800010
+p1 vrsq.skipinv r114, r28                                ; 07200701 32800200
+vexp.skipinv.rpt8 r4, r22.z                              ; 00400581 30807610
+vpcku8f32.skipinv.scale r4.x, r32, pa14, yzxw            ; 2084100f 40800c04
+smp2d.skipinv.nosched.data r41, r24, o30, drc0           ; 65230780 e0c10420
+p3 smp3d.skipinv.minpack r49, pa28, c12, drc1            ; 66238600 e48b0805
+emitstate #2, #0                                         ; a0000000 fb234002
+emitvertex.f17.freep #1, #2                              ; a0200002 fb275001
+limm.f17 r26, #0x66497f99                                ; 03497f99 fc259120
+vmad.skipinv o126, |r26|.zzzz, pa4, |pa12|.zzzz          ; afc8d086 00845191
+vadd o2, |r28|.ywy2, r12.zzzz                            ; 006c9386 086021c1
+vfrc.skipinv r10, -sa16.2y12, o4                         ; d1672202 08e041a8
+vdsy sa38, c6.2hzw, r22                                  ; 44df418b 082e4184
+vmin r28, sa102, |r12|.wwww                              ; c3845cc6 08243194
+vdp.skipinv r18, sa6.0wz0, pa12.zzzz                     ; e24e70c6 08c02184
+vrcp o2, |o8|                                            ; 40200201 30000041
+vrsq.skipinv pa26, sa12.y                                ; c1a00301 3080020a
+pn vlog.skipinv o20, o10.y                               ; 41400281 37800409
+p1 vexp.skipinv.rpt3 r4, sa24.z                          ; c0400601 32802610
+vpcku8f32.skipinv.scale r24, r30, r28, zwxx              ; 03070f9c 40800c3c
+p3 smp1d r22, pa22, r20, drc0                            ; 22c2c500 e4010004
+p3 smp2d.skipinv.end pa26, sa18, pa12, drc1              ; a3424300 e4950485
+phas #3, #0                                              ; a0000180 fa430000
+emitstate.freep #3, #2                                   ; a0200100 fb234003
+p3 mov.end r26, o12                                      ; 63400600 54110008
+limm.nosched r26, #0xb56b2262                            ; 034b2262 fc62d0b0
+!p2 vmul.skipinv r12, r0, r104                           ; 01840034 0ea44184
+vadd.end r28, sa8.wh0h, pa112                            ; e39d9138 08744188
+!p2 vfrc o4, -pa14, r26.yyyy                             ; 808421cd 0e2411a5
+p1 vdsx.skipinv r18, sa64.yyyy, |r12|                    ; c264b806 0a844190
+vdsy.skipinv r2, o10.110z, pa0.yyyy                      ; 6056c140 08a01188
+p0 vmax.skipinv sa26, #22, r16                           ; 83446588 09ae4184
+p2 vdp.skipinv pa14, |sa28|, |sa10|.xxxx                 ; f1c47385 0ba401d6
+p1 vrsq sa4, r102.w                                      ; 00401981 32080218
+vlog.skipinv r10, -o4                                    ; 40a00101 30800420
+pn vpcku8f32.skipinv.scale.rpt16 o77, o0, sa20, yxzz     ; 79b48015 4780fc3d
+p0 smp1d.skipinv pa10, r12, pa16, drc1                   ; a1418400 e1810081
+p2 smp3d.skipinv pa8, sa8, #47, drc0                     ; a1011780 e3870884
+phas #0, #2                                              ; a0000002 fa430000
+emitvertex.freep #2, #2                                  ; a0200002 fb235002
+!p0 mov pa18, r2                                         ; 22400100 5501000a
+p0 limm pa26.x, #0x8198429d                              ; 0358429d fc2202c2
+vmad pa24, r24, sa24.wwww, sa14                          ; f330c307 00208182
+vmul.skipinv.end pa14, sa6.wwww, r22.wwww                ; c1ed80cb 08b43186
+vfrc.skipinv pa24, sa20.zx00, o16.wwww                   ; d3012288 08c0318a
+vdsx r80, r2, |pa74|.xxxx                                ; 2a043065 08240194
+vmin.nosched r4, r18, r2                                 ; 00845241 08244984
+vmax.skipinv.end pa18, |r32|.1hwx, o0                    ; 127ee400 089041c6
+!p1 vdp.skipinv r0, #54, sa10                            ; b0047d85 0da64184
+vrcp.skipinv pa2, r0.w                                   ; 00200001 3080001a
+vrsq.skipinv.f17 r216, -o10.y                            ; 4d800281 30840228
+vexp.f17.end r28, |pa10|                                 ; 81c00281 30140640
+!p1 vpcku8f32.scale.rpt11 sa18, r12, pa30, wxwy          ; 224cc69f 4608ac3c
+smp2d.info.minpack r14, r14, pa16, drc0                  ; a1c1c400 e0090440
+smp3d.f32.info r12, o22, o0, drc0                        ; 6182c000 e005c840
+emitstate.f17.freep #2, #1                               ; a0200080 fb274002
+emitvertex.f17.freep #3, #1                              ; a0200001 fb275003
+p2 limm.skipinv.f17 r93, #0x3c5835e                      ; 0ba5835e fca407e0
+vmad r6, r8, -r6, pa6                                    ; 20c040c3 002091a0
+vmul.skipinv pa22, -r14.z222, |r8|                       ; 02d901c4 08e041be
+vadd.skipinv o82, sa0.wwww, |r60|.yyyy                   ; ca6d901e 08a41195
+p0 vfrc.skipinv pa28, pa28.0002, r4.zzzz                 ; 83922382 09e0218a
+pn vdsy.skipinv.end r30, sa10.1wzx, sa12.xxxx            ; f3cec146 0f900184
+vmin.skipinv r16, r72.wwww, r16                          ; 022dd908 08a44184
+p0 vdp.skipinv r8, pa20.0yxx, sa96.wwww                  ; b10672b0 09803180
+!p1 vrcp.skipinv.end r20, r24                            ; 01400601 36900000
+pn vlog r26, o16.w                                       ; 41a00401 37000418
+!p1 vexp.skipinv.end r18, r12                            ; 01200301 36900600
+smp1d r2.x, r112, pa6, drc0                              ; a04e0180 e0010000
+smp2d.f16 pa14.x, o10, r18, drc0                         ; 21c14480 e0058480
+phas #1, #1                                              ; a0000081 fa430000
+emitstate #0, #2                                         ; a0000100 fb234000
+!p0 mov.rpt4 r30, r51                                    ; 23c01980 55013008
+limm o16, #0xab4a61e9                                    ; 020a61e9 fc22a1a1
+pn vmul o2, |r2|.xxxx, pa76.xxxx                         ; 20400066 0f0001c1
+vadd pa0, o20.210w, |o24|                                ; 5017128c 0824419a
+vdsx.skipinv.end r14, o22, r22                           ; 41c432cb 08b44184
+vdsy sa28, r16.wwww, o28                                 ; 13adc20e 082c4184
+vmax.skipinv sa88, pa0.2yw1, pa16.yyyy                   ; ab276008 08cc1184
+p2 vdp pa10, pa6.wwww, c32                               ; 916df0e0 0b254186
+pn vrcp.skipinv.end sa36, #71                            ; 82402381 379a0000
+vrsq.rpt16.end pa8, pa72.w                               ; 80801201 3010f21a
+!p1 vlog.rpt12 r16, -pa10.z                              ; 81000281 3600b430
+p1 vexp r30, r30.y                                       ; 01e00781 32000608
+vpcku8f32.f17.scale r12.y, o20, sa98, yzwx               ; 71860a62 40040c08
+p0 smp1d.skipinv.f16.minpack pa18, o26, r44, drc1        ; 22434b00 e18d8081
+smp3d.skipinv.data r24, pa20, r10, drc1                  ; 23028280 e0810825
+phas #0, #3                                              ; a0000003 fa430000
+emitvertex.freep #3, #3                                  ; a0200003 fb235003
+mov.skipinv.rpt13 r10, r26                               ; 21400d00 5081c008
+!p0 limm sa10.x, #0xb7eb4f58                             ; 014b4f58 fc2adbf0
+vmad.skipinv r26, |r24|.yyyy, sa28, o8.zzzz              ; d344c384 00845180
+p1 vmul r114, r4.zzzz, o78                               ; 1e4900a7 0a204184
+!p0 vfrc.skipinv.end r12, pa26.0ww2, r14.xxxx            ; 81ae2347 0cf00184
+vdsx o24, pa10, |sa0|.xxxx                               ; b3043140 08240195
+vmin r84, sa6.hyxy, sa16.zzzz                            ; fa87d0c8 08042180
+pn vmax.skipinv o18, o28.yz0y, r12                       ; 4248e386 0f844189
+vrcp.skipinv.rpt2 o24, r0.w                              ; 01800001 30801019
+vrsq.nosched.rpt15 pa26, -o20.y                          ; 41a00501 3000ea2a
+p0 vexp sa8, |c2|.w                                      ; 40800101 310a0658
+!p0 vpcku8f32.skipinv.scale.rpt6 pa20, sa28, sa116, xzyx ; f2864e74 45805c3e
+smp1d.f32.data r18, o56, o4, drc0                        ; 62470100 e005c020
+smp2d.nosched.minpack pa95, r20, o0, drc1                ; 6be28000 e0490481
+smp3d.skipinv.f32.data r30, sa30, sa4, drc0              ; e3c3c100 e085c824
+emitstate #1, #0                                         ; a0000000 fb234001
+emitvertex #2, #2                                        ; a0000002 fb235002
+limm r0, #0x8fc1da05                                     ; 0001da05 fc2231e0
+vmad r50, r10.xxxx, |r28|.xxxx, -r26.yyyy                ; 0640538d 000021c8
+vfrc.skipinv.nosched.end sa6, #39, pa10.wwww             ; a0c429c5 08be3984
+!p1 vdsx.skipinv sa0, o18, r24.xxxx                      ; 4004324c 0dac0184
+vmin.skipinv r22, -pa6.0x10, r12                         ; 82e250c6 08c041a8
+vmax.nosched pa26.x, c22.0xw0, sa26.zzzz                 ; 7362658d 08422886
+vrcp.skipinv.rpt7 o14, |o16|.w                           ; 40e00401 30806059
+vrsq.skipinv.f17 sa6, sa8.y                              ; c0600201 308c0208
+vlog r12, pa34.w                                         ; 80c00881 30000418
+p3 vexp sa10, o10.y                                      ; 40a00281 34080608
+vpcku8f32.scale.rpt14 r24, o2, r24, zyzx                 ; 43058198 4000dc3c
+p1 smp2d.rpt2 r6, pa40, r90, drc0                        ; 20c51680 e2211404
+pn smp3d.f32 r2, sa16, pa16, drc0                        ; a0420400 e705c804
+phas #0, #0                                              ; a0000000 fa430000
+emitstate #1, #1                                         ; a0000080 fb234001
+emitvertex #1, #2                                        ; a0000002 fb235001
+limm.skipinv pa33, #0x8e76715d                           ; 0436715d fca23132
+vmad.skipinv sa20, -pa16, r6.wwww, r0                    ; 02b080c0 00a881a4
+vadd.skipinv sa6, pa0.wwww, |pa14|.xxxx                  ; a0ed9007 08ac0194
+vfrc.skipinv pa22, c2.12hh, pa68.wwww                    ; 62faa0a2 08e6318e
+p0 vdsx.skipinv pa18, sa0, pa26.xxxx                     ; e244300d 09a40186
+vdsy pa12, r12.z0w2, r2                                  ; 01b14181 08604186
+vmin.skipinv o22, r10.zh20, |c18|.zzzz                   ; 12dd5152 08c1219d
+!p0 vdp sa28, -r8, |r22|.zzzz                            ; 0384710b 0c2c21b4
+vrcp r0, sa0.y                                           ; c0000001 30000008
+vlog.skipinv.nosched.rpt10 pa18, -|pa4|.z                ; 81200101 30809c72
+vexp.skipinv sa12, pa22.y                                ; 80c00581 30880608
+vpcku8f32.scale.rpt12 r4, r20, sa18, wzxz                ; 30960a93 4000bc3c
+p1 smp1d.skipinv pa28, sa8, o12, drc1                    ; 63810300 e2850085
+smp2d.skipinv.nosched.f32 r24, pa0, c4, drc1             ; 63000200 e0c3c405
+phas #0, #1                                              ; a0000001 fa430000
+emitstate #3, #3                                         ; a0000180 fb234003
+!p0 mov sa26, o2                                         ; 63400100 55090008
+limm.skipinv r22, #0x8a5e44ec                            ; 02de44ec fca22120
+vmul.skipinv o26, pa26.xxxx, |r20|.wwww                  ; 8340034a 08803191
+vadd.skipinv r18, pa20, c18                              ; 92441292 08a54184
+vfrc.skipinv r2, sa14.zzz2, pa28.wwww                    ; e04921ce 08e03184
+p0 vdsx pa22, r26.ww22, r8.yyyy                          ; 02cdb344 0960118e
+vdsy o2, r30.1hxy, r6.zzzz                               ; 005ec3c3 08042181
+vmax sa28, |r24|.wzwh, c18.yyyy                          ; 13a9e312 086d11c4
+vdp sa14, |o10|.xx10, o14                                ; 51e07147 084841c8
+vrsq sa6, o30                                            ; 40600781 30080200
+!p1 vlog.skipinv r10, sa10.w                             ; c0a00281 36800418
+!p1 vexp.skipinv.nosched pa26, r30.z                     ; 01a00781 36800e12
+vpcku8f32.scale sa0.xyz, o10, o6, wywx                   ; 5005c587 40080c1c
+p1 smp1d.end r6, r14, r2, drc1                           ; 20c1c080 e2110001
+p0 smp3d.data pa26, pa24, r14, drc1                      ; 23430380 e10108a5
+phas #0, #0                                              ; a0000000 fa430000
+emitvertex #3, #1                                        ; a0000001 fb235003
+mov.skipinv.f17 pa0.x, sa28                              ; e0000e00 5085000a
+vmad.skipinv r30, pa30.xxxx, -o18, o0                    ; 53c0f240 008091a4
+p1 vmul.end pa12, r16.wwww, c4.xxxx                      ; 11ad8204 0a350186
+pn vfrc r10, o30.yyyy, sa24                              ; 7164a3cc 0f044180
+!p2 vdsx.skipinv r26, sa82.10y1, sa18.yyyy               ; f372ba49 0ec41180
+!p2 vmin.skipinv o0, pa96, |r28|.xxxx                    ; 80045c0e 0ea40195
+vmax sa24, sa16.yxxz, r8                                 ; c300e204 08284180
+vdp.skipinv r26, |sa4|, |sa24|                           ; f344708c 08a441d4
+p2 vrcp.end sa20, sa10                                   ; c1400281 33180000
+pn vrsq.skipinv.rpt13 o116, |o10|                        ; 47400281 3780c241
+!p1 vexp.skipinv.f17.end r12, sa0                        ; c0c00001 36940600
+vpcku8f32.scale r10, r10, r2, wxyw                       ; 015c4583 40000c3c
+p3 smp2d.skipinv r41, sa24, sa12, drc0                   ; e5230300 e4850404
+smp3d.skipinv.data.end r2, r2, sa16, drc0                ; e0404400 e0910820
+phas.nosched #1, #2                                      ; a0000082 fa430800
+emitstate #0, #2                                         ; a0000100 fb234000
+emitvertex #3, #2                                        ; a0000002 fb235003
+limm.skipinv o6.x, #0xb9fdc7fc                           ; 00ddc7fc fca2e0f1
+vmad.skipinv pa48, -r28.zzzz, |r10|.xxxx, sa30.xxxx      ; 3608e14f 008001e2
+vadd r6, r20.yyyy, |r16|.yyyy                            ; 00e49288 08041190
+vfrc.skipinv o18, sa22, sa26.wwww                        ; f24422cd 08a43185
+vdsy.nosched r4, -o26.021z, r22                          ; 40ba434b 082049a8
+!p2 vmin.nosched sa22, pa20.wh2z, o30.yyyy               ; 92ddd28f 0e28198c
+vdp.skipinv r10, r22.0hw2, o14                           ; 117e72c7 08e04184
+vrcp.skipinv.nosched sa6, pa22.y                         ; 80600581 30880808
+pn vrsq.skipinv sa6, sa12.y                              ; c0600301 37880208
+vlog.skipinv r16, sa110.y                                ; c1001b81 30800408
+p3 vexp.end r10, c13.w                                   ; 40a00681 34120618
+smp1d.skipinv.f32 pa6, r22, sa2, drc0                    ; e0c2c080 e081c080
+smp2d.f32.info r28, r10, #35, drc1                       ; a3815180 e003c441
+phas #1, #3                                              ; a0000083 fa430000
+emitstate #0, #1                                         ; a0000080 fb234000
+mov.nosched r16, sa4                                     ; e2000200 50410008
+limm.skipinv.nosched o10, #0x8df1e307                    ; 0151e307 fce230f1
+vmul pa22, -r4.wwww, |pa32|                              ; 22ed8090 082441b6
+vadd.skipinv o0, r20.xxxx, r30.xxxx                      ; 0000128f 08800181
+vdsx.skipinv r4, sa4.z1hy, |r22|                         ; c0b5308b 0884419c
+vdsy.skipinv r22, |o18|, pa12.xxxx                       ; 62c44246 08a401c4
+vmax.skipinv.end r18, o40.21xz, o28.zzzz                 ; 5257650e 08b02180
+vdp.skipinv o12, c24, sa2                                ; 71847601 08a64185
+vrcp.skipinv sa28, o20                                   ; 41c00501 30880000
+vrsq r16, |r16|.w                                        ; 01000401 30000258
+vlog.skipinv.rpt14 r20, sa24.y                           ; c1400601 3080d408
+vexp.f17.end r24, pa28                                   ; 81800701 30140600
+p3 vpcku8f32.skipinv.scale sa39, sa8, o10, xyzw          ; d4fd840a 44880c3c
+p0 smp1d.f16.end r18, pa0, pa2, drc0                     ; a2400080 e1118004
+smp3d.f16.minpack.rpt4.end r28, o8, o6, drc0             ; 63810180 e03db800
+phas #3, #3                                              ; a0000183 fa430000
+emitvertex.nosched #2, #2                                ; a0000002 fb235802
+mov.skipinv.rpt4 r8.x, r6                                ; 21000300 50813008
+vmad.skipinv pa22, pa12, #53, c22                        ; 92c06d56 00a39186
+vmul r12, r28, |r96|                                     ; 018403b0 08244194
+pn vadd.skipinv o16, r10.wwww, |r26|.xxxx                ; 022d914d 0fa40195
+vfrc.skipinv.end r26, pa26.y0y2, sa30                    ; b370a34f 08f04180
+vdsx sa2, r22.yyyy, |o24|                                ; 1064b2cc 080c4190
+vmin.skipinv r16, pa30.2y02, |o24|.zzzz                  ; 920753cc 08e02198
+vmax r10, o28.1xhx, |r22|                                ; 4162e38b 0800419c
+vrcp.skipinv r14, |r4|                                   ; 00e00101 30800040
+p2 vrsq.skipinv.rpt12 r4, r22                            ; 00400581 3380b200
+pn vexp.skipinv pa4, sa10                                ; c0400281 37800602
+p1 vpcku8f32.skipinv.scale.rpt12 r8.zw, o90, r2, 00yy    ; 410c6d02 4280bc30
+!p1 smp2d.f16.data pa26, sa6, pa92, drc0                 ; a340d700 e60584a4
+pn smp3d.skipinv.f16.info.minpack r0, sa14, #31, drc0    ; a001cf80 e78f8844
+emitstate #3, #3                                         ; a0000180 fb234003
+emitvertex #2, #0                                        ; a0000000 fb235002
+p3 mov r26, r16                                          ; 23400800 54010008
+limm.skipinv r21, #0x83611d9d                            ; 02a11d9d fca201b0
+vmad r78, pa8, r6, -sa0                                  ; 39c040c0 0020918c
+!p0 vadd.skipinv sa58, |sa14|, r4                        ; c74411c2 0cac41c4
+vfrc.skipinv r68, c18.h0yw, sa24                         ; 78b3a48c 08a64180
+vdsy.skipinv.end o8, |r12|.0w00, r26                     ; 010e418d 08d041c9
+vmin.skipinv pa6, c0.xxxx, |o24|                         ; 50c0500c 08824192
+pn vdp sa24, pa26, |r4|                                  ; 83047342 0f2c4194
+p3 vrcp.skipinv sa8, r12.w                               ; 00800301 34880018
+vlog.skipinv o80, -o28                                   ; 45000701 30800421
+!p0 vexp.skipinv.f17 r20, -r8                            ; 01400201 35840620
+smp1d.skipinv.info r18, o28, r12, drc0                   ; 22438300 e0850040
+!p0 smp2d.skipinv r26, r2, o14, drc0                     ; 63404380 e5810400
+phas #0, #0                                              ; a0000000 fa430000
+emitstate.f17 #0, #0                                     ; a0000000 fb274000
+mov o4, r4                                               ; 20800200 50010009
+limm sa18, #0xc603b3c4                                   ; 0243b3c4 fc2b1100
+!p2 vmul.skipinv.end r22, r6, r26                        ; 02c400cd 0eb44184
+vadd.skipinv pa36, sa8.wwww, r26                         ; c4ad910d 08a44186
+vdsx pa0.y, |c12|.xxxx, o2.yyyy                          ; 50003301 08021142
+vdsy.skipinv sa120, o26, |r0|.wwww                       ; 4f044340 08ac3194
+vmin pa8, r16, pa8.wwww                                  ; 21045204 08243186
+p1 vmax r98, -sa2.zzzz, pa26.zzzz                        ; ec49604d 0a2021a4
+p2 vdp.nosched o24, r6.111z, r8                          ; 0336f0c4 0b204989
+!p1 vrcp.skipinv pa12, -r14                              ; 00c00381 36800022
+vrsq.skipinv.nosched.rpt4 pa18, r16.z                    ; 01200401 30803a12
+p3 vlog o0, sa30.y                                       ; c0000781 34000409
+vexp o4, c0.z                                            ; 40400001 30020611
+vpcku8f32.scale sa30, sa2, pa8, yzxz                     ; e3d60109 40080c3c
+pn smp1d.skipinv.end r8, r26, pa114, drc1                ; a1035c80 e7910001
+smp3d.f16.info.minpack r12, r10, pa20, drc0              ; a1814500 e0098840
+phas #1, #0                                              ; a0000080 fa430000
+emitvertex #1, #1                                        ; a0000001 fb235001
+mov.skipinv pa24, o6                                     ; 63000300 5081000a
+vmad o104, pa0.yyyy, sa30, sa66                          ; fd0403e1 00009185
+vmul.skipinv sa12, -r24, o10                             ; 11840305 08ac41a4
+!p2 vfrc.skipinv r6, r16.wwww, c6                        ; 10eda206 0ea54184
+vdsx o2, #4, sa10.xxxx                                   ; b0443105 08260185
+vmin.skipinv.end r30, pa18.yywh, c16                     ; 93e4d250 08f54184
+vmax r22.x, #31, r6.wwww                                 ; 82c467c3 08263084
+vrcp sa2, o8.y                                           ; 40200201 30080008
+vrsq.skipinv.f17 sa186, |sa6|.y                          ; cba00181 308c0248
+vlog r6, r26                                             ; 00600681 30000400
+vexp.skipinv.rpt3 sa14, #46                              ; 80e01701 308a2600
+vpcku8f32 r12, sa26, r8, ywyw                            ; c19b4d09 40000c3c
+smp2d.f16.rpt1 pa16, r6, r22, drc0                       ; 2200c580 e0218480
+p2 smp3d.info.minpack.end pa10, r10, sa12, drc1          ; e1414300 e31908c1
+emitstate.f17 #0, #2                                     ; a0000100 fb274000
+emitvertex.f17.freep #2, #1                              ; a0200001 fb275002
+pn mov.skipinv.rpt5 sa24, r4                             ; 23000200 57894008
+limm.skipinv sa30, #0x7bf61a30                           ; 03d61a30 fca9e1f0
+vmad.skipinv r8, |r80|, sa30, sa26.zzzz                  ; f10283cd 00a45180
+vadd o22, o26.w0zy, o24.xxxx                             ; 52d1934c 08040185
+!p1 vfrc r2, o8.yyyy, r20.xxxx                           ; 4064a10a 0d040180
+vdsy.nosched o64, sa4, r0.yyyy                           ; c8044080 08241985
+!p1 vmin.skipinv pa24, pa26, r16                         ; 83045348 0da44186
+vdp pa14, pa8.1z01, |o26|.wwww                           ; 91caf10d 0844319a
+p0 vrcp.skipinv o0, r2.z                                 ; 00000081 31800011
+vlog.rpt13 r8, pa6.y                                     ; 80800181 3000c408
+vexp.skipinv.end r22, #60                                ; 81601e01 30920600
+p0 smp1d.skipinv.f16 pa2.x, r6, sa12, drc1               ; e040c300 e1818081
+smp2d.skipinv.nosched.f32.minpack.rpt4 pa26.x, r6, r20, drc0 ; 2340c500 e0e9f480
+phas #2, #1                                              ; a0000101 fa430000
+emitstate.nosched #0, #0                                 ; a0000000 fb234800
+mov sa20, pa2                                            ; a2800100 50090008
+limm r18, #0xe82de78                                     ; 0242de78 fc203140
+p0 vmul.skipinv pa30, sa2.xxxx, o20.xxxx                 ; d3c0004a 09800182
+vadd r0, -pa22.zyh0, r2                                  ; 802512c1 084041ac
+vdsx o18, r6, pa28                                       ; 224430ce 08244185
+vdsy pa100, |r88|.hw0h, o2                               ; 1c8fcb01 086441ca
+vmax sa26, #37, r16.yyyy                                 ; 83446948 082e1184
+p0 vdp.skipinv.end sa30, -|pa16|.yyyy, sa20.wwww         ; b3e4f20a 099c31e0
+vrsq.skipinv o0, #63                                     ; 80001f81 30820201
+p3 vlog.f17.end sa16, |r52|.z                            ; 01000d01 341c0450
+p0 vpcku8f32.scale pa26.xzw, r30, o8, xwyz               ; 13544f08 41000c36
+smp1d.f16 r4, pa8, r4, drc0                              ; 20810100 e0018004
+phas #66, #0                                             ; a0002100 fa430000
+emitstate.nosched #3, #0                                 ; a0000000 fb234803
+mov o2, o12                                              ; 60400600 50010009
+limm.skipinv.nosched r18, #0xef3ffd0e                    ; 025ffd0e fce3b190
+vmul.skipinv.nosched r24, r10.yyyy, |c26|.yyyy           ; 1324815a 08851990
+vadd.skipinv r0, r102.0201, |r24|.yyyy                   ; 001a1ccc 08c41198
+p1 vdsx.skipinv o24, r0.1yzz, r6                         ; 0306b003 0aa04185
+vdsy r26, r28.yyyy, o96                                  ; 1364c3b0 08044180
+!p0 vmax.skipinv.end r26, pa16.y2yx, r12.zzzz            ; 8378e206 0c902180
+vdp r22, r8.hhhh, sa26.wwww                              ; 32fff10d 0864318c
+p3 vrcp.rpt4 sa10, o188.y                                ; 40a02f01 34083008
+vrsq o2, o6.w                                            ; 40200181 30000219
+pn vlog pa26.y, |sa24|.y                                 ; c1a00602 3700044a
+vexp.rpt2 sa30, sa16.y                                   ; c1e00401 30081608
+vpcku8f32.f17.scale o24, c0, pa28, wyxw                  ; 631d009d 40060c3d
+smp1d.skipinv.f16 r95, r14, r14, drc1                    ; 2be1c380 e0818001
+pn smp3d.skipinv.f32.end r2, o14, c6, drc1               ; 6041c300 e797c801
+phas #0, #3                                              ; a0000003 fa430000
+emitvertex.freep #3, #2                                  ; a0200002 fb235003
+mov r20, r26                                             ; 22800d00 50010008
+vmad.end o8, r22.wwww, |r20|.wwww, pa24                  ; 213cb28c 001081c1
+!p0 vmul.end pa26, -r4.xxxx, -r0                         ; 03400080 0c104182
+vfrc.skipinv sa4, r24, o8                                ; 10842304 08ac4184
+p0 vdsx.skipinv.end sa12, -|r24|.ywh2, o10.wwww          ; 11acb305 09f831ec
+vdsy sa84, o6, pa22                                      ; 6a8440cb 082c4184
+vmin.skipinv r0, sa28.xxxx, r30.xxxx                     ; c000538f 08800180
+!p0 vmax pa6, -pa26.zzzz, o18                            ; 90c96349 0c2041a6
+vrcp.rpt13 o26, sa30                                     ; c1a00781 3000c001
+vrsq.skipinv.nosched.rpt6 sa18, pa10.y                   ; 81200281 30885a08
+vlog.skipinv.nosched r20, o26.y                          ; 41400681 30800c08
+vexp pa0, |c22|.y                                        ; 40000b01 3002064a
+vpcku8f32.scale.rpt7 r2.xzw, o18, o84, zxzx              ; 504489d4 40006c34
+smp2d.nosched.f32.info.end pa22, r214, sa104, drc1       ; e2dada00 e051c4c1
+smp3d.skipinv.nosched.f16.data r2, sa118, r36, drc1      ; 204ec900 e0c58825
+emitstate #3, #3                                         ; a0000180 fb234003
+emitvertex.freep #2, #2                                  ; a0200002 fb235002
+p3 mov.f17 o97, pa12                                     ; ac200600 54050009
+!p0 limm o14, #0x54ac992e                                ; 01cc992e fc215a51
+vmad.skipinv r2, r54, pa2, |r60|.wwww                    ; 8041b05e 00a07190
+vadd r6, r12.0021, r10.zzzz                              ; 00d21185 0844218c
+vfrc r12, pa6.ywxw, o24.wwww                             ; 918ca0cc 08243180
+vdsy r22, pa12.w122, |r12|.wwww                          ; 82d5c186 0860319c
+vmin.end sa6, r26.wwww, pa28.yyyy                        ; 20edd34e 083c1184
+vdp.skipinv r18, r24.yxy1, r0.xxxx                       ; 0260f300 08c40180
+vrcp.skipinv r24, o4.w                                   ; 41800101 30800018
+vlog.skipinv.rpt11 r0, r0                                ; 00000001 3080a400
+!p1 vexp.end pa30, pa10.w                                ; 81e00281 3610061a
+smp1d.data pa119.x, sa46, pa26, drc1                     ; aee5c680 e00500a5
+smp2d.minpack.end pa43, sa24, sa2, drc0                  ; e5630080 e01d0484
+phas #3, #2                                              ; a0000182 fa430000
+emitstate.freep #2, #3                                   ; a0200180 fb234002
+mov sa79, sa4                                            ; e9e00200 50090008
+limm pa45.x, #0x979e8bcf                                 ; 05be8bcf fc2251c2
+vmul.skipinv r20, pa2.yyyy, |pa4|.yyyy                   ; a2a48042 08841190
+p0 vadd.skipinv sa116, sa6, pa12.xxxx                    ; ee8410c6 09ac0184
+!p1 vdsx sa30, -pa30.x2xh, |o6|.wwww                     ; 93d833c3 0d6c31b0
+vdsy.skipinv.nosched pa0, o22.x2z2, c30.wwww             ; 501842de 08e13986
+vmax.skipinv.end o20, |c24|, r46                         ; 42846617 08b641c5
+vdp pa28, pa114.1wz1, r20.wwww                           ; 838efe4a 08443186
+!p1 vrsq r20, sa0                                        ; c1400001 36000200
+p0 vlog.skipinv.f17.rpt3 r4, r28.y                       ; 00400701 31842408
+!p0 vexp.skipinv.f17 r24, o28.y                          ; 41800701 35840608
+vpcku8f32.skipinv.scale.rpt2 pa16, r24, r24, zzxw        ; 021e0c98 40801c3e
+smp1d.minpack r18, o16, sa26, drc0                       ; e2420680 e00d0000
+!p1 smp3d.skipinv.rpt2.end r87, sa22, pa8, drc1          ; aae2c200 e6b51805
+phas #3, #1                                              ; a0000181 fa430000
+emitvertex #0, #2                                        ; a0000002 fb235000
+mov o125, pa10                                           ; afa00500 50010009
+limm.skipinv r12, #0x92e44552                            ; 01844552 fca24170
+vmad sa20, pa34, |pa20|, sa18.xxxx                       ; b2811289 002811c4
+vmul sa2.x, r28, |pa52|.yyyy                             ; 2044039a 082c1094
+vfrc r20, o6.w0w0, o8.wwww                               ; 52b1a0c4 08403184
+vdsx r22, r10.1102, r26.wwww                             ; 02d6b14d 08603188
+!p1 vmin pa8, c18, pa14                                  ; 61045487 0d264186
+vmax sa2, -sa2, r10.yyyy                                 ; c0446045 082c11a4
+vrcp.skipinv.rpt8 r26, sa0.z                             ; c1a00001 30807010
+vrsq r20, r14.y                                          ; 01400381 30000208
+vexp sa10, r2.w                                          ; 00a00081 30080618
+vpcku8f32.nosched.scale r10.xy, r12, r14, zyzx           ; 0145068e 40400c0c
+p1 smp2d.skipinv.data r4, r20, r102, drc1                ; 20829980 e2810421
+smp3d.f32.minpack.end r26, sa28, o2, drc1                ; 63438080 e01dc805
+emitstate #2, #3                                         ; a0000180 fb234002
+emitvertex.f17 #1, #97                                   ; a0000061 fb275001
+p2 mov o15, sa6                                          ; e1e00300 53010009
+p1 limm.skipinv r10.x, #0x58869316                       ; 01469316 fca16440
+vmad.skipinv sa22, r2.wwww, pa26, o28                    ; 92cc134e 00889180
+vadd.end r6, |c51|.y1zx, sa18                            ; 70d49cc9 081241c4
+p2 vfrc.skipinv.nosched o12, r24, |r18|                  ; 01842309 0ba44995
+p1 vdsy o16, |sa18|.z0w0, o16                            ; d2314248 0a4041c5
+vmin.skipinv pa6, sa30, pa4                              ; e0c453c2 08a44186
+vdp.skipinv o28, r2.2w02, r62.yyyy                       ; 038f705f 08e01189
+vrcp o44, |o100|                                         ; 42c01901 30000041
+vlog.skipinv r16, o30.z                                  ; 41000781 30800410
+vexp.skipinv sa28, r28.z                                 ; 01c00701 30880610
+smp1d.skipinv r8.x, r10, r6, drc0                        ; 21014180 e0810000
+pn smp2d r16, sa18, r100, drc1                           ; 22025900 e7050405
+phas #0, #0                                              ; a0000000 fa430000
+emitstate #2, #3                                         ; a0000180 fb234002
+pn mov.skipinv r0, o8                                    ; 60000400 57810008
+limm.skipinv o10, #0xcffa3824                            ; 015a3824 fca331f1
+vmul sa30, c27.xhxz, sa8                                 ; 73dc06c4 082a4180
+vadd.skipinv r20, pa56.z10w, sa12                        ; b2951706 08a44188
+vdsx.skipinv r8, r12.wx1w, c12.xxxx                      ; 1121b18c 08a50188
+p2 vdsy.skipinv r24, r22.xxxx, r22                       ; 030042cb 0b804180
+!p1 vmax o28, -o28.wwww, pa26.zzzz                       ; 63ade38d 0d2421a5
+vdp r10, r14.2022, |r6|                                  ; 015371c3 0860419c
+vrsq.skipinv.end pa26, r10                               ; 01a00281 30900202
+vlog.rpt7 r38, #31                                       ; 82600f81 30026400
+!p0 vexp.skipinv.nosched r72, r16.z                      ; 04800401 35800e10
+vpcku8f32.f17.scale.rpt11 r30, o28, pa4, xwyw            ; 63df4e04 4004ac3c
+smp1d.skipinv.info.minpack.rpt3.end pa14, r26, r8, drc1  ; 21c34200 e0b920c1
+!p1 smp3d.skipinv.f32.info r47, r26, r168, drc1          ; 25e36a00 e681c841
+phas #2, #2                                              ; a0000102 fa430000
+emitstate.freep #2, #1                                   ; a0200080 fb234002
+emitvertex #3, #1                                        ; a0000001 fb235003
+p1 mov r14, pa10                                         ; a1c00500 52010008
+!p0 vmad.skipinv pa18, pa28.zzzz, o24.wwww, |r2|         ; 4278e301 02808196
+vmul.skipinv.end o0, #22, o24                            ; 9004058c 08b64185
+!p1 vfrc r64.y, -r30.wwww, r16                           ; 082da3c8 0d244124
+vdsx.skipinv.end pa98, r28.xxxx, |pa6|                   ; 2c403383 08904192
+vmin r16, r10, |o24|.xxxx                                ; 1204514c 08240194
+vmax pa0, r24.wwww, r12.yyyy                             ; 002de306 08241186
+p0 vrcp pa26, pa16.z                                     ; 81a00401 31000012
+vrsq pa24, |pa14|.z                                      ; 81800381 30000252
+vexp.rpt4 pa24, o30.w                                    ; 41800781 3000361a
+p3 vpcku8f32.nosched sa6.xz, r22, r8, zzwx               ; 00c30b88 44480c14
+smp2d.f16 r6, pa16, pa6, drc1                            ; a0c20180 e0018405
+smp3d.f16.info.minpack.rpt3 r28, o108, r20, drc1         ; 238d8500 e02da841
+emitstate #0, #2                                         ; a0000100 fb234000
+emitvertex #0, #2                                        ; a0000002 fb235000
+limm.skipinv o14, #0xbe53f60e                            ; 01d3f60e fca2f121
+vmad.skipinv r0, r24, |sa12|, r28                        ; c000c18e 00a091c0
+vadd.skipinv.end sa10, pa2.00h0, c30.xxxx                ; 9172105e 08d9018c
+vfrc.skipinv r4, -r18.xxxx, o10                          ; 10802245 088041a0
+vdsy.skipinv.nosched sa18, o122, sa24.zzzz               ; 72444f4c 08ac2984
+p0 vmin r16, o0, sa30                                    ; 7204500f 09244184
+vdp o8, |sa90|.2w0x, o4.zzzz                             ; d10f7b42 080021c9
+vrcp pa118, r10.z                                        ; 07600281 30000012
+vrsq.rpt12 o20, |c8|.w                                   ; 41400401 3002b259
+vlog.skipinv.rpt8 r46, sa14                              ; c2e00381 30807400
+vexp o22, r8.y                                           ; 01600201 30000609
+p2 smp1d.skipinv.rpt2 r24, sa12, c16, drc0               ; 63018800 e3a71004
+smp2d.minpack r2, r4, r120, drc0                         ; 20409e00 e0090400
+phas #1, #2                                              ; a0000082 fa430000
+emitstate #2, #1                                         ; a0000080 fb234002
+mov.skipinv.f17.rpt1 o8.x, c1                            ; 61000080 50870009
+limm.skipinv r10, #0xe59e6b9c                            ; 015e6b9c fca390c0
+!p2 vmul pa10, sa74.xxxx, r10                            ; c1400945 0e004182
+vadd.skipinv r2, -|sa2|.22zz, sa112                      ; f05b1078 08a041e4
+pn vfrc.skipinv.end r78.x, r14.xxxx, r18.yyyy            ; 09c021c9 0f901080
+vdsx r8, sa18, o12                                       ; d1043246 08244184
+vdsy.skipinv r0, r16.zzzz, sa24.wwww                     ; 3009420c 08a03184
+p1 vmax sa24, o20.2yzz, c16.xxxx                         ; 53076290 0a290184
+vdp r26, pa44, r22.wwww                                  ; 8344758b 08243184
+!p1 vrsq r18, r6.w                                       ; 01200181 36000218
+vlog.end r30, |r104|.w                                   ; 01e01a01 30100458
+vpcku8f32.skipinv.nosched.scale r6, r22, c4, wxzy        ; 10cc8b89 40c10c3c
+smp1d.skipinv.f16.data.minpack r28, pa30, pa6, drc0      ; a383c180 e0898024
+smp3d.skipinv.rpt4 r4, r30, sa6, drc1                    ; e083c180 e0a13801
+phas #0, #2                                              ; a0000002 fa430000
+emitvertex.f17 #1, #1                                    ; a0000001 fb275001
+mov.f17 pa3.x, o24                                       ; 60600c00 5005000a
+limm r106, #0x379ab99e                                   ; 0d5ab99e fc20d1c0
+vmad r8, -r24.wwww, r28.yyyy, sa20                       ; 311cc38a 000081a0
+vmul r12, r100, o12                                      ; 11840c86 08244184
+vfrc pa32, |r4|.xxxx, sa12.wwww                          ; 34002086 080031c2
+vdsx sa16, sa26, |r6|.zzzz                               ; c2043343 082c2194
+vdsy.skipinv.end r18, r28.zx10, r30.zzzz                 ; 0261438f 08d02188
+vmin.skipinv.end pa20, |sa26|.h1wx, |r10|                ; c2b7d345 089041d6
+vmax.skipinv r2, |o44|.zzzz, r112                        ; 404965b8 08a041c4
+vdp.end r20, |sa28|, o14                                 ; d2847387 083441c4
+p1 vrcp.rpt15 o10, r122.w                                ; 00a01e81 3200e019
+vrsq.nosched o8, c2.y                                    ; 40800101 30020a09
+vexp r234, |r6|.y                                        ; 0ea00181 30000648
+vpcku8f32.scale sa6, o8, r12, yzyx                       ; 40c6440d 40080c3c
+smp2d.end r66, r212, r0, drc1                            ; 285a8000 e0110401
+smp3d pa21, pa4, r172, drc0                              ; 22a0ab00 e0010884
+phas.f17 #72, #2                                         ; a0002402 fa4b0000
+emitstate #3, #3                                         ; a0000180 fb234003
+emitvertex #1, #0                                        ; a0000000 fb235001
+limm pa2.x, #0xd98aba39                                  ; 004aba39 fc2360c2
+vmad.skipinv r14, r20, pa6, pa16.wwww                    ; a1c0a0c8 00a07180
+vadd r14, pa26, |r2|.wwww                                ; 81c41341 08243194
+vfrc r8, r18, |sa14|.wwww                                ; 31042247 08243194
+vdsy.skipinv o8, sa10.yyyy, pa4.zzzz                     ; e124c142 08842181
+vmin pa4, pa52.yy00, r2                                  ; 8084d681 0840418a
+vmax o8.y, r80.x0y2, |o14|                               ; 11306a07 08604111
+pn vrcp.skipinv pa12, r30.z                              ; 00c00781 37800012
+!p0 vrsq.rpt14 r18, r52.w                                ; 01200d01 3500d218
+vexp r2, r20.w                                           ; 00200501 30000618
+p1 vpcku8f32.scale.rpt1 r14, o14, sa4, wzzw              ; 71de8785 42000c3c
+!p1 smp2d.f32 pa24, sa10, sa22, drc0                     ; e3014580 e605c484
+smp3d.end r26, o10, r20, drc0                            ; 23414500 e0150800
+emitstate.freep #1, #0                                   ; a0200000 fb234001
+emitvertex #2, #1                                        ; a0000001 fb235002
+limm pa26, #0x5df4f992                                   ; 0354f992 fc2170f2
+vmad.end r22, |r26|.wwww, o28.yyyy, |r6|                 ; 42dcd383 00148190
+pn vadd.skipinv o2, sa26.zzzz, o16                       ; d0491348 0fa04185
+vfrc pa0, -r26, pa20                                     ; 2004234a 082441a6
+vdsx pa14, sa16.1zz2, pa2                                ; e1cab201 08604186
+vdsy r24, r12.xxxx, r22.yyyy                             ; 0300418b 08001180
+p1 vmin.nosched.end pa30, o22.zhyw, pa26.wwww            ; 63fd52cd 0a343982
+!p2 vdp.skipinv.end sa10, sa30.2zhx, sa20.zzzz           ; f16b73ca 0e98218c
+vrcp.skipinv.f17.end r116, pa2.z                         ; 87400081 30940010
+p2 vrsq.skipinv o22, r54.y                               ; 01600d81 33800209
+!p1 vlog r112, |o26|.y                                   ; 47000681 36000448
+vexp pa18, sa26.z                                        ; c1200681 30000612
+!p1 smp1d.f16.minpack r3.x, o118, pa0, drc1              ; a06ec000 e60d8001
+smp2d.data r47.x, r10, sa10, drc1                        ; e5e14280 e0010421
+phas.f17 #3, #1                                          ; a0000181 fa4b0000
+emitstate #2, #3                                         ; a0000180 fb234002
+pn mov.skipinv r10, sa6                                  ; e1400300 57810008
+limm.skipinv o4, #0x31fef1f2                             ; 009ef1f2 fca0c0f1
+!p2 vmul.end pa6, |r28|.2hhw, |o88|                      ; 10ff03ac 0e3441de
+vadd.skipinv sa18, c7.wwww, pa0                          ; 626d91c0 08ae4184
+pn vdsx r0, o74.1xwz, pa20                               ; 6022b94a 0f204184
+vdsy o26, o14.wwy1, r8                                   ; 436dc1c4 08444181
+vmax.skipinv sa6, r30.hz01, |r12|.xxxx                   ; 00cbe3c6 08cc0198
+!p2 vdp.end r22, r108.1yz1, sa24.zzzz                    ; 32c6fd8c 0e542184
+vrsq.nosched.f17.rpt3 o32, |o26|.w                       ; 42000681 30042a59
+vlog.skipinv sa78, r6                                    ; 04e00181 30880400
+vpcku8f32.scale o0, sa24, sa6, xwzx                      ; f0078c06 40000c3d
+pn smp1d.nosched.info r44, r0, pa72, drc0                ; a5801200 e7410040
+smp3d r67.x, r14, #64, drc1                              ; a861e000 e0030801
+phas #0, #3                                              ; a0000003 fa430000
+emitvertex.freep #2, #2                                  ; a0200002 fb235002
+mov.skipinv o39, r14                                     ; 24e00700 50810009
+limm.skipinv o100, #0x6e95f125                           ; 0c95f125 fca1b141
+vmad.skipinv o4, pa26.zzzz, pa22.xxxx, pa22              ; a088d2cb 00808185
+vmul.nosched pa14, |r30|.z22z, r86.yyyy                  ; 01d903eb 082019ce
+vfrc o22, r16, |r40|                                     ; 02c42214 08244195
+p2 vdsx.skipinv.end r30, r10.wy1h, r74.xxxx              ; 03e5b165 0bf40188
+vmin o4, -sa106, r24.xxxx                                ; c0845d4c 082401a5
+!p1 vmax.skipinv r18, r18, o14                           ; 12446247 0da44184
+vrcp.skipinv.rpt10 r18, pa0                              ; 81200001 30809000
+!p0 vrsq.rpt4 sa6, sa16.y                                ; c0600401 35083208
+vexp.f17 sa0, pa10.z                                     ; 80000281 300c0610
+vpcku8f32.skipinv.rpt16 sa26.xw, pa6, o14, yzww          ; 9343030f 4088fc24
+smp2d.skipinv.data pa7, o18, r14, drc0                   ; 20e24380 e08504a0
+smp3d.data r47, sa22, #41, drc1                          ; a5e2d480 e0070825
+emitstate #0, #2                                         ; a0000100 fb234000
+emitvertex.f17 #3, #3                                    ; a0000003 fb275003
+!p1 limm r91.x, #0xc26e7a99                              ; 0b6e7a99 fc230d30
+vmad.skipinv sa12, -r8, |r20|, r118                      ; 018042bb 00a891e0
+p2 vadd.end sa26, sa0, sa70.xxxx                         ; f3441023 0b3c0184
+vfrc pa6, pa24.xxxx, o24.wwww                            ; 90c0230c 08003182
+vdsy r24, o72, pa18.xxxx                                 ; 63044909 08240184
+vmin o16, pa0.w2y1, r24                                  ; 8239d00c 08444181
+vdp.skipinv sa2, -|r20|, r10.yyyy                        ; 00447285 08ac11e4
+vrcp.skipinv r36, r4.w                                   ; 02400101 30800018
+vlog.skipinv r2, -r0                                     ; 00200001 30800420
+vexp.skipinv.end r28, r30                                ; 01c00781 30900600
+p0 smp1d.nosched r49, sa16, o22, drc1                    ; 66220580 e1450005
+!p1 smp2d.rpt4.end pa10.x, o6, r122, drc0                ; 2140de80 e6353480
+phas #0, #2                                              ; a0000002 fa430000
+emitstate #0, #0                                         ; a0000000 fb234000
+mov.skipinv.rpt1 pa20, pa47                              ; a2801780 5081000a
+limm.f17 sa30, #0xfa2b1416                               ; 03cb1416 fc2fe110
+pn vmul.skipinv.nosched.end r22, |sa20|.h0w0, -r78       ; c2f382a7 0fd049e4
+vadd.skipinv r26, |pa28|, |pa20|.xxxx                    ; a344138a 08a401d4
+vdsx pa6, |r8|.xxh2, o2.wwww                             ; 10e03101 086031ce
+pn vdsy.skipinv.end r12, o18.yzxw, o22.zzzz              ; 5188c24b 0fb42180
+vmax.nosched r6, r18.11xz, |o62|                         ; 10d6e25f 08204990
+vdp r14, r18.wwww, sa26.xxxx                             ; 31edf24d 08240184
+vrcp.skipinv r0, r90.y                                   ; 00001681 30800008
+pn vrsq r0, o18.y                                        ; 40000481 37000208
+vlog pa124, o26.w                                        ; 47c00681 3000041a
+vexp r6, #123                                            ; 80603d81 30020600
+vpcku8f32.skipinv.nosched.scale r6, o10, #34, xyyw       ; 60dd4544 40c10c3c
+p3 smp1d.skipinv pa23, pa8, #1, drc1                     ; a2e10080 e4830085
+smp3d.info r28.x, o2, o18, drc1                          ; 63804480 e0050841
+phas #28, #1                                             ; a0000e01 fa430000
+emitstate #2, #0                                         ; a0000000 fb234002
+emitvertex.freep #2, #1                                  ; a0200001 fb235002
+!p1 mov.rpt15 o12, pa8                                   ; a1800400 5601e009
+!p1 limm.skipinv o118, #0xae3ae9d2                       ; 0edae9d2 fca2bd11
+p0 vmad.skipinv pa0, pa12, r24, sa2.zzzz                 ; 30006301 01a05186
+vmul.skipinv o0, |sa14|.xhxy, o56.yyyy                   ; d01c01dc 088411c1
+vfrc.skipinv.nosched sa2.x, sa10, r10.zzzz               ; c0442145 08ac2884
+vdsx.skipinv sa18, sa22.xxhy, |c30|.wwww                 ; d26032de 088d319c
+p1 vdsy.nosched r22, -pa82.xy0h, o6                      ; 92c44a43 0a6449a8
+vmin r2, |pa14|.xxxx, r26.wwww                           ; 804051cd 080031c0
+vmax o16, c4.1xw2, o4.xxxx                               ; 5222e102 08620185
+vrcp.skipinv sa8, r22.y                                  ; 00800581 30880008
+p0 vrsq sa26, r20.z                                      ; 01a00501 31080210
+vlog.skipinv r18, pa10.w                                 ; 81200281 30800418
+vexp.rpt6.end r18, pa26.y                                ; 81200681 30105608
+p3 vpcku8f32.scale.end o28, pa26, sa28, xzyw             ; b39e4d1c 44100c3d
+smp2d.skipinv r24, o28, pa12, drc0                       ; a3038300 e0850400
+smp3d.skipinv r4, o26, pa10, drc1                        ; a0834280 e0850801
+emitstate #3, #0                                         ; a0000000 fb234003
+emitvertex #3, #2                                        ; a0000002 fb235003
+mov sa2, r4                                              ; 20400200 50090008
+limm.skipinv pa22, #0x91a06ccb                           ; 02c06ccb fca240d2
+vmad.skipinv r44, r18, -r6, r110.yyyy                    ; 058090f7 00a031a0
+vmul.skipinv o16, |r28|.w0hy, o10.yyyy                   ; 12318385 088411cd
+vadd.skipinv pa2, sa114.xxxx, r20.zzzz                   ; c0401e4a 08802182
+p2 vfrc.skipinv o12, o4.w0hw, o6.wwww                    ; 51b1a083 0ba4318d
+vdsy.skipinv r30.x, -|r30|.wx01, sa8                     ; 33c1c3c4 08c440e8
+vmin o24, r26.w0z2, o22                                  ; 1311d34b 08604185
+!p1 vdp.end r30, -sa4.w111, r0.xxxx                      ; c3f5f080 0d5401a8
+vrcp.skipinv sa94, |r30|                                 ; 05e00781 30880040
+vlog o28.y, sa4.y                                        ; c1c00102 30000409
+p0 vexp.skipinv.rpt15.end pa10, -o16                     ; 40a00401 3190e622
+p2 smp1d.skipinv.f32.minpack r24, r30, r12, drc1         ; 2303c300 e389c001
+smp2d.f16.info r59, sa4, o68, drc1                       ; 67609100 e0058445
+phas.f17 #0, #1                                          ; a0000001 fa4b0000
+emitstate #3, #1                                         ; a0000080 fb234003
+!p0 mov.skipinv r25, pa14                                ; a3200700 55810008
+limm r2, #0x18a6338e                                     ; 0046338e fc206050
+p0 vmul o10, sa20, pa24.xxxx                             ; e144028c 09240185
+vadd.skipinv pa24, sa12.h12w, r12.xxxx                   ; c3179186 08a4018e
+vdsx pa30, r14.2zw0, r30                                 ; 03eb31cf 08404186
+vdsy.nosched o8, |pa6|, c8                               ; 910440c8 082549c5
+vmin.end o10.y, o26, r4.yyyy                             ; 41445342 08341105
+p1 vmax sa8, pa18.hx2w, |sa122|                          ; b103e27d 0a2c419c
+vdp.skipinv sa22.y, o106.y200, o12                       ; 52d8fd46 08c84108
+vrcp.skipinv.end pa28, #91                               ; 81c02d81 30920002
+vrsq.skipinv.end o24, -c4.w                              ; 41800201 30920239
+vlog.skipinv pa98, #115                                  ; 86203981 30820402
+vexp.skipinv.end o8, r4.y                                ; 00800101 30900609
+vpcku8f32.scale o18, sa4, r18, wyzz                      ; c2558293 40000c3d
+smp1d.f32 pa12, o24, c4, drc1                            ; 61830200 e007c081
+smp3d.info r106, r10, o8, drc1                           ; 6d414200 e0010841
+phas #3, #3                                              ; a0000183 fa430000
+emitvertex.freep #0, #2                                  ; a0200002 fb235000
+mov.rpt2 sa20, pa88                                      ; a2802c00 50091008
+vmad.skipinv.end sa28, r12, sa20.xxxx, r20.zzzz          ; c380628a 00b84180
+p2 vmul.skipinv r6, pa26.xxxx, |r0|                      ; 80c00340 0b804190
+vfrc pa12, sa14, r26.xxxx                                ; c18421cd 08240186
+pn vdsx.skipinv r16, sa14, pa24.wwww                     ; e20431cc 0fa43184
+p2 vmin.end o8, o28, |pa20|                              ; 6104538a 0b344195
+vmax o4, sa28.2012, pa14.wwww                            ; e0b36387 08603189
+pn vdp.skipinv r0, -o10.xz2w, r16.xxxx                   ; 40087148 0fa401ac
+!p0 vrcp.end o24, r46                                    ; 01800b81 35100001
+vrsq r0, sa30                                            ; c0000781 30000200
+vlog.skipinv.f17 pa8, #73                                ; 80802481 30860402
+pn vexp.skipinv pa6, r4.z                                ; 00600101 37800612
+vpcku8f32.skipinv.scale pa26, r60, r22, zzwy             ; 034ede96 40800c3e
+smp2d.nosched.data r8, r16, #111, drc1                   ; a1023780 e0430421
+smp3d.f32.info.minpack r12, pa0, sa62, drc0              ; e1800f80 e009c844
+emitstate #2, #2                                         ; a0000100 fb234002
+emitvertex #3, #8                                        ; a0000008 fb235003
+mov.skipinv.f17 r28.x, r116                              ; 23803a00 50850008
+limm.skipinv.nosched pa30, #0x83d9e4fa                   ; 03d9e4fa fce201e2
+vmad.end pa12, -r22.wwww, r22.yyyy, pa64                 ; 219cb2e0 001081a2
+vadd o30, pa12.z02x, |pa22|.zzzz                         ; a3d1118b 0800219d
+vfrc.nosched r24, |o2|.zzh0, o22.wwww                    ; 5329204b 084039cc
+vdsy pa28, -c26.10xh, r22.xxxx                           ; 4392c68b 086601a2
+p1 vmin sa24, |o70|.z22h, pa14                           ; 631958c7 0a6c41cc
+p0 vdp pa30, -o24.z1wx, sa20.yyyy                        ; 73f5730a 090011a6
+vrcp.end r12, r24.z                                      ; 00c00601 30100010
+vrsq.skipinv o0, sa0                                     ; c0000001 30800201
+vlog pa2, sa30.w                                         ; c0200781 3000041a
+p1 vexp.skipinv sa152, sa10.z                            ; c9800281 32880610
+smp1d r116, pa8, sa2, drc1                               ; ee810080 e0010005
+smp2d.f16.rpt4 r38, o22, r108, drc1                      ; 24c2db00 e025b401
+phas #2, #2                                              ; a0000102 fa430000
+emitstate.f17 #3, #3                                     ; a0000180 fb274003
+p2 mov.end r8, o28                                       ; 61000e00 53110008
+limm pa125, #0x54d6c894                                  ; 0fb6c894 fc215062
+vmul.skipinv pa26, sa26, r30.wwww                        ; c344034f 08a43186
+vadd.skipinv sa20, o20.zzzz, r28.yyyy                    ; 4289128e 08a81184
+vdsx.skipinv o110, -pa6.yyyy, |o4|                       ; 9de4b0c2 088441b1
+p1 vdsy.skipinv r30, o50, |r6|                           ; 43c44643 0aa44194
+vmax.skipinv o14.x, #6, pa26                             ; a1c4618d 08a64085
+vdp o22, r28.zxwh, r20                                   ; 02e1738a 08644185
+p0 vrsq r30, |r30|.z                                     ; 01e00781 31000250
+vlog.rpt2.end pa14, r74                                  ; 00e01281 30101402
+p0 vexp r0, r22.z                                        ; 00000581 31000610
+vpcku8f32.skipinv.scale r8.yzw, pa30, r26, xzzw          ; 811e8f1a 40800c38
+smp1d.skipinv.info r52, sa38, o6, drc0                   ; 6684c180 e0850044
+pn smp3d.f32 pa39, o28, c16, drc0                        ; 64e38800 e707c880
+phas #3, #1                                              ; a0000181 fa430000
+emitvertex.freep #2, #14                                 ; a020000e fb235002
+pn mov.skipinv o28.x, r4                                 ; 23800200 57810009
+vmul o26, c2.w1z0, r8                                    ; 43558084 08424185
+!p0 vadd.skipinv r20, o24.zzzz, r8                       ; 42891304 0ca04184
+vdsx.skipinv o22, -r64.x0hz, r14.zzzz                    ; 02f03807 08a021ad
+p2 vdsy r0, -o40.yyyy, r14                               ; 4024c507 0b0441a0
+vmax.skipinv.nosched sa28, r26.10yz, r16                 ; 03b2e348 08a84980
+vdp o8, -r16.wwww, pa0                                   ; 212df200 082441a5
+vrcp.rpt1 sa12, |r24|.y                                  ; 00c00601 30080048
+vrsq.skipinv o0, o16.z                                   ; 40000401 30800211
+p2 vlog.skipinv pa26, pa160                              ; 81a02801 33800402
+vpcku8f32.skipinv.scale r18, pa82, o0, xwwz              ; 9257e900 40800c3c
+p1 smp1d.minpack r115, pa12, pa4, drc0                   ; ae618100 e2090004
+p0 smp3d.skipinv.nosched.f16.info pa90, o2, o12, drc1    ; 6b404300 e1c588c1
+phas #3, #2                                              ; a0000182 fa430000
+emitvertex #3, #3                                        ; a0000003 fb235003
+p1 mov.skipinv.end r28, r121                             ; 23803c80 52910008
+limm.f17 r18, #0xd70ec2a3                                ; 024ec2a3 fc275180
+vmad.nosched o0, |pa26|.yyyy, pa8, pa16.zzzz             ; a004d108 00045985
+!p1 vmul.skipinv o8, pa60.xwxh, -r2                      ; 810c0781 0de441a1
+vfrc r4, r30.x0yh, pa8                                   ; 20b023c4 08644180
+!p0 vdsx r0.x, pa16.yw1x, r64.zzzz                       ; 802cb220 0c002088
+vmin.skipinv pa12, r0.xxxx, sa2                          ; 31805001 08804182
+!p1 vmax.nosched pa12, c14.yyyy, r8.xxxx                 ; 41a4e384 0d060982
+vdp r14, r14.wwww, pa28                                  ; 21edf1ce 08244184
+vrcp.skipinv r4, pa18.w                                  ; 80400481 30800018
+vrsq sa20, o2.w                                          ; 41400081 30080218
+vlog.nosched r22, o26                                    ; 41600681 30000c00
+vexp sa16, |pa102|.w                                     ; 81001981 30080658
+vpcku8f32.skipinv.scale pa8.yzw, r2, c30, xzwz           ; 1116c13c 40810c3a
+smp2d.f16.data.rpt3 pa24.x, r24, r16, drc0               ; 23030400 e021a4a0
+p1 smp3d.skipinv.f16.end r58, pa12, r54, drc0            ; 27418d80 e2918804
+emitstate #0, #3                                         ; a0000180 fb234000
+emitvertex #2, #0                                        ; a0000000 fb235002
+limm r24, #0x84a98d7a                                    ; 03098d7a fc221050
+pn vmad.skipinv sa18, r8.zzzz, |o12|.zzzz, r0.xxxx       ; 42684180 038801c0
+vadd sa24, -r28.11wx, r16                                ; 03369388 080841a4
+vfrc.skipinv r4, c14, sa28                               ; 7084238e 08a64184
+vdsy sa6, |r4|.yyyy, sa14                                ; 30e4c087 080c41c0
+vmin pa22, o20.yxhh, r14                                 ; 42e0d287 0864418e
+p2 vmax.skipinv.end r0, o10, o24.yyyy                    ; 5004614c 0bb41184
+vdp o2, o18.0z2z, |r0|.zzzz                              ; 404a7240 0820219d
+p2 vrcp.nosched r12, sa12                                ; c0c00301 33000800
+vrsq.skipinv r18, o0.z                                   ; 41200001 30800210
+vlog.skipinv.rpt15 o16, r16                              ; 01000401 3080e401
+p3 vexp.skipinv o14, -o10                                ; 40e00281 34800621
+smp1d.skipinv.data.end r14, r58, r18, drc0               ; 21c74480 e0910020
+smp2d.nosched pa4, pa26, o30, drc0                       ; 60834780 e0410484
+phas #2, #1                                              ; a0000101 fa430000
+emitstate.nosched.freep #2, #0                           ; a0200000 fb234802
+mov sa109, sa20                                          ; eda00a00 50090008
+limm r0, #0xec1d6b64                                     ; 001d6b64 fc23b000
+!p0 vmul o12, pa28.z10y, -r24                            ; 8195038c 0c0441a9
+pn vadd.skipinv.nosched o16, pa10.0wyx, |o26|.zzzz       ; 922e114d 0f802991
+vfrc.skipinv.end pa14, r26, r6.zzzz                      ; 01c42343 08b42186
+vdsx.end o32, r14.yyyy, r18.wwww                         ; 0424b1c9 08143181
+vdsy.skipinv r112, pa20.wwww, |sa96|                     ; be2dc2b0 08a44194
+vmax.skipinv o24, sa22.121h, o8                          ; d33ae2c4 08e44189
+vdp.skipinv r22, o0.wwww, r18                            ; 42edf009 08a44184
+vrsq.skipinv pa10, r6.w                                  ; 00a00181 3080021a
+vlog.skipinv.rpt15 sa28, pa12                            ; 81c00301 3088e400
+vpcku8f32.scale r79.xyw, sa14, r10, xzzx                 ; c9e6070a 40000c2c
+smp1d.skipinv.f16.rpt1 pa2, pa2, sa134, drc0             ; e0406180 e0a18084
+smp3d.skipinv.data r4, o184, sa4, drc1                   ; e0970100 e0850821
+phas #1, #1                                              ; a0000081 fa430000
+emitstate #2, #2                                         ; a0000100 fb234002
+emitvertex #0, #3                                        ; a0000003 fb235000
+mov.skipinv.rpt11 r2, o20                                ; 60400a00 5081a008
+limm.skipinv r22, #0xf53fc082                            ; 02dfc082 fca3d090
+!p0 vmad.skipinv o10, r0, o26, #52                       ; 61400374 02a19181
+vmul.skipinv r112, r20.yyyy, |r30|.yyyy                  ; 0e24828f 08841190
+vfrc.skipinv sa0, -o6.x022, r2                           ; 401020c1 08e841ac
+vdsx.nosched r16, -sa30.20hy, pa10.yyyy                  ; e23333c5 080419ac
+!p1 vdsy.skipinv.nosched sa8, sa12, pa40.yyyy            ; e1044194 0dac1984
+p2 vmin pa4, r22.0hw0, o6                                ; 10be52c3 0b404186
+!p1 vmax.skipinv.nosched.end r18, -r4.w10w, sa0.wwww     ; 3255e080 0db439a8
+vrcp.skipinv r24, r0                                     ; 01800001 30800000
+p2 vrsq.rpt12 o6, sa18                                   ; c0600481 3300b201
+vlog r14, o16.w                                          ; 40e00401 30000418
+vexp.skipinv.end r18.xy, r12.z                           ; 01200303 30900610
+vpcku8f32.scale o30, pa2, r22, wzxy                      ; 83ce0197 40000c3d
+!p0 smp2d.minpack pa22, o12, r10, drc1                   ; 22c18280 e50d0481
+smp3d.f32 r6, o46, sa12, drc1                            ; e0c5c300 e005c801
+emitstate #0, #3                                         ; a0000180 fb234000
+emitvertex #3, #3                                        ; a0000003 fb235003
+mov r14, r12                                             ; 21c00600 50010008
+limm sa4, #0xdf8e261a                                    ; 008e261a fc2b71c0
+vmad o64, r6.wwww, o4, o12.zzzz                          ; 580c3086 00005181
+vadd sa22, |r18|.y20y, r0.zzzz                           ; 02d89240 080c21c8
+vfrc.skipinv.nosched r16, -r44.11yy, o0.wwww             ; 1236a580 088439a0
+p1 vdsy.skipinv.nosched o24, sa22, r4.xyz1               ; c30442c2 0aa4f985
+!p1 vmin r16, r14.xxxx, sa122                            ; 320051fd 0d004180
+vdp.skipinv r10, c18.xx0w, r14                           ; 41407487 08a64188
+p0 vrcp.skipinv r10, o12                                 ; 40a00301 31800000
+vlog.skipinv r4, o30.y                                   ; 40400781 30800408
+vexp.skipinv o94, pa2.z                                  ; 85e00081 30800611
+smp1d.skipinv.f32 r28, r12, r112, drc1                   ; 23819c00 e081c001
+p1 smp2d.skipinv.f32.info.end pa30, sa118, o20, drc0     ; 63cec500 e295c4c4
+phas #2, #2                                              ; a0000102 fa430000
+emitstate #2, #3                                         ; a0000180 fb234002
+mov r8, sa14                                             ; e1000700 50010008
+limm sa8.x, #0x77fb5cb9                                  ; 011b5cb9 fc29d1f0
+vmul.skipinv sa18, #0, pa18                              ; a2440009 08ae4184
+p0 vadd pa20, sa18.zzzz, c6.zzzz                         ; d2891246 09212186
+pn vdsx.nosched.end r28, o20.2w1x, pa16                  ; 63af3288 0f104988
+vdsy.skipinv pa16, |o2|, r0                              ; 42044040 08a441c6
+!p2 vmax.skipinv o2, #60, pa2                            ; a0446f01 0ea64185
+vdp pa24, -r50, o26.wwww                                 ; 1304764d 082431a6
+pn vrcp.skipinv r6, |r30|.w                              ; 00600781 37800058
+vrsq.skipinv.nosched pa18, sa0.z                         ; c1200001 30800a12
+!p0 vlog.skipinv pa28, r4.w                              ; 01c00101 3580041a
+vexp o24, r6                                             ; 01800181 30000601
+vpcku8f32.scale sa22.xw, sa24, pa4, ywwy                 ; e2cc0c05 40080c24
+smp1d.skipinv.end r20, pa2, pa16, drc0                   ; a2804400 e0910004
+smp3d.f32.end pa6, r20, r10, drc1                        ; 20c28280 e011c881
+phas #3, #0                                              ; a0000180 fa430000
+emitvertex #1, #0                                        ; a0000000 fb235001

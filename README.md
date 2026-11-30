@@ -42,6 +42,9 @@ cite its files.
   - `drivers::{dw_mmc, sdio, bcm4335}`: DW MMC channel 1 set up from reset as an SDIO host
     (polled), the SDIO card protocol, and the BCM4335 WiFi chip's power, card start, backplane,
     ID and cores, 1 or 4 bits up to 12 MHz; its firmware loaded and started, its console read
+- `exynos_5410_usse/`: the USSE assembler (the SGX544's shader instructions, text to words
+  and back), `no_std`; every encoding checked against the stock driver's own assembler
+  ([docs/usse.md](docs/usse.md))
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
   ATAGS, PMU core states, keys), then turns the MMU on and measures memory
@@ -81,7 +84,10 @@ cite its files.
   stock one),
   `odintar.py` (Odin `.tar.md5`), `sgx_blobs.py` (the GPU's microkernel and PDS programs out of
   the stock `libsrv_init.so` and `libsrv_um.so`, into the ignored `firmware/sgx/`),
-  `dwarf_structs.py` (structure layouts from the stock blobs' DWARF)
+  `dwarf_structs.py` (structure layouts from the stock blobs' DWARF), `blob_emu.py` (a stock
+  blob's functions run under Unicorn), `libusc.py` (the stock USSE assembler as an oracle),
+  `usse_probe.py` (where an instruction's fields go), `usse/` (host tool: `asm`, and `diff`,
+  the differential tester)
 
 **Next steps:** [docs/PLAN.md](docs/PLAN.md).
 
@@ -586,6 +592,13 @@ core 1 started in 269 us
   `libusc`); its temporaries in the pixel PDS task control and the MTE state's DMS info.
   Unchanged, graded channel by channel together with our vertex program, and inverted over
   the depth test: every checked pixel as the reference rasteriser has it.
+- The assembler (`exynos_5410_usse`, on the host, no phone): 22 instructions (`mov`, `limm`,
+  `vmad`, the two-source vector ones, `vrcp`/`vrsq`/`vlog`/`vexp`, `vpcku8f32`, `smp1d/2d/3d`,
+  `phas`, `emitstate`, `emitvertex`) with predicates, modifiers, swizzles and repeats.
+  120000 random instructions over three seeds through it and through `libusc`'s assembler:
+  every one both accept encodes to the same words, none it accepts is rejected there, and
+  each prints and parses back to itself. The two GPU programs above are now assembled from
+  text, to the same words as before.
 
 `pmic_test`:
 

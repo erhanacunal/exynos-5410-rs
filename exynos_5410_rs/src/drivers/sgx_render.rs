@@ -28,7 +28,7 @@ use super::sgx_mmu::{
     TA_DATA_HEAP, VERTEX_USSE_HEAP,
 };
 use super::sgx_uk::{Command, Microkernel, SubmitError};
-use super::usse;
+use exynos_5410_usse as usse;
 
 /// What can go wrong building or kicking a render.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -636,27 +636,45 @@ const FLOAT_ITERATION: u32 = 0x10_0000;
 /// The temporaries [`colour_pixel_code`] uses: r0..r11.
 const COLOUR_TEMPS: u32 = 12;
 
-/// The pixel program of a [`Triangle`] with a colour transform, encoded by [`usse`]. The
+/// The core of [`colour_pixel_code`], after the constants: red and green, blue and alpha,
+/// scaled and biased, then packed to bytes over the colour.
+pub const COLOUR_PIXEL_CORE: &str = "
+    vmad.skipinv r8.xy, pa0, r0, r4
+    vmad.skipinv r10.xy, pa2, r2, r6
+    vpcku8f32.skipinv.scale pa0, r8, r10, xyzw
+";
+
+/// The pixel program of a [`Triangle`] with a colour transform, assembled by [`usse`]. The
 /// FPU iterator leaves the colour as four floats in pa0..pa3:
 ///
 ///     limm r0..r3, scale; limm r4..r7, bias
-///     vmad r8.xy, pa0.xyzw, r0.xyzw, r4.xyzw     red, green
-///     vmad r10.xy, pa2.xyzw, r2.xyzw, r6.xyzw    blue, alpha
-///     vpcku8f32.scale pa0, r8, r10               to bytes
+///     COLOUR_PIXEL_CORE                          the transform and the pack
 ///     mov o0, pa0                                the clear's, which ends the program
 pub fn colour_pixel_code(c: &ColourAffine) -> [u32; 26] {
-    use usse::{Dest, Src, Swizzle};
     let mut code = [0; 26];
     code[..2].copy_from_slice(&CLEAR_PIXEL_CODE[..2]);
     for (i, v) in c.scale.iter().chain(c.bias.iter()).enumerate() {
-        code[2 + 2 * i..4 + 2 * i].copy_from_slice(&usse::limm(Dest::Temp(i as u32), v.to_bits()));
+        code[2 + 2 * i..4 + 2 * i].copy_from_slice(&limm_f32(i as u32, *v));
     }
-    let xyzw = Swizzle::Xyzw;
-    code[18..20].copy_from_slice(&usse::vmad(Dest::Temp(8), 3, (Src::Primary(0), xyzw), (Src::Temp(0), xyzw), (Src::Temp(4), xyzw)));
-    code[20..22].copy_from_slice(&usse::vmad(Dest::Temp(10), 3, (Src::Primary(2), xyzw), (Src::Temp(2), xyzw), (Src::Temp(6), xyzw)));
-    code[22..24].copy_from_slice(&usse::vpcku8f32(Dest::Primary(0), Src::Temp(8), Src::Temp(10), [0, 1, 2, 3], false));
+    assemble_into(COLOUR_PIXEL_CORE, &mut code[18..24]);
     code[24..].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
     code
+}
+
+/// `limm.skipinv r<n>, #v`.
+fn limm_f32(n: u32, v: f32) -> [u32; 2] {
+    let i = usse::Inst::new(usse::Op::Limm, &[usse::Operand::r(n), usse::Operand::imm(v.to_bits())]);
+    usse::encode(&i.with(usse::Mods::SKIPINV)).expect("limm of a temporary")
+}
+
+/// Assembles `src`, which must fill `out` exactly (the programs here are constant text, the
+/// same as `exynos_5410_usse`'s tests check against `libusc`'s words).
+fn assemble_into(src: &str, out: &mut [u32]) {
+    match usse::assemble(src, out) {
+        Ok(n) if n == out.len() => {}
+        Ok(n) => panic!("program of {n} words, {} expected", out.len()),
+        Err(e) => panic!("{e}"),
+    }
 }
 
 /// A 2D affine transform of a vertex position, before the viewport: x' = `xx`·x + `xy`·y +
@@ -694,40 +712,31 @@ impl Affine {
 /// The temporaries [`transform_vertex_code`] uses: r0..r7.
 const TRANSFORM_TEMPS: u32 = 8;
 
+/// The core of [`transform_vertex_code`], after the constants: column 0 · x + offset,
+/// column 1 · y + that, z passed through.
+pub const TRANSFORM_VERTEX_CORE: &str = "
+    vmad.skipinv r6.xy, r0, pa0.xxxx, r4
+    vmad.skipinv o0.xy, r2, pa0.yyyy, r6
+    mov.skipinv o2, pa2
+";
+
 /// The vertex program of a [`Triangle`] with a transform: the clear's
-/// ([`CLEAR_VERTEX_CODE`]), with the copy of the position replaced by the transform, encoded
-/// by [`usse`]: the matrix columns and the offset as immediates, then two `vmad`s on the x
-/// and y lanes.
+/// ([`CLEAR_VERTEX_CODE`]), with the copy of the position replaced by the transform,
+/// assembled by [`usse`]: the matrix columns and the offset as immediates, then two `vmad`s on
+/// the x and y lanes.
 ///
 ///     limm r0, xx; limm r1, yx            column 0
 ///     limm r2, xy; limm r3, yy            column 1
 ///     limm r4, x;  limm r5, y             offset
-///     vmad r6.xy, r0.xyzw, pa0.xxxx, r4.xyzw     column 0 · x + offset
-///     vmad o0.xy, r2.xyzw, pa0.yyyy, r6.xyzw     column 1 · y + that
-///     mov o2, pa2                          z
+///     TRANSFORM_VERTEX_CORE
 pub fn transform_vertex_code(t: &Affine) -> [u32; 32] {
-    use usse::{Dest, Src, Swizzle};
     let mut code = [0; 32];
     code[..2].copy_from_slice(&CLEAR_VERTEX_CODE[..2]);
     let constants = [t.xx, t.yx, t.xy, t.yy, t.x, t.y];
     for (i, v) in constants.iter().enumerate() {
-        code[2 + 2 * i..4 + 2 * i].copy_from_slice(&usse::limm(Dest::Temp(i as u32), v.to_bits()));
+        code[2 + 2 * i..4 + 2 * i].copy_from_slice(&limm_f32(i as u32, *v));
     }
-    code[14..16].copy_from_slice(&usse::vmad(
-        Dest::Temp(6),
-        3,
-        (Src::Temp(0), Swizzle::Xyzw),
-        (Src::Primary(0), Swizzle::Xxxx),
-        (Src::Temp(4), Swizzle::Xyzw),
-    ));
-    code[16..18].copy_from_slice(&usse::vmad(
-        Dest::Output(0),
-        3,
-        (Src::Temp(2), Swizzle::Xyzw),
-        (Src::Primary(0), Swizzle::Yyyy),
-        (Src::Temp(6), Swizzle::Xyzw),
-    ));
-    code[18..20].copy_from_slice(&usse::mov(Dest::Output(2), Src::Primary(2)));
+    assemble_into(TRANSFORM_VERTEX_CORE, &mut code[14..20]);
     // The rest of the clear's: o3 = 1.0, the colour unpacked to o4..o7, the emit.
     code[20..].copy_from_slice(&CLEAR_VERTEX_CODE[4..]);
     code

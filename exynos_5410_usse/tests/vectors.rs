@@ -1,0 +1,84 @@
+//! The assembler against words from `libusc`'s, without the blob: `libusc_vectors.txt` is
+//! what `tools/usse diff --vectors` wrote (random instructions both assemblers agreed on),
+//! and the cases below are those the GPU programs were first written with.
+//!
+//!     cargo test -p exynos_5410_usse --target host-tuple
+
+use exynos_5410_usse::{assemble, encode, parse, Bank, Inst, Op, Operand, Swizzle};
+
+fn words(text: &str) -> [u32; 2] {
+    let inst = parse(text).unwrap_or_else(|e| panic!("{text}: {e}")).expect("an instruction");
+    encode(&inst).unwrap_or_else(|e| panic!("{text}: {e}"))
+}
+
+#[test]
+fn libusc_corpus() {
+    let corpus = include_str!("libusc_vectors.txt");
+    let mut n = 0;
+    for line in corpus.lines() {
+        let (text, expect) = line.split_once(';').expect("text ; words");
+        let expect: Vec<u32> = expect.split_whitespace().map(|w| u32::from_str_radix(w, 16).unwrap()).collect();
+        assert_eq!(words(text.trim())[..], expect[..], "{text}");
+        // And it prints back the same.
+        assert_eq!(parse(text.trim()).unwrap().unwrap().to_string(), text.trim());
+        n += 1;
+    }
+    assert!(n > 1000);
+}
+
+#[test]
+fn first_programs() {
+    // limm, mov: what drivers::usse checked at compile time.
+    assert_eq!(words("limm.skipinv r0, #0x3f000000"), [0x0000_0000, 0xFCA0_F180]);
+    assert_eq!(words("limm.skipinv r5, #-0.25"), [0x00A0_0000, 0xFCA2_F140]);
+    assert_eq!(words("limm.skipinv r7, #0xdeadbeef"), [0x00ED_BEEF, 0xFCA3_7150]);
+    assert_eq!(words("limm.skipinv o3, #1.0"), [0x0060_0000, 0xFCA0_F1C1]);
+    assert_eq!(words("limm.skipinv pa2, #1.0"), [0x0040_0000, 0xFCA0_F1C2]);
+    assert_eq!(words("mov.skipinv o2, pa2"), [0xA040_0100, 0x5081_0009]);
+    assert_eq!(words("mov.skipinv o7, r3"), [0x20E0_0180, 0x5081_0009]);
+    assert_eq!(words("mov.skipinv r6, pa5"), [0xA0C0_0280, 0x5081_0008]);
+    assert_eq!(words("mov.skipinv pa3, r1"), [0x2060_0080, 0x5081_000A]);
+    // vmad: the vertex transform and the colour transform.
+    assert_eq!(words("vmad.skipinv r8.xy, pa0, r0, r4"), [0x0100_0002, 0x00A0_9184]);
+    assert_eq!(words("vmad.skipinv r10, pa2, r2, r6"), [0x0140_1043, 0x00A0_9184]);
+    assert_eq!(words("vmad.skipinv r6, r0, pa0.xxxx, r4"), [0x80C0_0002, 0x00A0_8180]);
+    assert_eq!(words("vmad.skipinv o0, r2, pa0.yyyy, r6"), [0x8010_1003, 0x00A0_8181]);
+    assert_eq!(words("vmad.skipinv r2.x, pa4.zzzz, r8.wwww, pa2.yyyy"), [0x2078_2101, 0x0080_2084]);
+    assert_eq!(words("vmad.skipinv o4.y, r10.wwww, pa6.zzzz, r12.xxxx"), [0x80AC_50C6, 0x0080_0101]);
+    // vpcku8f32 with the scale.
+    assert_eq!(words("vpcku8f32.skipinv.scale o0, pa0, pa2, xyzw"), [0xA01D_8002, 0x4080_0C3D]);
+    assert_eq!(words("vpcku8f32.skipinv.scale.end o0, pa0, pa2, xyzw"), [0xA01D_8002, 0x4090_0C3D]);
+    assert_eq!(words("vpcku8f32.skipinv.scale o0, pa0, pa2, wzyx"), [0xA006_4083, 0x4080_0C3D]);
+    assert_eq!(words("vpcku8f32.skipinv.scale pa1, pa6, r2, wzyx"), [0x8026_4383, 0x4080_0C3E]);
+    // The clear's emit (libGLESv2's words, which libusc's assembler gives too).
+    assert_eq!(words("emitvertex.f17.freep #0, #0"), [0xA020_0000, 0xFB27_5000]);
+}
+
+#[test]
+fn builders_match_text() {
+    let i = Inst::new(Op::Vmad, &[
+        Operand::r(6).mask(3),
+        Operand::r(0),
+        Operand::pa(0).swz(Swizzle::XXXX),
+        Operand::r(4),
+    ])
+    .with(exynos_5410_usse::Mods::SKIPINV);
+    assert_eq!(encode(&i).unwrap(), words("vmad.skipinv r6.xy, r0, pa0.xxxx, r4"));
+    assert_eq!(i.to_string(), "vmad.skipinv r6, r0, pa0.xxxx, r4");
+    assert_eq!(Operand::new(Bank::Imm, 3), Operand::imm(3));
+}
+
+#[test]
+fn whole_program() {
+    let src = "
+        ; the colour transform's core
+        vmad.skipinv r8.xy, pa0, r0, r4     // red, green
+        vmad.skipinv r10.xy, pa2, r2, r6
+        vpcku8f32.skipinv.scale pa0, r8, r10, xyzw
+    ";
+    let mut out = [0u32; 8];
+    assert_eq!(assemble(src, &mut out), Ok(6));
+    assert_eq!(out[4..6], [0x001D_840A, 0x4080_0C3E]);
+    let e = assemble("vmad r9, r0, r0, r0", &mut out).unwrap_err();
+    assert_eq!((e.line, e.error.arg), (1, Some(0)));
+}

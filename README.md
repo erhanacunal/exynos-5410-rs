@@ -699,6 +699,14 @@ core 1 started in 269 us
   which runs none of the new programs, became 1.6 % slower (203.6 frames a second one at a
   time against 207.0 for the build before, run again the same day; 4 % with the new programs
   allocated before the vertex programs): not understood.
+- The bitwise instructions: `and or xor shl shr asr rol`, the second source complemented
+  (`~`) or an immediate of 16 bits rotated, 134000 random ones the same as `libusc`'s. On
+  the GPU, one pixel program with all seven on the packed colour (red kept, green 255 − blue,
+  blue's top bit spread over blue): 480355 of 480355 pixels right, worst error 1. On the way:
+  the packed colour holds red in byte 0 and the PBE swaps it into the framebuffer's byte 2,
+  and with one primary a program's r2 is its pa0. The animation's rate moves with the
+  program cache though it runs none of the new programs: 206.9 frames a second with this
+  program's first build, 198.8 with the last (one primary more).
 
 `pmic_test`:
 

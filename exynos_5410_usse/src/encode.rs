@@ -38,6 +38,12 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
             return at(k, err("no data format here"));
         }
     }
+    // The complement only on a bitwise instruction's second source.
+    for (k, o) in i.operands().iter().enumerate() {
+        if o.inv && !(k == 2 && i.op.bitwise()) {
+            return at(k, err("no ~ here"));
+        }
+    }
     if let Some(t) = i.test {
         return vtest(i, t);
     }
@@ -98,7 +104,88 @@ pub fn encode(i: &Inst) -> R<[u32; 2]> {
             Ok([0xA000_0000 | y | flag(i, Mods::FREEP, 21), w1])
         }
         Op::Br | Op::Ba => branch(i),
+        _ => bitwise(i),
     }
+}
+
+/// A bitwise instruction's second source as an immediate, as libusc puts it: 16 bits, rotated
+/// right by the count until the rest is zero (the hardware rotates it back), else the same of
+/// its complement with the complement flag turned over. Returns (16 bits, count, complement).
+fn bitwise_immediate(v: u32, inv: bool) -> R<(u32, u32, bool)> {
+    for (value, inv) in [(v, inv), (!v, !inv)] {
+        let mut x = value;
+        for rot in 0..32 {
+            if x <= 0xFFFF {
+                return Ok((x, rot, inv));
+            }
+            x = x.rotate_right(1);
+        }
+    }
+    err("immediate not 16 bits rotated (nor its complement)")
+}
+
+/// `and`, `or` (01010), `xor` (01011), `shl`, `rol` (01100), `shr`, `asr` (01101): the second
+/// of each pair w1[3]. Dest w0[27:21], a slot 1 w0[13:7], b slot 2 w0[6:0] (32-bit fields);
+/// b may be complemented (w1[11]) and an immediate of 16 bits, rotated (w1[10:6]): its bits
+/// 6:0 at w0[6:0], 13:7 at w0[20:14], 15:14 at w1[5:4].
+fn bitwise(i: &Inst) -> R<[u32; 2]> {
+    only(
+        i,
+        Mods::SKIPINV
+            .with(Mods::F2)
+            .with(Mods::NOSCHED)
+            .with(Mods::END),
+        Preds::Long,
+        16,
+    )?;
+    let (opcode, op2) = match i.op {
+        Op::And => (0b01010, 0),
+        Op::Or => (0b01010, 1),
+        Op::Xor => (0b01011, 0),
+        Op::Shl => (0b01100, 0),
+        Op::Rol => (0b01100, 1),
+        Op::Shr => (0b01101, 0),
+        _ => (0b01101, 1), // asr
+    };
+    let (d, a, b) = (&i.args[0], &i.args[1], &i.args[2]);
+    if d.mask > 1 {
+        return at(0, err("one register written: no mask"));
+    }
+    at(1, plain(a))?;
+    at(2, plain(b))?;
+    let dn = at(0, number(d, 7, false))?;
+    let db = at(0, dest_bank(d))?;
+    let an = at(1, number(a, 7, false))?;
+    let (a0, a1) = at(1, slot1(a, true))?;
+    let (b0, b1, inv, rot) = if b.bank == Bank::Imm {
+        let (v, rot, inv) = at(2, bitwise_immediate(b.num, b.inv))?;
+        let w0 = 0x2000_0000 | (v & 0x7F) | (v >> 7 & 0x7F) << 14;
+        (w0, 1 << 16 | (v >> 14) << 4, inv, rot)
+    } else {
+        let bn = at(2, number(b, 7, false))?;
+        let (b0, b1) = at(2, slot2(b, true))?;
+        (b0 | bn, b1, b.inv, 0)
+    };
+    let rpt = if i.repeat > 1 {
+        (i.repeat as u32 - 1) << 12
+    } else {
+        0
+    };
+    let w0 = a0 | b0 | dn << 21 | an << 7;
+    let w1 = opcode << 27
+        | pred(i.pred, Preds::Long)? << 24
+        | flag(i, Mods::SKIPINV, 23)
+        | flag(i, Mods::NOSCHED, 22)
+        | flag(i, Mods::F2, 20)
+        | flag(i, Mods::END, 18)
+        | a1
+        | b1
+        | rpt
+        | (inv as u32) << 11
+        | rot << 6
+        | op2 << 3
+        | db;
+    Ok([w0, w1])
 }
 
 /// The furthest a branch reaches: `br` −2^19..2^19 − 1 instructions from itself, `ba` up to

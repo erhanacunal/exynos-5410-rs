@@ -959,3 +959,31 @@ renders more slowly: 198.4 frames a second one at a time (5050 µs between rende
 with them allocated before the vertex programs and the state emits, 203.6 (4923 µs) with
 them after, against 207.0 (4843 µs) for the build without them, run again the same day; the
 animation's own context, target and buffers are at the same addresses. Why is not known.
+
+## Bitwise
+
+`OwnPixel::Bitwise`, `BITWISE_PIXEL_CORE`: the seven bitwise instructions on the packed
+colour (the clear's iterator), over the predicate scenes' triangles: red kept, green 0xff −
+blue, blue 0xff where blue is 0x80 or more and 0 elsewhere (`shl` by 8 then `asr` by r2 = 16
+spreads its top bit). 480355 of 480355 triangle pixels right, worst channel error 1 (the
+Gouraud triangle not checked within 2 of blue 0x80).
+
+Measured on the way, with programs of one instruction each:
+
+- The packed colour as the iterator gives it is 0xaabbggrr, red in byte 0 as in the vertex
+  colour; the framebuffer's word is 0x00rrggbb, so the PBE swaps red and blue. `shl pa0, pa0,
+  #8` put red in green; `or pa0, pa0, #0xff` made red 0xff. The clear's `mov o0, pa0` hides
+  the swap.
+- Each shift takes the value from a and the count from b, by an immediate or a register:
+  `shl` by 1, 4, 8, `shr`, `asr`, `rol` by 8, as expected; and, or, xor with an immediate
+  and with `~`.
+- With one primary and three temporaries, r2 is pa0: after `limm r2, #8`, `or pa0, pa0, r2`
+  gave 8 and `shl pa0, pa0, r2` 8 << 8, at every pixel; r0 and r1 were not. The pixel's
+  registers are primaries + temporaries rounded up to 4 (`pixel_dms`), 4 here; it is as if
+  the temporaries began at an even register after the primaries (r0 at 2, r2 at 4, past the
+  end, wrapping to pa0). The program now declares two primaries (pa1 unused). The colour
+  transform's (4 + 4) and the modulated texture's (6 + 6) are even already.
+
+The animation, which runs none of these programs, rendered 206.9 frames a second one at a
+time with this program first in the cache's build (one primary), 198.8 with two: the rate
+moves with the program cache by some 4 % either way (above), still not understood.

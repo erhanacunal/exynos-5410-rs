@@ -173,7 +173,10 @@ GPUs took teams years). Phases, each a stopping point:
    Done: branches and labels (`br`, `ba`, `name:`, resolved by `assemble`), 100 000 more
    random ones agreed; on the GPU, a branch on a test's predicate in a pixel program, each of
    the six conditions pixel exact (README).
-   Next, as the work needs them, each through `usse diff`: the integer and bitwise instructions, the other packs and unpacks,
+   Done: the bitwise instructions (`and or xor shl shr asr rol`, `~` on the second source,
+   immediates of 16 bits rotated), 134 000 random ones agreed; on the GPU, all seven in one
+   pixel program, pixel exact (README).
+   Next, as the work needs them, each through `usse diff`: the integer instructions, the other packs and unpacks,
    dual issue; a disassembler (decode by the same tables, checked by round trips).
 3. The compiler: a small shading language (or a Rust embedded one) to these instructions,
    with register allocation over temporaries and pairs; checked on the phone against the

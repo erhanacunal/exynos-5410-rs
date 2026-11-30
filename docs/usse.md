@@ -43,7 +43,8 @@ It fails on any DIFFER, TOO-LAX or text mismatch. State when written: 33 instruc
 random ones over two seeds (and 30 000 more of the samples alone), none of those; gaps only
 where noted below. With the vector tests (counted apart, `vadd.t`): 100 000 more over two
 seeds and 40 000 of the eight testable instructions alone, none of those. With `br` and `ba`
-(35 instructions): 100 000 more over two seeds, and 6000 of the branches alone, none.
+(35 instructions): 100 000 more over two seeds, and 6000 of the branches alone, none. With
+the seven bitwise instructions (42): 60 000 more, and 74 000 of them alone, none.
 
 A branch's target goes to libusc as a label: the oracle's context answers label 0's address
 (`pfnGetLabelAddress`), and places a `br` at instruction 2^19 of the program (`puInst` −
@@ -69,7 +70,8 @@ done:
 
 Banks `r` temporaries, `o` outputs, `pa` primary and `sa` secondary attributes, `c` constants,
 `drc` data-return counters, `#` immediates (decimal, `0x`, or float: `#1.5`). Source modifiers
-`-` and `|...|`. A sample's coordinates take a format suffix, `.f16` or `.c10` (F32 without).
+`-` and `|...|`, and `~` (the complement: a bitwise instruction's second source, `~r2`,
+`~#0xffff`). A sample's coordinates take a format suffix, `.f16` or `.c10` (F32 without).
 A destination's suffix is its write mask, a vector source's its swizzle (four
 of `xyzw012h`, `h` = ½), a complex instruction's source its component. Predicates `p0`..`p3`,
 `pn`, `!p0`, `!p1`, `!p2`. Modifiers `.skipinv .end .nosched .f2 .scale .f32 .f16 .data .info
@@ -199,6 +201,16 @@ pn 3).
   predicate. libusc also takes flags-1 bits 18 (w1[23]), 19 (w1[9]) and 22 (w1[10]),
   `SYNCENDNOTTAKEN` (w1[23] and w1[12]) and `PWAIT` (w1[13]): not covered (their flags-1
   names are not in the DWARF; bit 19 may be a call's save-link).
+- **Bitwise** (`EncodeBitwiseInstruction`): `and`, `or` (01010), `xor` (01011), `shl`, `rol`
+  (01100), `shr`, `asr` (01101); the second of each pair w1[3]. `d, a, b`: dest w0[27:21],
+  a slot 1 (w0[13:7]), b slot 2 (w0[6:0]), each 32 bits, the bank as the other
+  instructions'; b complemented w1[11]. b may be an immediate of 16 bits rotated: libusc
+  rotates the value right until it fits in 16 bits and puts the count at w1[10:6] (the
+  hardware rotates it back), or failing that its complement with w1[11] turned over; the 16
+  bits at w0[6:0], w0[20:14] and w1[5:4], with w0[29] and w1[16] set. Long predicate
+  w1[26:24], skip-invalid w1[23], no-schedule w1[22], `.f2` w1[20], end w1[18], repeat − 1
+  w1[15:12] (up to 16). No mask. Measured on the GPU, all seven: a shift by an immediate or
+  a register, the count from b, the value from a (docs/gpu-render.md, "Bitwise").
 - **`phas`** (11111 0x7a): two immediates in slots 1 (w0[13:7]) and 2 (w0[6:0]); w1 =
   0xfa430000, no-schedule w1[11], end w1[19].
 - **`wdf drc`** (11111 0x79): waits for a sample's data; w0 = 0, w1 = 0xf9200000 | drc,
@@ -213,13 +225,13 @@ pn 3).
   `mov o0, pa0` is 0x50a50009 where libusc's `mov.skipinv.end` gives 0x50850009, bit 21):
   those words cannot be written in this syntax and are kept as data.
 - Tests: the complex instructions' (`vrcp` and the like take one too) and the integer and
-  bitwise ones', the test mask forms (`USEASM_TEST_MASK_BYTE/PREC/NUM`: opcode 01111, a mask
+  bitwise ones' (libusc's `rlp`, a rotate through a predicate, too), the test mask forms (`USEASM_TEST_MASK_BYTE/PREC/NUM`: opcode 01111, a mask
   written instead of a predicate), the flags-2 bit 0 a test takes (w1[21], meaning unknown).
   What each condition does is libusc's reading, measured on the GPU for `vadd` with −b,
   channel 0 (docs/gpu-render.md, "A predicate"); the other channel selects are not.
 - Not covered yet: dual issue, the branches' other flags (above), labels resolved by libusc
   (its fixups: the oracle answers every label at once),
-  integer and bitwise instructions, the other packs and unpacks, data formats other than F32
+  integer instructions, the other packs and unpacks, data formats other than F32
   (but a sample's coordinates), index registers, globals and internal
   registers. libusc also lets a sample write r124–r127, which `encode` refuses.
 

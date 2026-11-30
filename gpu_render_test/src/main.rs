@@ -954,7 +954,7 @@ fn compare_scene(gpu: &Gpu, destination: &Buffer, test: &scenes::Test, carried: 
             let want = cached(&gpu.source, offset) & 0x00FF_FFFF;
             let texture = test.texture.then_some((s.width, s.height, test.modulate));
             let tile = ((y / 32) * TILES.0 + x / 32) as usize;
-            let wrong = match scenes::expected_over(carried, specs, test.colour.as_ref(), texture, test.predicate.map(|p| p.cond), x as f32 + 0.5, y as f32 + 0.5) {
+            let wrong = match scenes::expected_over(carried, specs, test.colour.as_ref(), texture, test.own, x as f32 + 0.5, y as f32 + 0.5) {
                 None => {
                     skipped += 1;
                     None

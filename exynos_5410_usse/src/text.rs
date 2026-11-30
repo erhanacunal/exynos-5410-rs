@@ -13,7 +13,8 @@
 //! - Registers: `r`*n* temporaries, `o`*n* outputs, `pa`*n* primary and `sa`*n* secondary
 //!   attributes, `c`*n* constants, `drc`*n*; `#`*v* an immediate (decimal, `0x` hexadecimal,
 //!   or a float with a point or an exponent: `#1.5`, `#-2e-3`).
-//! - Source modifiers: `-r0` negate, `|r0|` absolute value, `-|r0|` both.
+//! - Source modifiers: `-r0` negate, `|r0|` absolute value, `-|r0|` both, `~r0` or `~#5` the
+//!   complement (a bitwise instruction's second source).
 //! - Suffixes: a sample coordinate's format (`pa2.f16`, `pa2.c10`), a destination's write mask (`r8.xy`), a vector source's swizzle
 //!   (`r0.xxyy`, with `0`, `1`, `2`, `h` for the constants 0, 1, 2, ½), a component
 //!   (`r0.y`); a bare swizzle operand (`xyzw`) for `vpck`.
@@ -200,6 +201,10 @@ fn operand(
             arg: None,
         })?;
         return Ok(Operand::new(Bank::Swizzle, sw.0 as u32));
+    }
+    // ~: the complement (a bitwise instruction's second source).
+    if let Some(rest) = tok.strip_prefix('~') {
+        return Ok(operand(op, labels, default_mask, role, rest.trim_start())?.inv());
     }
     if let Some(v) = tok.strip_prefix('#') {
         return Ok(Operand::imm(immediate(v.trim())?));
@@ -441,6 +446,9 @@ impl fmt::Display for Inst {
 }
 
 fn write_operand(f: &mut fmt::Formatter, default_mask: u8, role: Role, o: &Operand) -> fmt::Result {
+    if o.inv {
+        f.write_str("~")?;
+    }
     match o.bank {
         Bank::Swizzle => return write!(f, "{}", Swizzle(o.num as u16)),
         Bank::Discard => return f.write_str("_"),

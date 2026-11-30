@@ -7,7 +7,7 @@
 //! pixels. Pixels within 2 of any triangle's edge are not checked, nor those where two depths
 //! are too close to call.
 
-use exynos_5410_rs::drivers::sgx_render::{Affine, ColourAffine, Compare, Depth, Mesh, Predicate, Shading, Surface, Vertex, Viewport};
+use exynos_5410_rs::drivers::sgx_render::{Affine, ColourAffine, Compare, Depth, Mesh, OwnPixel, Predicate, Shading, Surface, Vertex, Viewport};
 use exynos_5410_rs::drivers::usse::Cond;
 
 /// The source pattern (`width` × `height`): red across, green down, blue squares of 64 pixels.
@@ -52,9 +52,9 @@ pub struct Test {
     /// With `texture`, the texel multiplied by the colour (both varyings, GLES2's way): the
     /// colour each corner is handed is then its [`tint`], not the scrambled one.
     pub modulate: bool,
-    /// Our own pixel program with a test: red − blue with this condition into p0, white where
-    /// it holds, black elsewhere (`sgx_render::predicate_pixel_code`).
-    pub predicate: Option<Predicate>,
+    /// Our own pixel program (`sgx_render::OwnPixel`): a test of red − blue into p0, white
+    /// where it holds, black elsewhere; or the bitwise instructions on the packed colour.
+    pub own: Option<OwnPixel>,
 }
 
 /// The predicate scenes' triangles: Gouraud, red − blue going from −255 to 255 across it
@@ -76,7 +76,7 @@ const fn predicate_test(name: &'static str, cond: Cond, branch: bool) -> Test {
         colour: None,
         texture: false,
         modulate: false,
-        predicate: Some(Predicate { cond, branch }),
+        own: Some(OwnPixel::Predicate(Predicate { cond, branch })),
     }
 }
 
@@ -183,7 +183,7 @@ const TILTED: [(f32, f32, f32, u32); 3] = [(880.0, 420.0, -0.8, BLUE), (900.0, 1
 /// left to right: u = 1 − x / 1080, v = y / 1920, in 1/255.
 const MIRRORED: [(f32, f32, f32, u32); 3] = [(540.0, 400.0, 0.0, 128 | 53 << 8), (950.0, 1450.0, 0.0, 31 | 193 << 8), (130.0, 1450.0, 0.0, 224 | 193 << 8)];
 
-pub const TESTS: [Test; 30] = [
+pub const TESTS: [Test; 31] = [
     Test {
         name: "flat, pixels",
         viewport: false,
@@ -193,7 +193,7 @@ pub const TESTS: [Test; 30] = [
         colour: None,
         texture: false,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "Gouraud, pixels",
@@ -204,7 +204,7 @@ pub const TESTS: [Test; 30] = [
         colour: None,
         texture: false,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "Gouraud, viewport",
@@ -215,7 +215,7 @@ pub const TESTS: [Test; 30] = [
         colour: None,
         texture: false,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "near then far, no depth test (the far one on top)",
@@ -229,7 +229,7 @@ pub const TESTS: [Test; 30] = [
         colour: None,
         texture: false,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "near then far, depth less (the near one on top)",
@@ -243,7 +243,7 @@ pub const TESTS: [Test; 30] = [
         colour: None,
         texture: false,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "intersecting, depth less",
@@ -257,7 +257,7 @@ pub const TESTS: [Test; 30] = [
         colour: None,
         texture: false,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "our vertex program: Gouraud, turned 30 degrees and scaled 0.7",
@@ -268,7 +268,7 @@ pub const TESTS: [Test; 30] = [
         colour: None,
         texture: false,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "our vertex program: intersecting, depth less, turned -20 degrees and scaled 0.9",
@@ -282,7 +282,7 @@ pub const TESTS: [Test; 30] = [
         colour: None,
         texture: false,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "our pixel program: Gouraud through floats, unchanged",
@@ -293,7 +293,7 @@ pub const TESTS: [Test; 30] = [
         colour: Some(IDENTITY),
         texture: false,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "our pixel and vertex programs: Gouraud graded, turned 30 degrees",
@@ -304,7 +304,7 @@ pub const TESTS: [Test; 30] = [
         colour: Some(GRADE),
         texture: false,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "our pixel program: intersecting, depth less, inverted",
@@ -318,7 +318,7 @@ pub const TESTS: [Test; 30] = [
         colour: Some(INVERT),
         texture: false,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "our texture sample: the source mirrored",
@@ -329,7 +329,7 @@ pub const TESTS: [Test; 30] = [
         colour: None,
         texture: true,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "our texture sample and vertex program: the source mirrored, turned 30 degrees",
@@ -340,7 +340,7 @@ pub const TESTS: [Test; 30] = [
         colour: None,
         texture: true,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "one primitive block: a grid of 96 triangles from 63 shared vertices",
@@ -351,7 +351,7 @@ pub const TESTS: [Test; 30] = [
         colour: None,
         texture: false,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "one primitive block and our vertex program: the grid turned 30 degrees",
@@ -362,7 +362,7 @@ pub const TESTS: [Test; 30] = [
         colour: None,
         texture: false,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "texture coordinates as a varying: the source over the grid, turned 30 degrees",
@@ -373,7 +373,7 @@ pub const TESTS: [Test; 30] = [
         colour: None,
         texture: true,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "the colour and a texture together: the source over the grid times its colours, turned 30 degrees",
@@ -384,7 +384,7 @@ pub const TESTS: [Test; 30] = [
         colour: None,
         texture: true,
         modulate: true,
-        predicate: None,
+        own: None,
     },
     Test {
         name: "one primitive block: the grid sloping in depth, then the near triangle, depth less",
@@ -395,7 +395,7 @@ pub const TESTS: [Test; 30] = [
         colour: None,
         texture: false,
         modulate: false,
-        predicate: None,
+        own: None,
     },
     predicate_test("predicate, red − blue > 0 (vadd.tgt)", Cond::Gt, false),
     predicate_test("predicate, red − blue ≥ 0 (vadd.tge)", Cond::Ge, false),
@@ -409,6 +409,20 @@ pub const TESTS: [Test; 30] = [
     predicate_test("branch, red − blue < 0 (vadd.tlt, p0 br)", Cond::Lt, true),
     predicate_test("branch, red − blue ≤ 0 (vadd.tle, p0 br)", Cond::Le, true),
     predicate_test("branch, red − blue ≠ 0 (vadd.tne, p0 br)", Cond::Ne, true),
+    Test {
+        name: "bitwise: red (rol, and, shr, or), green 0xff − blue (xor), blue's top bit spread over blue (shl, asr)",
+        viewport: false,
+        grid: None,
+        triangles: &[
+            Spec { corners: SIGNED, shading: Shading::Gouraud, depth: Depth::OFF },
+            Spec { corners: LEVEL, shading: Shading::Flat, depth: Depth::OFF },
+        ],
+        transform: None,
+        colour: None,
+        texture: false,
+        modulate: false,
+        own: Some(OwnPixel::Bitwise),
+    },
 ];
 
 /// The animation's frames (`gpu_render_test`'s `animate`): the source over the grid times its
@@ -422,7 +436,7 @@ pub const ANIMATED: Test = Test {
     colour: None,
     texture: true,
     modulate: true,
-    predicate: None,
+    own: None,
 };
 
 /// Frame `frame` of `frames` of the animation: [`ANIMATED`] turned `frame` / `frames` of a
@@ -462,7 +476,7 @@ pub const DEPTH_NEAR: Test = Test {
     colour: None,
     texture: false,
     modulate: false,
-    predicate: None,
+    own: None,
 };
 /// See [`DEPTH_NEAR`].
 pub const DEPTH_FAR: Test = Test {
@@ -474,7 +488,7 @@ pub const DEPTH_FAR: Test = Test {
     colour: None,
     texture: false,
     modulate: false,
-    predicate: None,
+    own: None,
 };
 
 /// The window depth the near triangle stores (z −0.5 through [`VIEWPORT`]'s range).
@@ -531,7 +545,7 @@ pub fn with_meshes<R>(test: &Test, source: &Surface, f: impl FnOnce(&[Mesh]) -> 
         colour: test.colour,
         texture: test.texture.then_some(*source),
         modulate: test.modulate,
-        predicate: test.predicate,
+        own: test.own,
     };
     let mut meshes = [mesh(&[], &[], Shading::Flat, Depth::OFF); 3];
     let mut n = 0;
@@ -632,7 +646,7 @@ fn weights(c: &[(f32, f32, f32, u32); 3], x: f32, y: f32) -> [f32; 3] {
 /// 0.0..1.0 and clamped. With `texture` (the source's size), the source's pattern where the
 /// texture coordinates (the corners' red and green, always interpolated) point, or `None`
 /// within 1.5 texels of a blue square's edge (where the filter decides).
-fn colour(spec: &Spec, grade: Option<&ColourAffine>, texture: Option<(u32, u32, bool)>, predicate: Option<Cond>, x: f32, y: f32) -> Option<u32> {
+fn colour(spec: &Spec, grade: Option<&ColourAffine>, texture: Option<(u32, u32, bool)>, own: Option<OwnPixel>, x: f32, y: f32) -> Option<u32> {
     let w = match spec.shading {
         Shading::Flat if texture.is_none() => [1.0, 0.0, 0.0],
         _ => weights(&spec.corners, x, y),
@@ -643,7 +657,17 @@ fn colour(spec: &Spec, grade: Option<&ColourAffine>, texture: Option<(u32, u32, 
             *o += w * ((corner.3 >> (8 * i)) & 0xFF) as f32;
         }
     }
-    if let Some(cond) = predicate {
+    if own == Some(OwnPixel::Bitwise) {
+        // sgx_render::BITWISE_PIXEL_CORE. Blue's top bit decides blue: not checked where
+        // interpolated blue is within 2 of 0x80 (the iterator's rounding decides there).
+        if spec.shading == Shading::Gouraud && (out[2] - 127.5).abs() < 2.0 {
+            return None;
+        }
+        let [r, _, b] = out.map(|v| (v + 0.5).clamp(0.0, 255.0) as u32);
+        let top = if b >= 0x80 { 0xFF } else { 0 };
+        return Some(r << 16 | (0xFF - b) << 8 | top);
+    }
+    if let Some(OwnPixel::Predicate(Predicate { cond, .. })) = own {
         // red − blue in 1/255; interpolated, not checked within 2 of zero (the iterator's
         // rounding decides there), flat it is exactly zero where red and blue are the same.
         let d = out[0] - out[2];
@@ -710,14 +734,14 @@ fn passes(compare: Compare, depth: f32, there: f32) -> bool {
 /// What pixel (`x`, `y`) should be after drawing `specs` (as [`placed`] gives them):
 /// `Some(Some(colour))` a triangle's, `Some(None)` the source's, `None` not checked (near an
 /// edge, or two depths within 0.002), with `grade` the test's colour transform and `texture`
-/// the source's size if the triangles sample it, `predicate` the test's predicate.
+/// the source's size if the triangles sample it, `own` the test's own pixel program.
 /// The depth left by `carried` (drawn in earlier renders, their colour gone) is loaded first.
 pub fn expected_over(
     carried: &[Spec],
     specs: &[Spec],
     grade: Option<&ColourAffine>,
     texture: Option<(u32, u32, bool)>,
-    predicate: Option<Cond>,
+    own: Option<OwnPixel>,
     x: f32,
     y: f32,
 ) -> Option<Option<u32>> {
@@ -754,7 +778,7 @@ pub fn expected_over(
             // The iterators give the colour at the pixel's top left corner, not its centre
             // (measured: the grid turned 30 degrees, where blue changes 2.7 a pixel, matched
             // exactly at the corner and off by 3 at the centre); coverage is at the centre.
-            shown = Some(colour(spec, grade, texture, predicate, x - 0.5, y - 0.5)?);
+            shown = Some(colour(spec, grade, texture, own, x - 0.5, y - 0.5)?);
             if spec.depth.write {
                 depth = z;
             }

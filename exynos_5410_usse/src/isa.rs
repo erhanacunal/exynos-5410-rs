@@ -80,6 +80,20 @@ pub enum Op {
     Br,
     /// `ba label` (or `ba #n`): a branch to instruction n of the program.
     Ba,
+    /// `and d, a, b`: a & b.
+    And,
+    /// `or d, a, b`: a | b.
+    Or,
+    /// `xor d, a, b`: a ^ b.
+    Xor,
+    /// `shl d, a, b`: a shifted left by b.
+    Shl,
+    /// `shr d, a, b`: a shifted right by b, zeros in.
+    Shr,
+    /// `asr d, a, b`: a shifted right by b, the sign in.
+    Asr,
+    /// `rol d, a, b`: a rotated left by b.
+    Rol,
 }
 
 /// What each operand of an instruction is.
@@ -106,8 +120,16 @@ pub enum Role {
 }
 
 impl Op {
+    /// Whether it is one of the bitwise instructions (`and` .. `rol`).
+    pub const fn bitwise(self) -> bool {
+        matches!(
+            self,
+            Op::And | Op::Or | Op::Xor | Op::Shl | Op::Shr | Op::Asr | Op::Rol
+        )
+    }
+
     /// All of them, in order.
-    pub const ALL: [Op; 35] = [
+    pub const ALL: [Op; 42] = [
         Op::Mov,
         Op::Limm,
         Op::Vmad,
@@ -143,6 +165,13 @@ impl Op {
         Op::Emitvertex,
         Op::Br,
         Op::Ba,
+        Op::And,
+        Op::Or,
+        Op::Xor,
+        Op::Shl,
+        Op::Shr,
+        Op::Asr,
+        Op::Rol,
     ];
 
     /// The mnemonic.
@@ -183,6 +212,13 @@ impl Op {
             Op::Emitvertex => "emitvertex",
             Op::Br => "br",
             Op::Ba => "ba",
+            Op::And => "and",
+            Op::Or => "or",
+            Op::Xor => "xor",
+            Op::Shl => "shl",
+            Op::Shr => "shr",
+            Op::Asr => "asr",
+            Op::Rol => "rol",
         }
     }
 
@@ -222,6 +258,7 @@ impl Op {
             Op::Wdf => &[Drc],
             Op::Phas | Op::Emitstate | Op::Emitvertex => &[Imm, Imm],
             Op::Br | Op::Ba => &[Target],
+            Op::And | Op::Or | Op::Xor | Op::Shl | Op::Shr | Op::Asr | Op::Rol => &[Dest, Src, Src],
         }
     }
 
@@ -625,6 +662,8 @@ pub struct Operand {
     pub neg: bool,
     /// `|r0|`.
     pub abs: bool,
+    /// `~r0`, `~#5`: the bitwise complement (a bitwise instruction's second source).
+    pub inv: bool,
     /// A vector source's swizzle (`r0.xxyy`; identity when none is written).
     pub swizzle: Swizzle,
     /// A component source's component (`r0.y`): 0 x .. 3 w.
@@ -643,6 +682,7 @@ impl Operand {
             num,
             neg: false,
             abs: false,
+            inv: false,
             swizzle: Swizzle::XYZW,
             comp: 0,
             mask: 0,
@@ -687,6 +727,11 @@ impl Operand {
 
     pub const fn abs(mut self) -> Operand {
         self.abs = true;
+        self
+    }
+
+    pub const fn inv(mut self) -> Operand {
+        self.inv = !self.inv;
         self
     }
 

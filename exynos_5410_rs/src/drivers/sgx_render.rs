@@ -671,14 +671,22 @@ pub struct Triangle {
     /// links two varyings: the colour, interpolated, as texture coordinate 0 in four floats,
     /// the texture coordinates as texture coordinate 1; [`MODULATE_PIXEL_CORE`]).
     pub modulate: bool,
-    /// A pixel program of this code's own that tests red − blue (of the colour, iterated as
-    /// floats) with the condition into a predicate and writes white where it holds, black
-    /// elsewhere ([`predicate_pixel_code`]). It takes the place of the colour (and of
-    /// `colour`; no texture with it).
-    pub predicate: Option<Predicate>,
+    /// A pixel program of this code's own, in the place of the colour (and of `colour`; no
+    /// texture with it): see [`OwnPixel`].
+    pub own: Option<OwnPixel>,
 }
 
-/// [`Triangle::predicate`]: the condition, and how the program obeys the predicate.
+/// [`Triangle::own`]: a pixel program of this code's own, which tests an instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnPixel {
+    /// Tests red − blue (of the colour, iterated as floats) with the condition into a
+    /// predicate and writes white where it holds, black elsewhere ([`predicate_pixel_code`]).
+    Predicate(Predicate),
+    /// The bitwise instructions on the packed colour ([`BITWISE_PIXEL_CORE`]).
+    Bitwise,
+}
+
+/// [`OwnPixel::Predicate`]: the condition, and how the program obeys the predicate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Predicate {
     /// The test of red − blue.
@@ -838,6 +846,42 @@ pub fn predicate_pixel_code(p: Predicate) -> ([u32; 12], usize) {
     code[n..n + 2].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
     (code, n + 2)
 }
+
+/// The pixel program of [`OwnPixel::Bitwise`]: `phas`, [`BITWISE_PIXEL_CORE`], the clear's
+/// `mov o0, pa0`.
+pub fn bitwise_pixel_code() -> [u32; 22] {
+    let mut code = [0; 22];
+    code[..2].copy_from_slice(&PHAS);
+    assemble_into(BITWISE_PIXEL_CORE, &mut code[2..20]);
+    code[20..].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
+    code
+}
+
+/// The temporaries [`BITWISE_PIXEL_CORE`] uses: r0..r2.
+const BITWISE_TEMPS: u32 = 3;
+/// Its primaries as the pixel's registers count them: the colour in pa0, and pa1 unused.
+/// With 1, r2 was pa0 (measured: after `limm r2`, pa0 read what it wrote), as if the
+/// temporaries began at an even register after the primaries (r0 at 2) in the pixel's
+/// registers, 4 of them ([`pixel_dms`]: primaries + temporaries, rounded up to 4).
+const BITWISE_PRIMARIES: u32 = 2;
+
+/// The seven bitwise instructions on the packed colour pa0. As the iterator gives it, red is
+/// byte 0 (0xaabbggrr, the vertex colour's order); the framebuffer's red is byte 2, the PBE
+/// swaps them (measured: `shl pa0, pa0, #8` moved red to green, `or pa0, pa0, #0xff` made
+/// red 0xff). Out: red stays, green 0xff − blue, blue 0xff where blue was 0x80 or more (its
+/// top bit, spread by `asr`), 0 elsewhere. A shift by a register, by immediates, and two
+/// complemented immediates (`~#0xffff`: 0xffff0000).
+pub const BITWISE_PIXEL_CORE: &str = "
+    limm.skipinv r2, #16
+    shl.skipinv r0, pa0, #8          ; bb gg rr 00
+    asr.skipinv r0, r0, r2           ; ss ss bb gg
+    rol.skipinv r1, pa0, #24         ; rr aa bb gg
+    and.skipinv r1, r1, ~#0xffff     ; rr aa 00 00
+    shr.skipinv r1, r1, #24          ; 00 00 00 rr
+    and.skipinv r0, r0, ~#0xff       ; ss ss bb 00
+    or.skipinv r0, r0, r1            ; ss ss bb rr
+    xor.skipinv pa0, r0, #0xff00     ; ss ss ~bb rr
+";
 
 /// After [`predicate_pixel_code`]'s test: the packed colour black, then white where p0 holds.
 pub const PREDICATE_PIXEL_CORE: &str = "
@@ -1138,7 +1182,7 @@ impl Triangle {
             colour: self.colour,
             texture: self.texture,
             modulate: self.modulate,
-            predicate: self.predicate,
+            own: self.own,
         }
     }
 }
@@ -1171,8 +1215,8 @@ pub struct Mesh<'a> {
     pub texture: Option<Surface>,
     /// As [`Triangle::modulate`].
     pub modulate: bool,
-    /// As [`Triangle::predicate`].
-    pub predicate: Option<Predicate>,
+    /// As [`Triangle::own`].
+    pub own: Option<OwnPixel>,
 }
 
 /// What a frame's kick needs: its VDM control stream, and the [`Output`]'s values the kick
@@ -1229,17 +1273,22 @@ struct PixelProgram {
 }
 
 /// The pixel programs [`Programs`] keeps: six, then a flat and a Gouraud one for each
-/// predicate condition, with a predicated `limm` and with a branch.
-const PIXEL_KINDS: usize = 6 + 4 * usse::Cond::ALL.len();
+/// predicate condition, with a predicated `limm` and with a branch; then the bitwise
+/// instructions' flat and Gouraud.
+const PIXEL_KINDS: usize = 8 + 4 * usse::Cond::ALL.len();
 
 /// Which of [`Programs`]' pixel programs draws `mesh`: the clear's flat or Gouraud, the colour
 /// transform's flat or Gouraud, the texture's, the modulated texture's, then a predicate's flat
-/// or Gouraud for each condition.
+/// or Gouraud for each condition, then the bitwise instructions' flat or Gouraud.
 fn pixel_kind(mesh: &Mesh) -> usize {
     let gouraud = (mesh.shading == Shading::Gouraud) as usize;
-    if let Some(p) = mesh.predicate {
-        let k = usse::Cond::ALL.iter().position(|&c| c == p.cond).unwrap_or(0);
-        return 6 + 4 * k + 2 * p.branch as usize + gouraud;
+    match mesh.own {
+        Some(OwnPixel::Predicate(p)) => {
+            let k = usse::Cond::ALL.iter().position(|&c| c == p.cond).unwrap_or(0);
+            return 6 + 4 * k + 2 * p.branch as usize + gouraud;
+        }
+        Some(OwnPixel::Bitwise) => return 6 + 4 * usse::Cond::ALL.len() + gouraud,
+        None => {}
     }
     match (&mesh.texture, &mesh.colour) {
         (Some(_), _) if mesh.modulate => 5,
@@ -1342,6 +1391,11 @@ impl Programs {
                 pixel[at + 1] = pixel_program(a, &words[..n], &[gouraud | FLOAT_ITERATION], 0, 4)?;
             }
         }
+        // The bitwise instructions': the colour packed, as the clear's.
+        let words = bitwise_pixel_code();
+        let at = 6 + 4 * usse::Cond::ALL.len();
+        pixel[at] = pixel_program(a, &words, &[flat], BITWISE_TEMPS, BITWISE_PRIMARIES)?;
+        pixel[at + 1] = pixel_program(a, &words, &[gouraud], BITWISE_TEMPS, BITWISE_PRIMARIES)?;
         Ok(Programs { dummy_pixel, dummy_vertex, secondary, terminate_use, sa_update, pt_off, bg_use, pixel, vertex, emit })
     }
 }

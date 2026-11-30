@@ -72,6 +72,8 @@ pub mod argflags {
     pub const ABSOLUTE: u32 = 1 << 1;
     /// The component a complex instruction reads.
     pub const COMP_SHIFT: u32 = 5;
+    /// The bitwise complement (a bitwise instruction's second source).
+    pub const INVERT: u32 = 1 << 11;
     /// A destination not written back (a test's).
     pub const DISABLEWB: u32 = 1 << 16;
     /// The source's format (inferred names: F16, C10; a sample's coordinates).
@@ -140,6 +142,13 @@ impl Op {
             Op::Emitvertex => 160,
             Op::Br => 150,
             Op::Ba => 149,
+            Op::And => 79,
+            Op::Or => 80,
+            Op::Xor => 81,
+            Op::Shl => 82,
+            Op::Shr => 83,
+            Op::Asr => 84,
+            Op::Rol => 85,
         }
     }
 }
@@ -164,6 +173,7 @@ fn reg(o: &Operand) -> [u32; 4] {
     };
     let f = (o.neg as u32) * argflags::NEGATE
         | (o.abs as u32) * argflags::ABSOLUTE
+        | (o.inv as u32) * argflags::INVERT
         | (o.comp as u32) << argflags::COMP_SHIFT
         | fmt;
     [o.num, t, f, 0]

@@ -171,6 +171,7 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
                 o.bank = bank(r, true);
                 o.neg = r.chance(15);
                 o.abs = r.chance(15);
+                o.inv = r.chance(if op.bitwise() { 20 } else { 2 });
                 if *role == Role::VecSrc {
                     o.swizzle = swizzle(r);
                     if i.test.is_some() && r.chance(50) {
@@ -184,7 +185,20 @@ fn random_inst(r: &mut Rng, op: Op) -> Inst {
                     o.format = r.pick(&[Format::F16, Format::C10]);
                 }
                 if o.bank == Bank::Imm {
-                    o = Operand::imm(r.below(140) as u32);
+                    let inv = o.inv;
+                    o = Operand::imm(if op.bitwise() && k == 2 {
+                        // 16 bits, rotated; complemented; or anything.
+                        let v = r.below(1 << 16) as u32;
+                        match r.below(4) {
+                            0 => v,
+                            1 => v.rotate_left(r.below(32) as u32),
+                            2 => !v.rotate_left(r.below(32) as u32),
+                            _ => r.next() as u32,
+                        }
+                    } else {
+                        r.below(140) as u32
+                    });
+                    o.inv = inv;
                 }
             }
             Role::Imm => {

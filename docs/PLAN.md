@@ -190,8 +190,13 @@ GPUs took teams years). Phases, each a stopping point:
    (the oracle links the second as the first's `psNext`): of 14 000 random pairs, 8857 the
    same as libusc's, the rest rejected by both; on the GPU, 23 probes: a pair reads the
    internal registers as they were before it, `frsq` and `flog` a few ulp off (README).
-   Next, as the work needs them, each through `usse diff`: a disassembler (decode by the same
-   tables, checked by round trips).
+   Done: the disassembler (`decode`, `disassemble`, `usse dis`): each family's fields read
+   back by the same tables, kept only if they encode to the same words; listings with labels
+   that assemble back; in `usse diff` every accepted instruction decoded back too, 200 000
+   random ones, none astray ([usse.md](usse.md), "The disassembler"). The stock driver's
+   programs mostly do not decode: their `phas`, `mov` with w1[21], `unpckf32` not covered.
+   Next, as the work needs them, each through `usse diff`: those fields of the stock
+   programs (so that libGLESv2's own shaders can be read).
 3. The compiler: a small shading language (or a Rust embedded one) to these instructions,
    with register allocation over temporaries and pairs; checked on the phone against the
    reference rasteriser as the hand-written programs were.

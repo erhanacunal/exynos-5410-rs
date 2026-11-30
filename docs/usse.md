@@ -11,18 +11,19 @@ under Unicorn and changing one thing at a time, and is checked against it contin
 
 | Where | What |
 |---|---|
-| `exynos_5410_usse/` | The assembler: instructions (`Inst`, `Op`, `Operand`), `encode` to two words, text `parse` and printing, `assemble` of a whole program; `useasm::lower` gives the `USE_INST` libusc takes. `no_std`, no allocator: it runs on the phone too (`drivers::usse` re-exports it). |
+| `exynos_5410_usse/` | The assembler: instructions (`Inst`, `Op`, `Operand`), `encode` to two words, text `parse` and printing, `assemble` of a whole program; `decode` and `disassemble` back; `useasm::lower` gives the `USE_INST` libusc takes. `no_std`, no allocator: it runs on the phone too (`drivers::usse` re-exports it). |
 | `exynos_5410_usse/tests/` | Host tests: `libusc_vectors.txt` (6337 random instructions both assemblers agreed on, as `text ; words`) and the words the first GPU programs were written with. No blob or Python needed. |
 | `tools/blob_emu.py` | Loads a stock ARM blob at 0x10000 (Ghidra's base), applies its relocations, stubs its imports, calls its functions. |
 | `tools/libusc.py` | The oracle: `UseAssembleInstruction` for the SGX544 revision 0x73 core description, as a library or a line server (`--serve`). A rejection names the check's address. |
 | `tools/usse_probe.py` | Finds where fields go: changes each flag bit, register number bit, type, argument flag and index of an instruction in turn and prints the bits of the words that change (`--map` compact). |
 | `tools/usse_ops.py` | `USEASM_OP_*`, from the DWARF. |
-| `tools/usse/` | Host tool (its own workspace): `usse asm FILE [--rust NAME]`; `usse check FILE`, each line of a program through libusc too; and `usse diff`, the differential tester. |
+| `tools/usse/` | Host tool (its own workspace): `usse asm FILE [--rust NAME]`; `usse dis FILE [--words]`, hexadecimal words to a listing; `usse check FILE`, each line of a program through libusc too; and `usse diff`, the differential tester. |
 
     cargo test -p exynos_5410_usse --target host-tuple
     cd tools/usse; cargo run --release -- diff --count 20000 --seed 7
     cd tools/usse; cargo run --release -- asm program.usse --rust PROGRAM
     cd tools/usse; cargo run --release -- check program.usse
+    cd tools/usse; cargo run --release -- dis words.hex --words
     python -I tools/usse_probe.py vmul --f1 601 8:0 0:0 688:f 0:0 688:f --map
 
 ## The differential tester
@@ -49,10 +50,41 @@ integer ones (50): 60 000 more, and 56 000 of the eight alone, none. With the du
 pairs (the 20 operations of a pair, 122 with the packs): 14 000 random pairs, 8857 the same
 as libusc's, the rest rejected by both; and 9000 over everything, none.
 
+Each instruction ours accepts (or, where only libusc does, libusc's words) also goes through
+the disassembler: its words must decode to an instruction that encodes to them again and
+prints a text that parses back to it (**DIS** otherwise). 200 000 over five seeds, 140 561
+accepted: none. A decoder bug planted on purpose (`vmad`'s |b| read from |c|'s bit) shows as
+488 DIS in 3000.
+
 A branch's target goes to libusc as a label: the oracle's context answers label 0's address
 (`pfnGetLabelAddress`), and places a `br` at instruction 2^19 of the program (`puInst` −
 `puBaseInst`) so that no target falls below 0, nor on 0xffffffff, which libusc takes for a
 label not known yet.
+
+## The disassembler
+
+`decode` reads each family's fields back from where `encode` puts them, by the same tables
+(the swizzles, the dual-issue slot maps and operation codes), and keeps the result only if
+`encode` gives the very same words again: it never guesses. Words outside what the assembler
+covers are an error, not a wrong text. Where several texts give the same words it picks the
+plainest: no mask where it is the default, `mov` for `or d, a, #0`, `-a` for `vmad`'s and
+`vmul`'s product sign (on `b` when `a` is an immediate), `iadd16`/`isub16`/`imul16` for the
+`ima16` they are, `.rpt1` dropped (no repeat), x in the lanes a pack does not write, and in a
+three-lane pair w after `xyz` (else the third lane again) as the unused fourth. A pair's
+`.nosched` encodes nothing, so it never comes back. An immediate with a negate or absolute
+value (which the text cannot write) is refused.
+
+`disassemble(words, with_words, out)` writes a listing that `assemble` takes back: branch
+targets inside the program as labels `l`*n* (the instruction's index, up to 64 of them), the
+words as a comment with `with_words`, and a pair of words it cannot decode as `; ? w0 w1`
+(left out on reassembly). Checked by the corpus (each of its 6337 word pairs decodes, encodes
+back, and prints a text that parses back; 3529 to their own text, the rest other spellings
+of the same words) and a program with labels in the tests.
+
+The stock driver's own programs (`sgx_render`'s background vertex program, libGLESv2's)
+mostly do not decode yet: their `phas` (`fa440700`), a `mov` with w1[21] set (`50a12009`),
+and the older `unpckf32` are outside the assembler's tables. Each is a field to find with the
+probe before the disassembler can read them.
 
 ## Syntax
 

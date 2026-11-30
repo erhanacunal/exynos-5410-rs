@@ -2,7 +2,7 @@
 name = "exynos_5410_usse"
 version = "0.1.0"
 edition = "2024"
-description = "An assembler for the USSE shader instructions of the Exynos 5410's PowerVR SGX544 (no_std, no allocator), checked against the stock driver's own"
+description = "An assembler and disassembler for the USSE shader instructions of the Exynos 5410's PowerVR SGX544 (no_std, no allocator), checked against the stock driver's own"
 license = "MIT"
 
 [dependencies]

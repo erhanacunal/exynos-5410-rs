@@ -7,6 +7,10 @@
 //! instructions, assembles each here and there, and compares the words (and whether both
 //! accept it). [`useasm`] gives an instruction as the `USE_INST` that assembler takes.
 //!
+//! [`decode`] goes back, from words to an instruction, and [`disassemble`] from a program to
+//! a listing [`assemble`] takes again: each field read by the same tables, and kept only if it
+//! encodes to the very same words.
+//!
 //! What is covered: the instructions this code writes its shaders with. [`encode`] rejects
 //! anything outside that (an operand bank, a modifier, a swizzle the hardware cannot take, or
 //! one not yet checked) rather than guessing.
@@ -23,11 +27,13 @@
 
 #![no_std]
 
+mod decode;
 mod encode;
 mod isa;
 mod text;
 pub mod useasm;
 
+pub use decode::{MAX_TARGETS, decode, disassemble};
 pub use encode::{Error, encode};
 pub use isa::{
     Bank, Chan, Cond, DualOp, Format, Half, Inst, MAX_ARGS, Mods, Op, Operand, PackFormat, Pred, Role,

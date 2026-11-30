@@ -2,13 +2,18 @@
 //!
 //!     cargo run --release -- asm FILE [--rust NAME]
 //!         assembles FILE: each instruction's words and text, or (--rust) a Rust constant
+//!     cargo run --release -- dis FILE [--words]
+//!         disassembles FILE: hexadecimal words (`0x` and `_` optional, separated by spaces
+//!         or commas; `;` and `//` start comments), two an instruction; the listing assembles
+//!         back to them. --words: each line ends with its words
 //!     cargo run --release -- check FILE
 //!         assembles FILE and has libusc assemble each of its instructions too: the words of
 //!         each, and whether the two agree (a program's exact lines, not random ones)
 //!     cargo run --release -- diff [--count N] [--seed S] [--op NAME] [--show K] [--vectors FILE]
 //!         random instructions, each assembled by exynos_5410_usse and by libusc (the stock
 //!         driver's assembler, `tools/libusc.py` under Unicorn), the words compared; also
-//!         that each prints and parses back to itself. --vectors writes the agreed ones as
+//!         that each prints and parses back to itself, and that the words of each decode to
+//!         an instruction that encodes to them again and prints so. --vectors writes the agreed ones as
 //!         `text ; words` lines (the crate's test corpus).
 //!
 //! The oracle needs Python with `unicorn` and `pyelftools`, and the blob (`$LIBUSC`, by
@@ -20,7 +25,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 
 use exynos_5410_usse::{
-    assemble, encode, parse, useasm, Bank, Chan, Cond, Format, Half, Inst, Mods, Op, Operand, Pred, Role,
+    assemble, decode, disassemble, encode, parse, useasm, Bank, Chan, Cond, Format, Half, Inst, Mods, Op, Operand, Pred, Role,
     Second, Swizzle, Test,
 };
 
@@ -29,6 +34,7 @@ fn main() -> ExitCode {
     let r = match args.first().map(String::as_str) {
         Some("asm") => cmd_asm(&args[1..]),
         Some("check") => cmd_check(&args[1..]),
+        Some("dis") => cmd_dis(&args[1..]),
         Some("diff") => cmd_diff(&args[1..]),
         _ => Err(USAGE.into()),
     };
@@ -63,6 +69,31 @@ fn cmd_asm(args: &[String]) -> Result<ExitCode, String> {
         for (k, t) in texts.iter().enumerate() {
             println!("{:08x} {:08x}  {t}", words[2 * k], words[2 * k + 1]);
         }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_dis(args: &[String]) -> Result<ExitCode, String> {
+    let path = args.first().ok_or(USAGE)?;
+    let src = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut words = Vec::new();
+    for (k, line) in src.lines().enumerate() {
+        let line = line.split(';').next().unwrap_or("");
+        let line = line.split("//").next().unwrap_or("");
+        for tok in line.split([' ', '\t', ',']).filter(|t| !t.is_empty()) {
+            let hex = tok.trim_start_matches("0x").trim_start_matches("0X").replace('_', "");
+            let w = u32::from_str_radix(&hex, 16).map_err(|_| format!("{path}:{}: not a word: {tok}", k + 1))?;
+            words.push(w);
+        }
+    }
+    if words.len() % 2 != 0 {
+        return Err(format!("{path}: an odd number of words"));
+    }
+    let mut out = String::new();
+    let unknown = disassemble(&words, args.iter().any(|a| a == "--words"), &mut out).map_err(|_| "a line too long")?;
+    print!("{out}");
+    if unknown > 0 {
+        eprintln!("{unknown} of {} not decoded", words.len() / 2);
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -417,6 +448,7 @@ struct Tally {
     gap: u32,
     both_reject: u32,
     text: u32,
+    dis: u32,
 }
 
 fn cmd_diff(args: &[String]) -> Result<ExitCode, String> {
@@ -479,6 +511,19 @@ fn cmd_diff(args: &[String]) -> Result<ExitCode, String> {
                     report(&k, "TEXT", format!("{text}  parses to {other:?}"));
                 }
             }
+            // The disassembler: ours' words (or libusc's, where only it accepts) decode to an
+            // instruction that encodes to them again and prints so.
+            let words = encode(i).ok().or(t.as_ref().ok().and_then(|w| w[..].try_into().ok()));
+            if let Some(w) = words {
+                match decode(w) {
+                    Ok(j) if encode(&j) == Ok(w) && parse(&j.to_string()) == Ok(Some(j)) => {}
+                    Err(_) if encode(i).is_err() => {} // libusc's alone: a gap, not decoded either
+                    other => {
+                        e.dis += 1;
+                        report(&k, "DIS", format!("{text}  {}  decodes to {other:?}", hex(&w)));
+                    }
+                }
+            }
             match (encode(i), t) {
                 (Ok(ours), Ok(theirs)) if ours[..] == theirs[..] => {
                     e.same += 1;
@@ -505,14 +550,15 @@ fn cmd_diff(args: &[String]) -> Result<ExitCode, String> {
         done += n;
     }
 
-    println!("\n{:<11} {:>6} {:>6} {:>7} {:>6} {:>6} {:>5}", "", "same", "DIFFER", "TOO-LAX", "gap", "both-x", "TEXT");
+    println!("\n{:<11} {:>6} {:>6} {:>7} {:>6} {:>6} {:>5} {:>5}", "", "same", "DIFFER", "TOO-LAX", "gap", "both-x", "TEXT", "DIS");
     let mut bad = 0;
     for (name, t) in &tally {
-        println!("{name:<11} {:>6} {:>6} {:>7} {:>6} {:>6} {:>5}", t.same, t.differ, t.too_lax, t.gap, t.both_reject, t.text);
-        bad += t.differ + t.too_lax + t.text;
+        println!("{name:<11} {:>6} {:>6} {:>7} {:>6} {:>6} {:>5} {:>5}", t.same, t.differ, t.too_lax, t.gap, t.both_reject, t.text, t.dis);
+        bad += t.differ + t.too_lax + t.text + t.dis;
     }
     println!("\nDIFFER: both accept, the words differ. TOO-LAX: ours accepts what libusc rejects.");
     println!("gap: libusc accepts what ours rejects (not covered yet). both-x: both reject.");
+    println!("DIS: words that do not decode to an instruction that encodes to them and prints so.");
     if let (Some(path), Some(v)) = (opt(args, "--vectors"), vectors) {
         std::fs::write(path, v).map_err(|e| format!("{path}: {e}"))?;
     }

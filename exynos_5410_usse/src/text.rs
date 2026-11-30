@@ -450,40 +450,50 @@ impl fmt::Display for Swizzle {
 
 impl fmt::Display for Inst {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        if self.pred != Pred::None {
-            write!(f, "{} ", self.pred.name())?;
-        }
-        f.write_str(self.op.name())?;
-        for (m, name) in Mods::NAMES {
-            if self.mods.has(m) && m != Mods::END {
-                write!(f, ".{name}")?;
-            }
-        }
-        if let Some(t) = self.test {
-            write!(f, ".{}", t.cond.name())?;
-            if t.chan != Chan::C0 {
-                write!(f, ".{}", t.chan.name())?;
-            }
-        }
-        if self.repeat != 0 {
-            write!(f, ".rpt{}", self.repeat)?;
-        }
-        if self.mods.has(Mods::END) {
-            f.write_str(".end")?;
-        }
-        for (k, (o, role)) in self.args.iter().zip(self.roles()).enumerate() {
-            f.write_str(if k == 0 { " " } else { ", " })?;
-            write_operand(f, self.default_mask(), *role, o)?;
-        }
-        if let Some(s) = &self.second {
-            write!(f, " + {}", s.op.name())?;
-            for (k, (o, role)) in s.args.iter().zip(s.op.roles()).enumerate() {
-                f.write_str(if k == 0 { " " } else { ", " })?;
-                write_operand(f, s.op.default_mask(), *role, o)?;
-            }
-        }
-        Ok(())
+        fmt_inst(self, f, None)
     }
+}
+
+/// An instruction's text; `label`: a branch's target written as the label `l`*n* (the
+/// disassembler's) instead of `#n`.
+pub(crate) fn fmt_inst(i: &Inst, f: &mut fmt::Formatter, label: Option<u32>) -> fmt::Result {
+    if i.pred != Pred::None {
+        write!(f, "{} ", i.pred.name())?;
+    }
+    f.write_str(i.op.name())?;
+    for (m, name) in Mods::NAMES {
+        if i.mods.has(m) && m != Mods::END {
+            write!(f, ".{name}")?;
+        }
+    }
+    if let Some(t) = i.test {
+        write!(f, ".{}", t.cond.name())?;
+        if t.chan != Chan::C0 {
+            write!(f, ".{}", t.chan.name())?;
+        }
+    }
+    if i.repeat != 0 {
+        write!(f, ".rpt{}", i.repeat)?;
+    }
+    if i.mods.has(Mods::END) {
+        f.write_str(".end")?;
+    }
+    for (k, (o, role)) in i.args.iter().zip(i.roles()).enumerate() {
+        f.write_str(if k == 0 { " " } else { ", " })?;
+        if let (Role::Target, Some(l)) = (role, label) {
+            write!(f, "l{l}")?;
+            continue;
+        }
+        write_operand(f, i.default_mask(), *role, o)?;
+    }
+    if let Some(s) = &i.second {
+        write!(f, " + {}", s.op.name())?;
+        for (k, (o, role)) in s.args.iter().zip(s.op.roles()).enumerate() {
+            f.write_str(if k == 0 { " " } else { ", " })?;
+            write_operand(f, s.op.default_mask(), *role, o)?;
+        }
+    }
+    Ok(())
 }
 
 fn write_operand(f: &mut fmt::Formatter, default_mask: u8, role: Role, o: &Operand) -> fmt::Result {

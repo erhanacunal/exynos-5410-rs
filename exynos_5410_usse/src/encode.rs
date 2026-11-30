@@ -650,11 +650,11 @@ fn limm(i: &Inst) -> R<[u32; 2]> {
 }
 
 /// The swizzles each `vmad` source takes, by code.
-const VMAD_A: [Swizzle; 8] = swizzles(*b"xxxxyyyyzzzzwwwwxyzwyzxwxywwzwxy");
-const VMAD_B: [Swizzle; 8] = swizzles(*b"xxxxyyyyzzzzwwwwxyzwxyyzyywwwyzw");
-const VMAD_C: [Swizzle; 8] = swizzles(*b"xxxxyyyyzzzzwwwwxyzwxzwwxxyzxyzz");
+pub(crate) const VMAD_A: [Swizzle; 8] = swizzles(*b"xxxxyyyyzzzzwwwwxyzwyzxwxywwzwxy");
+pub(crate) const VMAD_B: [Swizzle; 8] = swizzles(*b"xxxxyyyyzzzzwwwwxyzwxyyzyywwwyzw");
+pub(crate) const VMAD_C: [Swizzle; 8] = swizzles(*b"xxxxyyyyzzzzwwwwxyzwxzwwxxyzxyzz");
 /// Those of the second source of the two-source vector instructions.
-const VEC2_B: [Swizzle; 16] =
+pub(crate) const VEC2_B: [Swizzle; 16] =
     swizzles(*b"xxxxyyyyzzzzwwwwxyzwyzwwxyzzxxyzxyxyxywzzxywzwzwyzxzxxyyxzwwxyz1");
 
 const fn swizzles<const N: usize, const C: usize>(s: [u8; C]) -> [Swizzle; N] {
@@ -1192,20 +1192,20 @@ fn smp(i: &Inst) -> R<[u32; 2]> {
 /// Where a dual-issue pair's source is read from (`DUALISSUEVECTOR_SRCSLOT_*`): one of the
 /// three internal register slots, or the unified store (the usual banks), one source at most.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Slot {
+pub(crate) enum Slot {
     Gpi0,
     Gpi1,
     Gpi2,
     Us,
 }
 
-use Slot::{Gpi0, Gpi1, Gpi2, Us};
+pub(crate) use Slot::{Gpi0, Gpi1, Gpi2, Us};
 
 type Slots = Option<&'static [Slot]>;
 
 /// `g_aapeDualIssueVectorPrimaryMap`: the first operation's sources' slots, by its source
 /// count − 1 and the source configuration.
-const PRIMARY: [[Slots; 4]; 3] = [
+pub(crate) const PRIMARY: [[Slots; 4]; 3] = [
     [Some(&[Us]), Some(&[Gpi0]), Some(&[Gpi1]), Some(&[Gpi2])],
     [Some(&[Us, Gpi1]), Some(&[Gpi0, Us]), Some(&[Gpi0, Gpi1]), None],
     [
@@ -1218,7 +1218,7 @@ const PRIMARY: [[Slots; 4]; 3] = [
 
 /// `g_aaapeDualIssueVectorSecondaryMap`: the second's, by the first's source count − 1, the
 /// second's − 1 and the configuration.
-const SECONDARY: [[[Slots; 4]; 3]; 3] = [
+pub(crate) const SECONDARY: [[[Slots; 4]; 3]; 3] = [
     [
         [Some(&[Gpi0]), Some(&[Us]), Some(&[Us]), Some(&[Us])],
         [Some(&[Gpi0, Gpi1]), Some(&[Us, Gpi1]), Some(&[Gpi0, Us]), Some(&[Gpi1, Us])],
@@ -1272,15 +1272,15 @@ const VALID: [&[u8; 13]; 20] = [
 /// lane then any). With the extension bit (GPI1's, and the unified store's when the first
 /// operation has one source) those of [`DUAL_EXT4`] and [`DUAL_EXT3`]
 /// (`EncodeDualIssueVectorSwizzle`, enumerated through libusc).
-const DUAL4: [Swizzle; 16] =
+pub(crate) const DUAL4: [Swizzle; 16] =
     swizzles(*b"xxxxyyyyzzzzwwwwxyzwyzwwxyzzxxyzxyxyxywzzxywzwzw0000hhhh11112222");
-const DUAL3: [Swizzle; 16] =
+pub(crate) const DUAL3: [Swizzle; 16] =
     swizzles(*b"xxxxyyyxzzzxwwwxxyzxyzwxxxyxxyxxyyxxyyzxzxyxxzyx000xhhhx111x222x");
 /// Code 11 has none (`xyzw` stands in: never matched, it is in [`DUAL4`]).
-const DUAL_EXT4: [Swizzle; 16] =
+pub(crate) const DUAL_EXT4: [Swizzle; 16] =
     swizzles(*b"yzxwzwxyxzwyyywwwyzwwzwzxyzxzzwwxwzxyyyxyyyzxyzwyzxzxxyyxzwwxyz1");
 /// Codes 0..10; code 6 has none (`xyzw` stands in: never matched, it is in [`DUAL3`]).
-const DUAL_EXT3: [Swizzle; 11] =
+pub(crate) const DUAL_EXT3: [Swizzle; 11] =
     swizzles(*b"xyyxyxyxxxzxyxxxxy0xx10xxyzwyzxxzyxxzzyxxy1x");
 
 /// What the encoding of a pair settles, which [`lower`](crate::useasm::lower) hands libusc

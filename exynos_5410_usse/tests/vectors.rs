@@ -5,7 +5,7 @@
 //!     cargo test -p exynos_5410_usse --target host-tuple
 
 use exynos_5410_usse::{
-    Bank, Chan, Cond, Inst, Op, Operand, Swizzle, Test, assemble, encode, parse,
+    Bank, Chan, Cond, Inst, Op, Operand, Swizzle, Test, assemble, decode, disassemble, encode, parse,
 };
 
 fn words(text: &str) -> [u32; 2] {
@@ -282,4 +282,71 @@ fn labels() {
     assert_eq!(line("br nowhere"), 1);
     // .anyinst only without a predicate.
     assert!(encode(&parse("p0 br.anyinst #1").unwrap().unwrap()).is_err());
+}
+
+/// Every word pair of the corpus decodes to an instruction that encodes to the same words and
+/// prints a text that parses back to it; most decode to the very text they came from.
+#[test]
+fn decode_corpus() {
+    let corpus = include_str!("libusc_vectors.txt");
+    let (mut n, mut same) = (0, 0);
+    for line in corpus.lines() {
+        let (text, expect) = line.split_once(';').expect("text ; words");
+        let w: Vec<u32> = expect
+            .split_whitespace()
+            .map(|w| u32::from_str_radix(w, 16).unwrap())
+            .collect();
+        let w = [w[0], w[1]];
+        let i = decode(w).unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(encode(&i), Ok(w), "{text} decoded as {i}");
+        let back = i.to_string();
+        assert_eq!(parse(&back), Ok(Some(i)), "{text} decoded as {back}");
+        if back == text.trim() {
+            same += 1;
+        } else if std::env::var("SHOW").is_ok() {
+            println!("{:<56} -> {back}", text.trim());
+        }
+        n += 1;
+    }
+    // The rest are other spellings of the same words: a mask that is the default (`.x`),
+    // `.rpt1`, lanes a pack does not write, `-b` for `-a`, `.nosched` on a pair.
+    println!("{same} of {n} decoded to their own text");
+    assert_eq!(n, corpus.lines().count());
+}
+
+#[test]
+fn disassemble_program() {
+    let src = "
+    start:
+        vadd.tlt _, p0, pa0, -pa2
+        p0 br skip
+        limm pa0, #0
+    skip: ba start
+        br.anyinst start
+        br #100
+        emitvertex.freep.end #0, #0
+    ";
+    let mut words = [0u32; 16];
+    assert_eq!(assemble(src, &mut words), Ok(14));
+    // And a pair of words that is no instruction.
+    words[14..].copy_from_slice(&[0xFFFF_FFFF, 0xFFFF_FFFF]);
+    let mut out = String::new();
+    assert_eq!(disassemble(&words, false, &mut out), Ok(1));
+    assert_eq!(
+        out,
+        "l0:\n    vadd.tlt _, p0, pa0, -pa2\n    p0 br l3\n    limm pa0, #0\nl3:\n    ba l0\n    \
+         br.anyinst l0\n    br #100\n    emitvertex.freep.end #0, #0\n    ; ? ffffffff ffffffff\n"
+    );
+    // The listing assembles back to the same words (the unknown pair dropped).
+    let mut again = [0u32; 16];
+    assert_eq!(assemble(&out, &mut again), Ok(14));
+    assert_eq!(again[..14], words[..14]);
+    // With the words.
+    let mut out = String::new();
+    disassemble(&words[..4], true, &mut out).unwrap();
+    assert_eq!(
+        out,
+        "    vadd.tlt _, p0, pa0, -pa2                        ; a0038001 48088681\n    \
+         p0 br #2                                         ; 00000002 f9000040\n"
+    );
 }

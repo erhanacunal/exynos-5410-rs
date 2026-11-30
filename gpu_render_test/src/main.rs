@@ -25,8 +25,17 @@
 //!    stored, then the far one in a render of its own that loads it (hidden where the near one
 //!    was, though that one is not drawn again), and the far one without the load (whole).
 //!
+//! 6. Then an animation: a render a frame, each with a scene of its own (the grid textured and
+//!    modulated, turned a little further), built in GPU memory handed back once the frame is
+//!    rendered (`Memory::mark`, `release`), into a render context and target of its own. Each
+//!    frame waits for its own status value asleep in `wfi` (the GPU's interrupt wakes it), a
+//!    few frames are checked as the scenes are. Then the context and the target are cleaned up
+//!    (`SGXMKIF_CMD_CLEANUP`) and their memory handed back, and the copy is rendered again with
+//!    the first context.
+//!
 //! Keys afterwards: `k` kick the copy again, `t` the triangles again (each into a cleared
-//! framebuffer), `z` the depth buffer's renders again, `r` restart, `d` download mode.
+//! framebuffer), `z` the depth buffer's renders again, `a` the animation again, `r` restart,
+//! `d` download mode.
 
 #![no_std]
 #![no_main]
@@ -34,13 +43,14 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use exynos_5410_rs::drivers::fimd::Window;
-use exynos_5410_rs::drivers::mct::Mct;
+use exynos_5410_rs::drivers::mct::{LocalTimer, Mct};
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::sgx::{self, BifFault};
 use exynos_5410_rs::drivers::sgx_mem::{self, Buffer, Memory};
 use exynos_5410_rs::drivers::sgx_mmu::{self, GENERAL_HEAP, Mmu};
 use exynos_5410_rs::drivers::sgx_render::{self, DepthBuffer, DepthPass, RenderContext, RenderTarget, Scene, Status, Surface};
 use exynos_5410_rs::drivers::sgx_uk::{self, Blobs, Microkernel};
+use exynos_5410_rs::drivers::sgx_render::Mesh;
 use exynos_5410_rs::{BootArgs, console, irq, mmu, print, println, soc};
 
 mod scenes;
@@ -99,6 +109,16 @@ fn on_gpu(_id: u16) {
             irq::unregister(soc::SGX_IRQ);
         }
     }
+}
+
+/// Timer ticks: they wake a `wfi` that the GPU's interrupt should have (a safety net, and the
+/// way [`sgx_render::wait`]'s timeout is noticed).
+static TICKS: AtomicU32 = AtomicU32::new(0);
+const TICK_HZ: u32 = 100;
+
+fn on_tick(_id: u16) {
+    LocalTimer::new(0).clear_interrupt();
+    TICKS.fetch_add(1, Ordering::Relaxed);
 }
 
 /// The values the microkernel is asked to write at the end of the TA and of the render.
@@ -227,6 +247,8 @@ fn main(_args: BootArgs) -> ! {
 
     irq::init();
     irq::register(soc::SGX_IRQ, on_gpu);
+    irq::register(soc::MCT_LOCAL0_IRQ, on_tick);
+    LocalTimer::new(0).start_periodic(soc::MCT_CLOCK_HZ / TICK_HZ);
     irq::enable();
 
     let mct = Mct::new();
@@ -236,7 +258,7 @@ fn main(_args: BootArgs) -> ! {
         if mct.micros() - begin > 1_000_000 {
             println!("the microkernel did not initialise in 1 s");
             report(&gpu);
-            done(Some(&gpu))
+            done(Some((&gpu, &mut memory)))
         }
     }
     println!("microkernel initialised after {} us", mct.micros() - begin);
@@ -250,7 +272,8 @@ fn main(_args: BootArgs) -> ! {
     render(&gpu, &gpu.scene, None, compare);
     triangles(&gpu);
     depth_across(&gpu);
-    done(Some(&gpu))
+    animate(&gpu, &mut memory);
+    done(Some((&gpu, &mut memory)))
 }
 
 /// Everything in GPU memory: the microkernel, the context, the target, the scene, the
@@ -354,14 +377,10 @@ fn depth_values(gpu: &Gpu) {
     }
 }
 
-/// Draws the pattern into the source, clears the framebuffer to [`CLEAR`], kicks `scene` with
-/// `depth`, waits for the status words, and checks the result with `check`.
-fn render(gpu: &Gpu, scene: &Scene, depth: Option<DepthPass>, check: impl FnOnce(&Gpu)) {
-    let mct = Mct::new();
+/// Draws the pattern into the source: through the cached view, then cleaned out to DRAM (much
+/// faster than word by word through the uncached one).
+fn draw_source(gpu: &Gpu) {
     let s = &gpu.surface;
-    let begin = mct.micros();
-    // Through the cached view, then cleaned out to DRAM: much faster than word by word
-    // through the uncached one.
     for y in 0..s.height {
         let line = (gpu.source.pa + y * s.stride) as *mut u32;
         for x in 0..s.width {
@@ -370,6 +389,165 @@ fn render(gpu: &Gpu, scene: &Scene, depth: Option<DepthPass>, check: impl FnOnce
         }
     }
     mmu::clean_dcache_range(gpu.source.pa as usize, gpu.source.size as usize);
+}
+
+/// Frames the animation renders: one turn of the grid.
+const FRAMES: u32 = 240;
+/// The frames of it that are checked against the reference rasteriser (a check takes a
+/// second or two, so not every one).
+const CHECKED: [u32; 4] = [0, 1, FRAMES / 3, FRAMES - 1];
+
+/// A render a frame, each frame's scene built anew in GPU memory handed back after it, into a
+/// context and a target of the animation's own, which are cleaned up and handed back at the
+/// end; then the copy rendered with the first context, to show it is untouched.
+fn animate(gpu: &Gpu, memory: &mut Memory) {
+    println!("\nanimation: {} frames, a scene each, a render each", FRAMES);
+    draw_source(gpu);
+    let mct = Mct::new();
+    let outer = memory.mark();
+    let used_before = memory.used();
+    let context = match sgx_render::create_context(memory, sgx_render::PB_SIZE) {
+        Ok(context) => context,
+        Err(error) => {
+            println!("  render context: {:?}", error);
+            memory.release(outer);
+            return;
+        }
+    };
+    let target = match sgx_render::create_target(memory, &context, gpu.surface.width, gpu.surface.height) {
+        Ok(target) => target,
+        Err(error) => {
+            println!("  render target: {:?}", error);
+            memory.release(outer);
+            return;
+        }
+    };
+    memory.mmu().sync();
+    gpu.uk.owe_cache_control(sgx_uk::CC_INVAL_BIF_PT | sgx_uk::CC_INVAL_BIF_SL);
+    println!(
+        "  context {:#010x}, target's RT data set {:#010x}: {} KiB",
+        context.hw.va,
+        target.rt_data_set.va,
+        (memory.used() - used_before) / 1024
+    );
+
+    let source = Surface { va: gpu.source.va, ..gpu.surface };
+    let irqs_before = GPU_IRQS.load(Ordering::Relaxed);
+    let ticks_before = TICKS.load(Ordering::Relaxed);
+    let (mut build_us, mut render_us, mut worst_render, mut frame_pages) = (0u64, 0u64, 0u64, 0u32);
+    let mut failed = None;
+    let mut checking_us = 0;
+    let begin = mct.micros();
+    for frame in 0..FRAMES {
+        let mark = memory.mark();
+        let test = scenes::animated(frame, FRAMES);
+        let t0 = mct.micros();
+        let built = scenes::with_meshes(&test, &source, |meshes: &[Mesh]| {
+            Scene::new(memory, &target, &source, &gpu.surface, PIXEL_EVENT, meshes)
+        });
+        let scene = match built {
+            Ok(scene) => scene,
+            Err(error) => {
+                println!("  frame {}: scene: {:?}", frame, error);
+                failed = Some(frame);
+                memory.release(mark);
+                break;
+            }
+        };
+        memory.mmu().sync();
+        // The new scene's pages are at the addresses the last one's were: the BIF's page table
+        // and system level caches, and the GPU's data caches, must not keep what was there.
+        gpu.uk.owe_cache_control(sgx_uk::CC_INVAL_BIF_PT | sgx_uk::CC_INVAL_BIF_SL | sgx_uk::CC_INVAL_DATA);
+        build_us += mct.micros() - t0;
+
+        // Each frame its own values, so nothing is reset between them.
+        let ta = 0x7A00_0000 | frame;
+        let done = 0x3D00_0000 | frame;
+        let status = Status { ta: (gpu.status.va, ta), render: (gpu.status.va + 4, done) };
+        if let Err(error) = sgx_render::kick(&gpu.uk, &context, &target, &scene, status, None) {
+            println!("  frame {}: kick: {:?}", frame, error);
+            failed = Some(frame);
+            memory.release(mark);
+            break;
+        }
+        match sgx_render::wait(&gpu.status, 4, done, 1_000_000) {
+            Some(us) => {
+                render_us += us;
+                worst_render = worst_render.max(us);
+            }
+            None => {
+                println!("  frame {}: no render status in 1 s (word {:#010x})", frame, gpu.status.read(4));
+                // The GPU may still read the scene: it is not handed back.
+                failed = Some(frame);
+                break;
+            }
+        }
+        if CHECKED.contains(&frame) {
+            let c = mct.micros();
+            mmu::invalidate_dcache_range(gpu.destination.pa as usize, gpu.destination.size as usize);
+            println!("  frame {}:", frame);
+            compare_scene(gpu, &test, &[], false);
+            checking_us += mct.micros() - c;
+        }
+        frame_pages = memory.release(mark);
+    }
+    let total = (mct.micros() - begin - checking_us).max(1);
+    let rendered = failed.unwrap_or(FRAMES) as u64;
+    if rendered > 0 {
+        println!(
+            "  {} frames in {} ms without the checks: {}.{} frames/s; each built in {} us, rendered in {} us (worst {}), {} pages a frame handed back",
+            rendered,
+            total / 1000,
+            rendered * 1_000_000 / total,
+            rendered * 10_000_000 / total % 10,
+            build_us / rendered,
+            render_us / rendered,
+            worst_render,
+            frame_pages
+        );
+    }
+    println!(
+        "  GPU interrupts {}, timer ticks {} meanwhile; complete count {}",
+        GPU_IRQS.load(Ordering::Relaxed) - irqs_before,
+        TICKS.load(Ordering::Relaxed) - ticks_before,
+        target.complete_count()
+    );
+    if failed.is_some() {
+        println!("  the animation's context and target are left as they are");
+        report(gpu);
+        return;
+    }
+
+    let begin = mct.micros();
+    let target_done = sgx_render::destroy_target(&gpu.uk, target);
+    let context_done = sgx_render::destroy_context(&gpu.uk, context);
+    println!(
+        "  cleanup: target {:?}, context {:?}, in {} us; cleanup status {:#x}",
+        target_done,
+        context_done,
+        mct.micros() - begin,
+        gpu.uk.host_ctl.read(0x08)
+    );
+    if target_done.is_err() || context_done.is_err() {
+        report(gpu);
+        return;
+    }
+    let pages = memory.release(outer);
+    memory.mmu().sync();
+    gpu.uk.owe_cache_control(sgx_uk::CC_INVAL_BIF_PT | sgx_uk::CC_INVAL_BIF_SL);
+    println!("  {} pages handed back, {} KiB in use", pages, memory.used() / 1024);
+
+    println!("\nthe copy again, with the first context:");
+    render(gpu, &gpu.scene, None, compare);
+}
+
+/// Draws the pattern into the source, clears the framebuffer to [`CLEAR`], kicks `scene` with
+/// `depth`, waits for the status words, and checks the result with `check`.
+fn render(gpu: &Gpu, scene: &Scene, depth: Option<DepthPass>, check: impl FnOnce(&Gpu)) {
+    let mct = Mct::new();
+    let s = &gpu.surface;
+    let begin = mct.micros();
+    draw_source(gpu);
     for y in 0..s.height {
         let line = (gpu.destination.pa + y * s.stride) as *mut u32;
         for x in 0..s.width {
@@ -665,24 +843,29 @@ fn report(gpu: &Gpu) {
     }
 }
 
-fn done(gpu: Option<&Gpu>) -> ! {
-    println!("gpu_render_test done. Keys: k kick the copy again, t the triangles, z the depth buffer, r restart, d download mode.");
+fn done(mut gpu: Option<(&Gpu, &mut Memory)>) -> ! {
+    println!("gpu_render_test done. Keys: k kick the copy again, t the triangles, z the depth buffer, a the animation, r restart, d download mode.");
     let uart = console::uart();
     loop {
         match uart.read_byte() {
             b'k' => {
-                if let Some(gpu) = gpu {
+                if let Some((gpu, _)) = &gpu {
                     render(gpu, &gpu.scene, None, compare);
                 }
             }
             b'z' => {
-                if let Some(gpu) = gpu {
+                if let Some((gpu, _)) = &gpu {
                     depth_across(gpu);
                 }
             }
             b't' => {
-                if let Some(gpu) = gpu {
+                if let Some((gpu, _)) = &gpu {
                     triangles(gpu);
+                }
+            }
+            b'a' => {
+                if let Some((gpu, memory)) = &mut gpu {
+                    animate(gpu, memory);
                 }
             }
             b'r' => pmu::restart(BootMode::Normal),

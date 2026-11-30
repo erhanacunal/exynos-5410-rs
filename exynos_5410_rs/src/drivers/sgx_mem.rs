@@ -106,6 +106,14 @@ impl Buffer {
     }
 }
 
+/// Where a [`Memory`]'s allocation stood ([`Memory::mark`]), to go back to with
+/// [`Memory::release`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    next: u32,
+    cursors: [u32; HEAPS.len()],
+}
+
 /// GPU memory: a page directory with its tables, the physical region its pages come from, and
 /// how far each heap is used.
 pub struct Memory<'a> {
@@ -142,6 +150,45 @@ impl<'a> Memory<'a> {
     /// Bytes of the region handed out.
     pub fn used(&self) -> u32 {
         self.next - self.start
+    }
+
+    /// Where allocation stands: what [`release`](Self::release) goes back to.
+    pub fn mark(&self) -> Mark {
+        Mark { next: self.next, cursors: self.cursors }
+    }
+
+    /// Hands back everything allocated or mapped since `mark`: its pages unmapped, the physical
+    /// region and each heap used again from where they stood (a stack: a mark taken later is
+    /// released first, or with this one). Returns the pages unmapped.
+    ///
+    /// For the GPU to see it: [`Mmu::sync`], and the BIF's caches invalidated with the next
+    /// command (`SGXMKIF_CC_INVAL_BIF_PT | INVAL_BIF_SL`, as the kernel's
+    /// `MMU_InvalidatePageTableCache` owes them; and `INVAL_DATA` before the GPU reads new
+    /// contents at an address it read before). Nothing the GPU still uses may be in it: a
+    /// render that reads it must be done, its context and target cleaned up first.
+    ///
+    /// # Panics
+    ///
+    /// If `mark` is ahead of where allocation stands (released already, or from another
+    /// `Memory`).
+    pub fn release(&mut self, mark: Mark) -> u32 {
+        assert!(mark.next >= self.start && mark.next <= self.next, "a mark ahead of the allocation");
+        let mut pages = 0;
+        for (i, &from) in mark.cursors.iter().enumerate() {
+            let to = self.cursors[i];
+            assert!(from >= HEAPS[i].base && from <= to, "a mark ahead of the allocation");
+            for va in (from..to).step_by(PAGE_SIZE) {
+                if self.mmu.unmap(va).is_some() {
+                    pages += 1;
+                }
+            }
+            self.cursors[i] = from;
+        }
+        // Lines the cached view took of these pages (a buffer the CPU read through it) must
+        // not come back over what is written through the uncached one next.
+        mmu::invalidate_dcache_range(mark.next as usize, (self.next - mark.next) as usize);
+        self.next = mark.next;
+        pages
     }
 
     fn heap(&self, base: u32) -> Result<usize, Error> {

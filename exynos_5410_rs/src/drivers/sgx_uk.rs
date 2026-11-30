@@ -225,6 +225,36 @@ pub enum SubmitError {
     Full,
 }
 
+/// `PVRSRV_CLEANUPCMD_*`: what a [`Microkernel::cleanup`] is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Cleanup {
+    /// A render target's RT data set (`SGXFlushHWRenderTargetKM`).
+    RenderTarget = 1,
+    /// A HW render context (`SGXCleanupHWRenderContextCallback`).
+    RenderContext = 2,
+    /// A parameter buffer's `SGXMKIF_HWPBDESC`: the microkernel forgets it as its current
+    /// TA and 3D PB (`pb.c`).
+    ParameterBuffer = 5,
+}
+
+/// What [`Microkernel::cleanup`] can report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanupError {
+    /// The kernel CCB is full.
+    Submit(SubmitError),
+    /// No answer in time.
+    Timeout,
+    /// The resource is still in use (`PVRSRV_USSE_EDM_CLEANUPCMD_BUSY`); ask again later.
+    Busy,
+}
+
+/// `HostCtl.ui32CleanupStatus` and its `PVRSRV_USSE_EDM_CLEANUPCMD_*` bits.
+const CLEANUP_STATUS: u32 = 0x08;
+const CLEANUP_COMPLETE: u32 = 1 << 0;
+const CLEANUP_BUSY: u32 = 1 << 1;
+const CLEANUP_DONE: u32 = 1 << 2;
+
 /// `PVRSRV_SGX_MISCINFO_FEATURES` as the microkernel reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Features {
@@ -308,6 +338,32 @@ impl Microkernel {
             core_rev_sw: word(5),
             build_options: word(6),
         })
+    }
+
+    /// `SGXCleanupRequest`: asks the microkernel to drop its references to a resource (`kind`
+    /// at device address `address`) and waits up to `timeout_us` for its answer in
+    /// `HostCtl.ui32CleanupStatus`, which is cleared for the next request. Owes the system
+    /// level and data cache invalidations the kernel owes after it. The resource's memory may
+    /// be reused once this returns `Ok`.
+    pub fn cleanup(&self, kind: Cleanup, address: u32, timeout_us: u64) -> Result<(), CleanupError> {
+        self.submit(Command::Cleanup, [kind as u32, address, 0, 0, 0, 0]).map_err(CleanupError::Submit)?;
+        let mct = Mct::new();
+        let begin = mct.micros();
+        while self.host_ctl.read(CLEANUP_STATUS) & CLEANUP_COMPLETE == 0 {
+            if mct.micros() - begin > timeout_us {
+                return Err(CleanupError::Timeout);
+            }
+        }
+        let status = self.host_ctl.read(CLEANUP_STATUS);
+        let result = if status & CLEANUP_BUSY != 0 {
+            self.host_ctl.write(CLEANUP_STATUS, status & !(CLEANUP_COMPLETE | CLEANUP_BUSY));
+            Err(CleanupError::Busy)
+        } else {
+            self.host_ctl.write(CLEANUP_STATUS, status & !(CLEANUP_COMPLETE | CLEANUP_DONE));
+            Ok(())
+        };
+        self.owe_cache_control(CC_INVAL_BIF_SL | CC_INVAL_DATA);
+        result
     }
 
     /// `HostCtl.ui32InitStatus`.

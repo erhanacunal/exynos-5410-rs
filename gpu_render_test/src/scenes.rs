@@ -354,6 +354,44 @@ pub const TESTS: [Test; 18] = [
     },
 ];
 
+/// The animation's frames (`gpu_render_test`'s `animate`): the source over the grid times its
+/// colours, as the last of [`TESTS`] but one, turned a little further each frame.
+pub const ANIMATED: Test = Test {
+    name: "animation: the source over the grid times its colours, turning",
+    viewport: true,
+    grid: Some(GRID),
+    triangles: &[],
+    transform: None,
+    colour: None,
+    texture: true,
+    modulate: true,
+};
+
+/// Frame `frame` of `frames` of the animation: [`ANIMATED`] turned `frame` / `frames` of a
+/// full turn and scaled by 0.7 about the viewport's centre.
+pub fn animated(frame: u32, frames: u32) -> Test {
+    let (sin, cos) = sin_cos(2.0 * core::f32::consts::PI * frame as f32 / frames as f32);
+    Test { transform: Some(Affine::rotate_scale(sin, cos, 0.7, 0.0, 0.0)), ..ANIMATED }
+}
+
+/// The sine and cosine of `angle` radians, without `libm`: the angle brought into −π/4..π/4
+/// by quarter turns, then the Taylor series to the 9th power (an error below 1e-7 there).
+pub fn sin_cos(angle: f32) -> (f32, f32) {
+    use core::f32::consts::FRAC_PI_2;
+    let quarter = angle / FRAC_PI_2;
+    let turns = (quarter + if quarter < 0.0 { -0.5 } else { 0.5 }) as i32;
+    let x = angle - turns as f32 * FRAC_PI_2;
+    let x2 = x * x;
+    let s = x * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0 * (1.0 - x2 / 72.0))));
+    let c = 1.0 - x2 / 2.0 * (1.0 - x2 / 12.0 * (1.0 - x2 / 30.0 * (1.0 - x2 / 56.0)));
+    match turns.rem_euclid(4) {
+        0 => (s, c),
+        1 => (c, -s),
+        2 => (-s, -c),
+        _ => (-c, s),
+    }
+}
+
 /// The depth buffer's renders, each its own kick: the near red triangle, then the far blue one
 /// over it. With the near one's depth loaded, the blue one shows only where the red one is not,
 /// though the red one is no longer drawn.

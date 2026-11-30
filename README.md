@@ -637,6 +637,16 @@ core 1 started in 269 us
   colour and packed back. The whole source over the 96-triangle grid turned 30°, each corner
   its own colour: every checked pixel right (328120, worst error 1), 6.5 ms a render; the
   other 17 scenes and the depth renders as before. See [docs/gpu-render.md](docs/gpu-render.md).
+- A render a frame: an animation of 240 frames, the textured and modulated grid turned a little
+  further each, every frame's scene (programs, state, vertices, uniforms) built anew in GPU
+  memory that is handed back once the frame is rendered (`Memory::mark`/`release`: 25 pages a
+  frame, unmapped and the BIF's caches invalidated with the next kick). Each frame waits for
+  its own status value asleep in `wfi`, woken by the GPU's interrupt. 183.7 frames a second:
+  0.45 ms to build a frame, 5.0 ms to render it (worst 5.5); frames 0, 1, 80 and 239 checked,
+  every checked pixel right (worst error 1). The animation's own render context and target
+  cleaned up afterwards (`SGXMKIF_CMD_CLEANUP` for the RT data set, the context and its PB,
+  71 µs all three) and their 277 pages handed back, GPU memory in use as before the animation;
+  then the first context's copy again, pixel exact. See [docs/gpu-render.md](docs/gpu-render.md).
 - The assembler (`exynos_5410_usse`, on the host, no phone): 33 instructions (`mov`, `limm`,
   `vmad`, the two-source vector ones, `vrcp`/`vrsq`/`vlog`/`vexp`, `vpcku8f32`, `vpckf32u8`, the texture
   samples `smp1d/2d/3d` with their bias, replace and gradient forms and F16/C10 coordinates,

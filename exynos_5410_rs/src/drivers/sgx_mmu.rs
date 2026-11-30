@@ -185,6 +185,23 @@ impl<'a> Mmu<'a> {
         Ok(())
     }
 
+    /// Unmaps the page at device virtual `va`: its entry, or `None` if it was not mapped. The
+    /// page table stays (in the directory, for the next [`map`](Self::map) there). The GPU
+    /// sees it only after [`sync`](Self::sync) and the BIF's page table cache invalidated
+    /// (`SGXMKIF_CC_INVAL_BIF_PT`, as `MMU_InvalidatePageTableCache` owes it).
+    pub fn unmap(&mut self, va: u32) -> Option<u32> {
+        let pde = self.directory.0[(va >> 22) as usize];
+        if pde & PDE_VALID == 0 {
+            return None;
+        }
+        let address = pde & !(PAGE_SIZE as u32 - 1);
+        let table = self.tables[..self.used].iter_mut().find(|t| t.address() == address)?;
+        let pte = &mut table.0[((va >> 12) & 0x3FF) as usize];
+        let old = *pte;
+        *pte = 0;
+        (old & PTE_VALID != 0).then_some(old)
+    }
+
     /// What `va` translates to, the way the GPU walks: the entry, or `None`.
     pub fn lookup(&self, va: u32) -> Option<u32> {
         let pde = self.directory.0[(va >> 22) as usize];

@@ -16,6 +16,10 @@
 //!   the TAG (texture unit). So the 3D pass copies the source to the destination.
 //! - [`kick`]: `SGXKickTA` and `SGXDoKickKM`: an `SGXMKIF_CMDTA` in the TA CCB, and
 //!   `SGXMKIF_CMD_TA` in the kernel CCB.
+//! - [`wait`]: a status word awaited asleep in `wfi`, woken by the GPU's interrupt.
+//! - [`destroy_target`], [`destroy_context`]: `SGXMKIF_CMD_CLEANUP`, after which their memory
+//!   may be handed back ([`Memory::release`]); a scene a frame is built the same way, in memory
+//!   marked before it and released after its render.
 //!
 //! Every buffer comes from a [`Memory`] shared with the microkernel ([`sgx_uk`](super::sgx_uk)),
 //! in the heaps the stock driver puts it in, so that there is one page directory for both.
@@ -27,7 +31,7 @@ use super::sgx_mmu::{
     GENERAL_HEAP, KERNEL_DATA_HEAP, PARAMETERS_HEAP, PDS_PIXEL_HEAP, PDS_VERTEX_HEAP, PIXEL_USSE_HEAP, SYNC_HEAP,
     TA_DATA_HEAP, VERTEX_USSE_HEAP,
 };
-use super::sgx_uk::{Command, Microkernel, SubmitError};
+use super::sgx_uk::{Cleanup, CleanupError, Command, Microkernel, SubmitError};
 use exynos_5410_usse as usse;
 
 /// What can go wrong building or kicking a render.
@@ -1726,6 +1730,57 @@ pub fn kick(
     barrier();
     uk.submit(Command::Ta, [0, context.hw.va, 0, 0, 0, 0])?;
     Ok(Kicked { offset: write, flags, render_flags, rt_data: n })
+}
+
+/// Waits until the word at byte `offset` of `status` reads `value` (a [`Status`] word the
+/// microkernel writes), sleeping in `wfi` between looks; gives up after `timeout_us`. Returns
+/// the microseconds waited, or `None` on the timeout.
+///
+/// The microkernel interrupts once a render is done (the SW event, `EVENT_STATUS` 0x4000, with
+/// `ui32InterruptFlags` saying idle; measured: one interrupt a render), after it wrote the
+/// status. So the GPU's interrupt must be registered and IRQs enabled; anything else that
+/// interrupts (a timer tick) only makes it look again, and bounds how late a missed wake-up
+/// is noticed, and the timeout checked.
+pub fn wait(status: &Buffer, offset: u32, value: u32, timeout_us: u64) -> Option<u64> {
+    let mct = super::mct::Mct::new();
+    let begin = mct.micros();
+    loop {
+        // IRQs masked between the look and the `wfi`, so that an interrupt in between is
+        // not taken before the sleep (it stays pending and ends the `wfi` at once).
+        let done = crate::irq::without(|| {
+            if status.read(offset) == value {
+                return true;
+            }
+            crate::irq::wait();
+            false
+        });
+        let waited = mct.micros() - begin;
+        if done {
+            return Some(waited);
+        }
+        if waited > timeout_us {
+            return None;
+        }
+    }
+}
+
+/// How long [`destroy_target`] and [`destroy_context`] wait for each answer: the kernel's
+/// `10 * MAX_HW_TIME_US`, 5 s.
+const CLEANUP_TIMEOUT_US: u64 = 5_000_000;
+
+/// `SGXRemoveRenderTarget`: the microkernel told to drop `target` (`PVRSRV_CLEANUPCMD_RT` for
+/// its RT data set). No render of it may be pending. Its memory may be reused afterwards.
+pub fn destroy_target(uk: &Microkernel, target: RenderTarget) -> Result<(), CleanupError> {
+    uk.cleanup(Cleanup::RenderTarget, target.rt_data_set.va, CLEANUP_TIMEOUT_US)
+}
+
+/// `SGXDestroyRenderContext`: the microkernel told to drop `context` (`PVRSRV_CLEANUPCMD_RC`
+/// for its HW render context), then its parameter buffer (`PVRSRV_CLEANUPCMD_PB`: it stops
+/// taking it for its current one). Its targets first ([`destroy_target`]). Its memory may be
+/// reused afterwards.
+pub fn destroy_context(uk: &Microkernel, context: RenderContext) -> Result<(), CleanupError> {
+    uk.cleanup(Cleanup::RenderContext, context.hw.va, CLEANUP_TIMEOUT_US)?;
+    uk.cleanup(Cleanup::ParameterBuffer, context.pb_desc.va, CLEANUP_TIMEOUT_US)
 }
 
 /// Orders the CPU's writes to GPU memory before what follows.

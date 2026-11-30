@@ -775,3 +775,43 @@ renders, each its own kick:
   the near triangle's 0.25 remains in the tiles the far one does not reach.
 
 About 6.5 ms a render, as without depth.
+
+## A render a frame
+
+For animation each frame needs its own scene: its vertices, its uniforms, maybe its programs.
+`sgx_mem::Memory` hands out pages upwards and never frees them, so a scene a frame would use
+it up. `Memory::mark` takes where the allocation stands, `Memory::release` goes back to it:
+every page mapped since is unmapped (`Mmu::unmap`; the page tables stay), and the physical
+region and each heap's addresses are used again from there, a stack. The GPU sees the change
+after `Mmu::sync` and the BIF's caches invalidated: the kernel owes
+`SGXMKIF_CC_INVAL_BIF_PT | INVAL_BIF_SL` when it unmaps (`MMU_InvalidatePageTableCache`),
+sent with the next command. As the next frame's buffers land at the addresses the last one's
+had, `INVAL_DATA` goes with them too, so that no GPU cache returns the last frame's words.
+
+Waiting: the microkernel interrupts when a render is done (the SW event, `EVENT_STATUS`
+0x4000, `ui32InterruptFlags` idle), after it wrote the status words. `sgx_render::wait` looks
+at a status word with IRQs masked and sleeps in `wfi` if it is not there yet, so that an
+interrupt between the look and the sleep is not lost (it ends the `wfi` at once). Each
+frame asks for its own value (`0x3d000000 | frame`), so nothing is reset between frames. A
+timer tick (100 Hz) also wakes it, which bounds a missed wake-up and lets the timeout be
+noticed. Measured: four GPU interrupts a frame are taken this way (one with the CPU polling).
+
+Cleaning up (`SGXCleanupRequest`): an `SGXMKIF_CMD_CLEANUP` in the kernel CCB, data word 0
+the kind (`PVRSRV_CLEANUPCMD_RT` 1 for an RT data set, `RC` 2 for a HW render context, `PB` 5
+for a PB descriptor, which the microkernel then stops holding as its current TA and 3D PB),
+word 1 its device address. The microkernel answers in `HostCtl.ui32CleanupStatus` (+0x08):
+`COMPLETE` 1, with `DONE` 4 or `BUSY` 2 (still in use: ask again). The host clears those bits
+and owes `INVAL_BIF_SL | INVAL_DATA`. `destroy_target` sends the RT one, `destroy_context` the
+RC then the PB one; then the memory may be released.
+
+The test, `gpu_render_test`'s animation: a context and a target of its own (1108 KiB), then
+240 frames, each the 96-triangle grid with the source sampled and modulated by the colours,
+turned by 1/240 of a turn more (our vertex program's uniforms), built in GPU memory marked
+before and released after:
+
+- 183.7 frames a second without the checks: 0.45 ms to build a frame (25 pages), 5.0 ms from
+  the kick to the render's status (worst 5.5).
+- Frames 0, 1, 80 and 239 against the reference rasteriser: every checked pixel right, worst
+  error 1.
+- The cleanup of the target, the context and the PB: all `DONE`, 71 µs together. 277 pages
+  handed back, GPU memory in use as before. The first context's copy afterwards: pixel exact.

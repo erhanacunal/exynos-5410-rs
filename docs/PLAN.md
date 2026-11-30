@@ -143,7 +143,11 @@ GPUs took teams years). Phases, each a stopping point:
   `ZLSCtl`, the Z load/store, render flag 0x80): measured, a far triangle hidden by the depth
   a render before stored; tiles no triangle reaches are left alone, as GLES leaves them
   (README). The colour and a texture together (two iterators, each DOUTI with its layer size;
-  the texel unpacked by `vpckf32u8`): measured, pixel exact (README).
+  the texel unpacked by `vpckf32u8`): measured, pixel exact (README). A render a frame
+  (`Memory::mark`/`release` for each frame's scene, `sgx_render::wait` asleep in `wfi` on the
+  GPU's interrupt, `destroy_target`/`destroy_context` by `SGXMKIF_CMD_CLEANUP`): 240 frames of
+  the turning grid at 183.7 frames a second, checked frames pixel exact, the context and
+  target cleaned up and their memory handed back (README).
 - **G3: a usable 3D path.** Only if G2 succeeds.
 
 **Our own shader compiler**, in steps, each usable on its own:
@@ -165,9 +169,10 @@ GPUs took teams years). Phases, each a stopping point:
 
 ## Open items, smaller
 
-- GPU render: `sgx_render` builds one scene and reuses it; for animation, a render per frame
-  with its own source or programs, status values to wait on instead of polling, the
-  interrupt's events used, and the context and target freed (`SGXMKIF_CMD_CLEANUP`).
+- GPU render, after a render a frame: frames overlapped (build frame n + 1 while n renders,
+  the two RT data in turn, so two marks alive), and rendering into a back buffer that FIMD
+  flips to at vsync instead of the scanned-out framebuffer (tearing now). A program cache, so
+  that a frame uploads only its vertices and uniforms, not the same code again.
 
 - The vibration motor's pulses wait in a busy loop, and each on or off costs about 2.5 ms of
   bit-banged I2C. For the UI: stop it from a timer interrupt instead, and keep `LSCNFG` cached

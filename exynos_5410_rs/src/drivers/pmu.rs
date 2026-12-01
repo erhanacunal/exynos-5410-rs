@@ -101,6 +101,11 @@ pub(crate) fn core_power_on(index: usize) {
     mmio::write(core_config(index), CORE_LOCAL_PWR_EN);
 }
 
+/// Asks the PMU to take PMU core `index`'s power away.
+pub(crate) fn core_power_off(index: usize) {
+    mmio::write(core_config(index), 0);
+}
+
 /// `EXYNOS_PMU_SPARE2`, which the secure firmware sets when a core of cluster 1 may be reset
 /// (`platsmp.c:149-150`).
 pub(crate) fn spare2() -> u32 {

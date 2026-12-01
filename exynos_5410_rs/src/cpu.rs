@@ -341,6 +341,16 @@ pub fn sev() {
     }
 }
 
+/// A full-system data synchronization barrier (`dsb sy`): earlier memory accesses complete
+/// before anything after it.
+#[inline]
+pub fn dsb() {
+    // SAFETY: a barrier; it changes no state.
+    unsafe {
+        asm!("dsb", options(nostack, preserves_flags));
+    }
+}
+
 /// Waits for an event (`wfe`): until a [`sev`] from another core, an interrupt, or a spurious
 /// wake-up, so callers check their condition again. The core idles meanwhile.
 #[inline]

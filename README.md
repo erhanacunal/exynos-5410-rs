@@ -13,6 +13,8 @@ cite its files.
   - `cpu`: CP15 state, cluster / core / core type (A15 or A7), caches, generic timer, cycle counter
   - `mmu`: identity map, caches on (L1 + the cluster's L2), maintenance by address and by set/way
   - `smp`: starting cores 1-3 of the boot cluster through the secure firmware's pen
+  - `kfc`: the Cortex-A7 cluster: its power and clock state, and starting its cores 1-3 beside
+    the A15s (MMU and data cache off, the clusters not being coherent), with uncached mailboxes
   - `smc`: calls into the secure monitor
   - `atags`: the bootloader's ATAGS (DRAM ranges, command line)
   - `irq`: interrupt handlers per GIC ID, dispatched from the IRQ exception; `wfi` idling
@@ -75,6 +77,9 @@ cite its files.
   ASV fuses, a sweep of every allowed rate measured by the cycle counter at SBOOT's voltage and
   with voltage scaling, the temperature under load with scaling off and on, and the governor
   with trips just above the temperature it starts at
+- `kfc_test/`: the Cortex-A7 cluster as SBOOT left it (power, KPLL, `vdd_kfc`, the SYSRAM boot
+  words, the CCI), then its cores started from the keyboard, each reporting its ID registers,
+  cache sizes and clock, and a heartbeat
 - `ext4_test/`: ext4 on USERDATA (`exynos_5410_ext4`, over the user's `ext4_rs`): what it holds, the
   first-run format after the `F` key, mount, a counter and an 8 MiB file written and read back
 - `emmc_test/`: reads the eMMC: status, `EXT_CSD`, the GPT, a checksum of each partition's start
@@ -437,6 +442,23 @@ core 1 started in 269 us
   through the run, but each 0.9 V phase is 1.3-1.5 °C below the 1.0 V phase before it.
 - A restart (`R`) left at 900 mV: SBOOT puts `vdd_arm` back to 1.000 V and `ARM_EMA_CTRL` to
   0x333, so a lowered voltage does not outlive the application.
+
+`kfc_test`:
+
+- SBOOT leaves the A7 cluster's common block and L2 powered (`COMMON_STATUS` 0x60003,
+  `L2_STATUS` 0x3, as the A15s'), its four cores off (PMU status 0x90000), KPLL locked at
+  600 MHz (`KPLL_CON0` 0xa0960301, `CLK_SRC_KFC` 0x8001, `CLK_DIV_KFC0` 0x03400720), `vdd_kfc`
+  (BUCK6) at 1.000 V, the CPU_STATE words 1, 2, 2, 2, and the CCI's snoops off for both
+  clusters.
+- Powered by its PMU core register, an A7 core's firmware raises `PMU_SPARE2` and waits for
+  `SWRESET` (`exynos_power_up_cpu`'s cluster 1 step). After it, cores 1, 2 and 3 reach the pen
+  in 0.2-0.5 ms, in any order: MIDR 0x410fc072 (Cortex-A7 r0p2), MPIDR 0x8000010n, 32 KiB L1 D
+  and 512 KiB L2, 600 MHz by their cycle counters. Running uncached, each stores its counter
+  6-7.4 million times in 100 ms.
+- A7 core 0 never arrives: by the pen its firmware does not raise `PMU_SPARE2`; by the
+  switcher's route (`CORE_SWITCH` and SYSRAM + 0x18) it sets its GIC word to 1 and waits,
+  presumably for A15 core 0 to switch out; by the idle resume route (`C2_STATE`, `DIRECTGO`)
+  nothing either. So seven cores can run at once.
 
 `emmc_test`:
 

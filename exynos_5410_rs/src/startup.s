@@ -394,6 +394,65 @@ __exynos_secondary_no_vfp:
     BOOT_MARKER 'V'
     b       __exynos_halt
 
+@ Entry of a core of the Cortex-A7 cluster, started by `kfc::start_core` from the other
+@ cluster. The two clusters' caches are not coherent with each other (no CCI snoops on this
+@ phone's kernel), so this core runs with its MMU and data cache off: every load and store
+@ goes to DRAM. Only the instruction cache is turned on, the code being read only. Writes
+@ `<n>K` to the UART on arrival. Stacks: block 4 + n.
+.global __exynos_kfc_entry
+.type __exynos_kfc_entry, %function
+__exynos_kfc_entry:
+    ENTER_SVC
+    QUIESCE_CPU
+
+    mrc     p15, 0, r0, c0, c0, 5           @ MPIDR
+    and     r10, r0, #0xff                  @ core within the cluster
+    BOOT_MARKER 'K'
+    cmp     r10, #4
+    bhs     __exynos_halt
+
+    movw    r0, #:lower16:__exynos_vectors
+    movt    r0, #:upper16:__exynos_vectors
+    mcr     p15, 0, r0, c12, c0, 0          @ VBAR
+    isb
+
+    movw    r0, #:lower16:__stacks_per_cpu
+    movt    r0, #:upper16:__stacks_per_cpu
+    add     r1, r10, #4
+    mul     r2, r0, r1                      @ block 4 + n
+    cps     #MODE_FIQ
+    movw    sp, #:lower16:__fiq_stack_top
+    movt    sp, #:upper16:__fiq_stack_top
+    add     sp, sp, r2
+    cps     #MODE_IRQ
+    movw    sp, #:lower16:__irq_stack_top
+    movt    sp, #:upper16:__irq_stack_top
+    add     sp, sp, r2
+    cps     #MODE_ABT
+    movw    sp, #:lower16:__abt_stack_top
+    movt    sp, #:upper16:__abt_stack_top
+    add     sp, sp, r2
+    cps     #MODE_UND
+    movw    sp, #:lower16:__und_stack_top
+    movt    sp, #:upper16:__und_stack_top
+    add     sp, sp, r2
+    cps     #MODE_SVC
+    movw    sp, #:lower16:__svc_stack_top
+    movt    sp, #:upper16:__svc_stack_top
+    add     sp, sp, r2
+
+    ENABLE_VFP __exynos_secondary_no_vfp
+
+    mrc     p15, 0, r0, c1, c0, 0           @ SCTLR
+    orr     r0, r0, #(SCTLR_Z | SCTLR_I)
+    mcr     p15, 0, r0, c1, c0, 0
+    isb
+
+    mov     r0, r10
+    bl      __exynos_kfc_rust
+    b       __exynos_halt
+.size __exynos_kfc_entry, . - __exynos_kfc_entry
+
 __exynos_secondary_no_smp:
     BOOT_MARKER 'S'
     b       __exynos_halt

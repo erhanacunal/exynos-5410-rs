@@ -80,7 +80,8 @@ SECTIONS
     /*
      * Full-descending stacks, lowest first; each top stays 8-byte aligned (AAPCS).
      * The symbols describe core 0's block. Core n of the boot cluster uses the same layout
-     * __stacks_per_cpu * n bytes higher: see __exynos_secondary_entry in startup.s.
+     * __stacks_per_cpu * n bytes higher: see __exynos_secondary_entry in startup.s. Core n of
+     * the Cortex-A7 cluster uses block 4 + n: see __exynos_kfc_entry.
      */
     .stacks (NOLOAD) : ALIGN(8)
     {
@@ -96,7 +97,7 @@ SECTIONS
         . += ALIGN(__fiq_stack_size, 8);
         __fiq_stack_top = .;
         __stacks_per_cpu = . - __stacks_start;
-        . += 3 * __stacks_per_cpu;
+        . += 7 * __stacks_per_cpu;
         __stacks_end = .;
     } > RAM
 

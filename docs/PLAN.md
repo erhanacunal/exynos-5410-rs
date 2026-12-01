@@ -354,8 +354,11 @@ GPUs took teams years). Phases, each a stopping point:
   `cpufreq::enable_voltage_scaling`): group 3, 900 mV at every rate up to 800 against SBOOT's
   1.0 V, 1.3-1.5 °C cooler under full load (README). Below 800 MHz the table gives nothing
   more (900 mV is its floor), so the clock alone saves power there.
+  Done: the A7 cluster's cores 1-3 started beside the A15s (`kfc`, `kfc_test`, README); its
+  core 0 is held by the firmware for switching with A15 core 0.
   Not yet: rates above 800 MHz (now possible: the ASV table has their voltages, raised
-  before the clock), the A7 cluster (KPLL), the TMU's interrupts instead of polling, the
+  before the clock), the A7s' clock (KPLL) and `vdd_kfc` from `kfc_asv_volt_info`, the A7s
+  with caches (the CCI's snoops, or cache maintenance at each hand-over), the TMU's interrupts instead of polling, the
   governor from a timer interrupt, the body bias: the kernel sets `BB_CON0` (PMU + 0x780) to
   `ABB_X080` for group 3 (`arm_asv_abb_info`); what SBOOT leaves there is not read yet.
 

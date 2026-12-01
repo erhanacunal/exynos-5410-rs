@@ -1122,3 +1122,39 @@ roundings, divides by w and applies the viewport:
   pixels, worst error 1), and wrong against the other (4 pixels right). `sgx_render::Cull`.
 
 Every older scene and the 161 probes still right in the same run.
+
+## Vertex layouts of our own (G3)
+
+`PDSGenerateVertexShaderProgram` and `CalculateVertexDMSInfo` run under the emulator
+(`tools/blob_emu.py` on `libGLESv2`) for wider vertices, more elements and more primaries:
+
+- **One element of any size** is the same code with its size in words − 1 in the data:
+  `vertices, 9, 40` for 40 bytes, `0x1f, 128` for 128. Code `0x67800072 0x2f0191a3
+  0x030401f5 0xaf000000`.
+- **More elements in one stream**: 16 data bytes each, *address + offset*, *(size in words −
+  1) | register << 8*, the stride on the first only, 0; then the task control's 16. The code
+  gets a DMA per element, `0x2f0191a3 + (4k << 16)` (the element's data offset in words),
+  and the start names the task control's offset: `0x030001f5 | 4n << 16`. Three elements
+  (12 bytes to pa0, 12 to pa3, 8 to pa6, stride 32):
+
+      data  a000 00000002 00000020 0 | a00c 00000302 0 0 | a018 00000601 0 0 | T 0 0 0
+      code  67800072 2f0191a3 2f0591a3 2f0991a3 030c01f5 af000000
+
+- Two streams (not used yet): the second stream's own set-up, `0x67800272`, and its stride
+  in the first element's fourth word: `a000 2 0c 0c | b000 302 0 0 | T`, code `67800072
+  2f0191a3 67800272 2f0591a3 030811a5 af000000`.
+- **The DMS word** for 6 to 32 primaries, 0 to 8 temporaries, 0 to 64 secondaries: the
+  formula `dms_word5` had, with the primaries in place of the 6 (*R* = primaries +
+  temporaries, 4 more where (*R* + 3) & 0xc is 0, `((4R + 15) >> 4) << 9`); the secondaries
+  change nothing. Its low bits are the vertex PDS program's data size in 16-byte units.
+
+Bare metal: `sgx_render::Layout` (the words, the stride, up to 16 `Element`s: offset, size,
+register), for a mesh with a vertex program of its own. Measured with a lit cube: 24
+vertices (4 a face), 8 words each: x, y, z, a NaN no element takes, the face's normal, the
+colour; the normal and colour to pa0..pa3, the position to pa4..pa6 (neither where nor in the
+order the vertex has them). Its vertex program (compiled from text, 20 instructions, 33
+uniforms): the position through the matrix, the normal through the cube's rotation, its `dot`
+with the light at least 0 plus an ambient 0.25, times the colour. Depth test, the clockwise
+culled: 149 796 of 149 796 pixels right against the reference lighting each vertex the same
+way and interpolating perspective correct (worst channel error 1); not lit, none would be
+(error up to 152).

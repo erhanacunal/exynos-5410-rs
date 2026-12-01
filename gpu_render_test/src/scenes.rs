@@ -562,6 +562,7 @@ pub fn with_meshes<R>(test: &Test, source: &Surface, f: impl FnOnce(&[Mesh]) -> 
         own: test.own,
         vertex: None,
         cull: Cull::None,
+        layout: None,
     };
     let mut meshes = [mesh(&[], &[], Shading::Flat, Depth::OFF); 3];
     let mut n = 0;

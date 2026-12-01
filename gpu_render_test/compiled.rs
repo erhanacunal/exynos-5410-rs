@@ -8,7 +8,7 @@
 //!   and square roots only through a pack to bytes, which absorbs an ulp or two).
 //! - `COLOUR_CORE`, `MODULATE_CORE` (and their temporaries): the colour transform's and the
 //!   modulated texture's pixel programs, which replace `sgx_render`'s hand-written ones.
-//! - `CUBE_VERTEX_CORE`: the perspective cube's vertex program (`cube.rs`).
+//! - `CUBE_VERTEX_CORE`, `LIT_VERTEX_CORE`: the perspective cube's vertex programs (`cube.rs`).
 
 use std::fmt::Write;
 
@@ -734,6 +734,22 @@ fn cube_vertex() -> Program {
     )
 }
 
+/// The lit cube's vertex program (`cube.rs`, its layout `LIT_ELEMENTS`): the position (pa4..pa6)
+/// through the matrix (sa0..sa15) to o0..o3; the normal (pa0..pa2) turned by the rotation's
+/// columns (sa16, sa20, sa24), its dot product with the light (sa28) at least 0, plus the
+/// ambient light (sa32), times the colour (pa3) unpacked, to o4..o7.
+fn lit_vertex() -> Program {
+    text(
+        "lit vertex",
+        "let p = pa4: vec3;
+         o0 = sa12: vec4 + sa0: vec4 * p.x + sa4: vec4 * p.y + sa8: vec4 * p.z;
+         let n = pa0: vec3;
+         let m = sa16: vec3 * n.x + sa20: vec3 * n.y + sa24: vec3 * n.z;
+         let d = max(dot(m, sa28: vec3), 0.0) + sa32: float;
+         o4 = unpack(pa3: int) * d;",
+    )
+}
+
 /// The program `src` (the text front end's) compiles to.
 fn text(name: &str, src: &str) -> Program {
     compile(name, &parse(src))
@@ -800,5 +816,6 @@ pub fn source() -> String {
     );
     words(&mut s, "MODULATE", &modulate());
     words(&mut s, "CUBE_VERTEX", &cube_vertex());
+    words(&mut s, "LIT_VERTEX", &lit_vertex());
     s
 }

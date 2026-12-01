@@ -161,11 +161,12 @@ GPUs took teams years). Phases, each a stopping point:
      to clip space: the MTE divides by w, the iterators are perspective correct, MTE control
      bit 0 culls the clockwise on screen, bit 1 the counterclockwise; the cube pixel exact
      (README, [gpu-render.md](gpu-render.md#perspective-and-culling-g3)).
-  2. Next: vertex layouts of our own: more attributes than x, y, z, colour, u, v (a normal),
-     the vertex PDS program's DMA made from a layout (`PDSGenerateVertexShaderProgram`, several
-     elements and streams), the primaries a vertex program has from it. Measured with a lit
-     cube (a normal per face, the light in the uniforms).
-  3. Varyings and pixel programs of our own: a pair of compiled programs linked as GLES2's
+  2. Done: vertex layouts of our own (`Layout`, `Element`: one interleaved stream, up to 16
+     elements each to a register of its own; the PDS program and DMS word as `libGLESv2`
+     makes them, under the emulator). A lit cube (normals, the light in the uniforms) pixel
+     exact (README, [gpu-render.md](gpu-render.md#vertex-layouts-of-our-own-g3)). Several
+     streams (the code is known) when something needs them.
+  3. Next: varyings and pixel programs of our own: a pair of compiled programs linked as GLES2's
      `LinkVertexFragmentPrograms` does (the output selects, the texture coordinate selects and
      their precision, the FPU iterators from a list of varyings: dimensions, float or packed),
      pixel uniforms and textures (TAG states in the secondaries) given per draw, instead of

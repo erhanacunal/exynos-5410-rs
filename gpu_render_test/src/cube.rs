@@ -13,7 +13,7 @@
 //! weight over its w), or linearly on screen to show that the check tells the two apart.
 
 use exynos_5410_rs::drivers::sgx_render::{
-    Compare, Cull, Depth, Mesh, OwnVertex, Shading, Vertex, VertexProgram, Viewport,
+    Compare, Cull, Depth, Element, Layout, Mesh, OwnVertex, Shading, Vertex, VertexProgram, Viewport,
 };
 
 use crate::scenes::{self, sin_cos};
@@ -103,11 +103,89 @@ impl Matrix {
 /// about y, 5 units in front of the eye, through a projection with a 90 degree vertical field
 /// of view over the screen, depths 1 to 10. The corners' w go from about 3.6 to 6.4.
 pub fn matrix() -> Matrix {
-    let model = Matrix::translate(0.0, 0.0, -5.0)
-        .mul(&Matrix::rotate_y(0.6))
-        .mul(&Matrix::rotate_x(0.45))
-        .mul(&Matrix::scale(0.8));
+    let model = Matrix::translate(0.0, 0.0, -5.0).mul(&rotation()).mul(&Matrix::scale(0.8));
     Matrix::perspective(1.0, VIEWPORT.width / VIEWPORT.height, 1.0, 10.0).mul(&model)
+}
+
+/// The cube's turn alone: what the lit cube's normals go through.
+fn rotation() -> Matrix {
+    Matrix::rotate_y(0.6).mul(&Matrix::rotate_x(0.45))
+}
+
+/// The lit cube's light: the direction towards it, (0.3, 0.5, 0.8) normalised, times 0.75,
+/// the diffuse light's strength; and the ambient light, 0.25. A face lit head on is 1.0.
+const LIGHT: [f32; 3] = [0.227_294_5, 0.378_824_2, 0.606_118_7];
+const AMBIENT: f32 = 0.25;
+
+/// Each face's normal, in [`FACES`]' order.
+const NORMALS: [[f32; 3]; 6] =
+    [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]];
+
+/// The lit cube's vertex `v` (four a face, [`FACES`]' corners): its position, normal and
+/// colour.
+fn lit_vertex(v: usize) -> ([f32; 3], [f32; 3], u32) {
+    let (position, colour) = corner(FACES[v / 4][v % 4] as usize);
+    (position, NORMALS[v / 4], colour)
+}
+
+/// The words a lit vertex has in its layout ([`LIT_ELEMENTS`]): x, y, z, a word no element
+/// takes (a NaN), the normal, the colour.
+const LIT_STRIDE: u32 = 8;
+
+/// The lit cube's layout: the normal and the colour (words 4..7) to pa0..pa3, the position
+/// (words 0..2) to pa4..pa6: neither where it is in the vertex, nor in its order.
+const LIT_ELEMENTS: [Element; 2] =
+    [Element { offset: 4, size: 4, register: 0 }, Element { offset: 0, size: 3, register: 4 }];
+
+/// The lit cube's vertices, in its layout.
+fn lit_words() -> [u32; 24 * LIT_STRIDE as usize] {
+    let mut words = [0; 24 * LIT_STRIDE as usize];
+    for (v, slot) in words.chunks_mut(LIT_STRIDE as usize).enumerate() {
+        let ([x, y, z], [nx, ny, nz], colour) = lit_vertex(v);
+        let f = f32::to_bits;
+        slot.copy_from_slice(&[f(x), f(y), f(z), 0x7FC0_0000, f(nx), f(ny), f(nz), colour]);
+    }
+    words
+}
+
+/// The lit cube's indices: two triangles a face, (a, b, c) and (a, c, d) of its four.
+fn lit_indices() -> [u16; 36] {
+    core::array::from_fn(|k| {
+        let f = (k / 6) as u16;
+        4 * f + [0, 1, 2, 0, 2, 3][k % 6]
+    })
+}
+
+/// The lit vertex program's uniforms: the matrix in sa0..sa15, the rotation's columns in
+/// sa16, sa20, sa24 (x, y, z, 0), the light in sa28..sa30 (and 0), the ambient light in sa32.
+fn lit_uniforms() -> [u32; 33] {
+    let mut u = [0; 33];
+    u[..16].copy_from_slice(&matrix().uniforms());
+    let r = rotation().0;
+    for j in 0..3 {
+        for i in 0..3 {
+            u[16 + 4 * j + i] = r[4 * j + i].to_bits();
+        }
+    }
+    for i in 0..3 {
+        u[28 + i] = LIGHT[i].to_bits();
+    }
+    u[32] = AMBIENT.to_bits();
+    u
+}
+
+/// A lit vertex's colour, 0.0 to 255.0 a channel: its colour times the ambient light plus the
+/// diffuse light, the normal turned (as the vertex program does it, column by column).
+fn lit_colour(normal: [f32; 3], colour: u32) -> [f32; 3] {
+    let r = rotation().0;
+    let n: [f32; 3] = core::array::from_fn(|i| r[i] * normal[0] + r[4 + i] * normal[1] + r[8 + i] * normal[2]);
+    let d = (n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]).max(0.0) + AMBIENT;
+    bytes(colour).map(|c| c / 255.0 * d * 255.0)
+}
+
+/// A packed colour's red, green and blue (byte 0 red), 0.0 to 255.0.
+fn bytes(colour: u32) -> [f32; 3] {
+    core::array::from_fn(|i| ((colour >> (8 * i)) & 0xFF) as f32)
 }
 
 /// Corner `i` of the cube: x −1 or 1 by bit 0, y by bit 1, z by bit 2; red by bit 0, green by
@@ -136,30 +214,53 @@ pub struct Test {
     pub name: &'static str,
     pub depth: Depth,
     pub cull: Cull,
+    /// The lit cube: 24 vertices (4 a face) with a normal each, in a layout of our own
+    /// ([`LIT_ELEMENTS`]), lit by the vertex program (`compiled.rs`'s `lit_vertex`).
+    pub lit: bool,
 }
 
-pub const TESTS: [Test; 3] = [
-    Test { name: "the cube in perspective, depth test, no culling", depth: Depth::LESS, cull: Cull::None },
-    Test { name: "the cube, the clockwise culled, no depth test", depth: Depth::OFF, cull: Cull::Clockwise },
+pub const TESTS: [Test; 4] = [
+    Test { name: "the cube in perspective, depth test, no culling", depth: Depth::LESS, cull: Cull::None, lit: false },
+    Test {
+        name: "the cube, the clockwise culled, no depth test",
+        depth: Depth::OFF,
+        cull: Cull::Clockwise,
+        lit: false,
+    },
     Test {
         name: "the cube, the counterclockwise culled, no depth test",
         depth: Depth::OFF,
         cull: Cull::Counterclockwise,
+        lit: false,
+    },
+    Test {
+        name: "the lit cube, a layout of our own, depth test, the clockwise culled",
+        depth: Depth::LESS,
+        cull: Cull::Clockwise,
+        lit: true,
     },
 ];
 
 /// Calls `f` with `test`'s mesh: the cube's 8 vertices and 36 indices, drawn by `program`
-/// with [`matrix`] as its uniforms.
-pub fn with_mesh<R>(test: &Test, program: VertexProgram, f: impl FnOnce(&[Mesh]) -> R) -> R {
+/// with [`matrix`] as its uniforms; lit, its 24 vertices in their layout, drawn by `lit` with
+/// [`lit_uniforms`].
+pub fn with_mesh<R>(test: &Test, program: VertexProgram, lit: VertexProgram, f: impl FnOnce(&[Mesh]) -> R) -> R {
     let vertices: [Vertex; 8] = core::array::from_fn(|i| {
         let ([x, y, z], colour) = corner(i);
         Vertex { x, y, z, colour, u: 0.0, v: 0.0 }
     });
-    let indices = indices();
-    let uniforms = matrix().uniforms();
+    let (plain_indices, lit_indices) = (indices(), lit_indices());
+    let (plain_uniforms, lit_uniforms) = (matrix().uniforms(), lit_uniforms());
+    let words = lit_words();
+    let (program, uniforms, indices, layout): (_, &[u32], _, _) = if test.lit {
+        let layout = Layout { words: &words, stride: LIT_STRIDE, elements: &LIT_ELEMENTS };
+        (lit, &lit_uniforms, &lit_indices, Some(layout))
+    } else {
+        (program, &plain_uniforms, &plain_indices, None)
+    };
     let mesh = Mesh {
-        vertices: &vertices,
-        indices: &indices,
+        vertices: if test.lit { &[] } else { &vertices },
+        indices,
         shading: Shading::Gouraud,
         viewport: Some(VIEWPORT),
         depth: test.depth,
@@ -168,33 +269,45 @@ pub fn with_mesh<R>(test: &Test, program: VertexProgram, f: impl FnOnce(&[Mesh])
         texture: None,
         modulate: false,
         own: None,
-        vertex: Some(OwnVertex { program, uniforms: &uniforms }),
+        vertex: Some(OwnVertex { program, uniforms }),
         cull: test.cull,
+        layout,
     };
     f(&[mesh])
 }
 
-/// A triangle where it lands: each corner's x, y in pixels, window depth and colour, and
-/// 1 / w.
+/// A triangle where it lands: each corner's x, y in pixels and window depth, 1 / w, and its
+/// colour (0.0 to 255.0 a channel, red first).
 #[derive(Clone, Copy)]
 pub struct Placed {
     pub corners: [(f32, f32, f32, u32); 3],
     pub rw: [f32; 3],
+    pub rgb: [[f32; 3]; 3],
 }
 
-/// The cube's 12 triangles as [`matrix`] places them, in drawing order.
-pub fn placed() -> [Placed; 12] {
+/// The cube's 12 triangles as [`matrix`] places them, in drawing order: the plain cube's, or
+/// the lit cube's, `lit` (its colours lit, or as they are, to show the light makes a
+/// difference).
+pub fn placed(test: &Test, lit: bool) -> [Placed; 12] {
     let m = matrix();
-    let indices = indices();
+    let (plain, lit_indices) = (indices(), lit_indices());
     core::array::from_fn(|t| {
-        let mut p = Placed { corners: [(0.0, 0.0, 0.0, 0); 3], rw: [0.0; 3] };
+        let mut p = Placed { corners: [(0.0, 0.0, 0.0, 0); 3], rw: [0.0; 3], rgb: [[0.0; 3]; 3] };
         for k in 0..3 {
-            let ([x, y, z], colour) = corner(indices[3 * t + k] as usize);
+            let ([x, y, z], rgb) = if test.lit {
+                let (position, normal, colour) = lit_vertex(lit_indices[3 * t + k] as usize);
+                let rgb = if lit { lit_colour(normal, colour) } else { bytes(colour) };
+                (position, rgb)
+            } else {
+                let (position, colour) = corner(plain[3 * t + k] as usize);
+                (position, bytes(colour))
+            };
             let [cx, cy, cz, cw] = m.apply(x, y, z);
             let (sx, sy) = VIEWPORT.to_pixels(cx / cw, cy / cw);
             let depth = VIEWPORT.near + (1.0 + cz / cw) * (VIEWPORT.far - VIEWPORT.near) * 0.5;
-            p.corners[k] = (sx, sy, depth, colour);
+            p.corners[k] = (sx, sy, depth, 0);
             p.rw[k] = 1.0 / cw;
+            p.rgb[k] = rgb;
         }
         p
     })
@@ -217,16 +330,21 @@ pub struct Model {
     pub name: &'static str,
     pub keep: Keep,
     pub perspective: bool,
+    /// The lit cube's colours lit (else as they are).
+    pub lit: bool,
 }
 
 /// The models each of [`TESTS`] is checked against, the one it should match first (the
 /// check prints the first's wrong pixels).
 pub fn models(test: &Test) -> [Model; 2] {
-    let model = |name, keep, perspective| Model { name, keep, perspective };
+    let model = |name, keep, perspective| Model { name, keep, perspective, lit: true };
     let (front, back) = (
         model("keeps the counterclockwise (the front faces)", Keep::Counterclockwise, true),
         model("keeps the clockwise (the back faces)", Keep::Clockwise, true),
     );
+    if test.lit {
+        return [model("lit", Keep::Counterclockwise, true), Model { lit: false, ..model("not lit", Keep::Counterclockwise, true) }];
+    }
     match test.cull {
         Cull::None => [model("perspective correct", Keep::All, true), model("linear on screen", Keep::All, false)],
         Cull::Clockwise => [front, back],
@@ -275,9 +393,9 @@ pub fn expected(placed: &[Placed], depth: Depth, model: Model, x: f32, y: f32) -
                 w = core::array::from_fn(|k| w[k] * p.rw[k] / s);
             }
             let mut out = [0.0f32; 3];
-            for (corner, w) in p.corners.iter().zip(w) {
-                for (i, o) in out.iter_mut().enumerate() {
-                    *o += w * ((corner.3 >> (8 * i)) & 0xFF) as f32;
+            for (rgb, w) in p.rgb.iter().zip(w) {
+                for (o, c) in out.iter_mut().zip(rgb) {
+                    *o += w * c;
                 }
             }
             let [r, g, b] = out.map(|v| (v + 0.5).clamp(0.0, 255.0) as u32);

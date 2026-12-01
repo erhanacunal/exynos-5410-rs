@@ -62,7 +62,8 @@ pub enum Error {
     /// A probe's code does not assemble, is too long, or there are more than [`MAX_PROBES`].
     Probe,
     /// A vertex program of our own longer than [`VERTEX_INSTRUCTIONS`], or with more
-    /// uniforms than [`MAX_UNIFORMS`], or on a mesh that also has a [`Mesh::transform`].
+    /// uniforms than [`MAX_UNIFORMS`], or on a mesh that also has a [`Mesh::transform`]; a
+    /// [`Layout`] without a vertex program of our own, or one [`Layout::check`] refuses.
     Vertex,
 }
 
@@ -1110,14 +1111,14 @@ fn vertex_program(kind: VertexKind) -> ([u32; 24], usize) {
 /// The primary attributes a vertex program has: a [`Vertex`], pa0..pa5.
 const VERTEX_PRIMARIES: u32 = VERTEX_SIZE / 4;
 
-/// The last word of a primitive block for a vertex program with `temps` temporaries and
-/// `outputs` output words (`CalculateVertexDMSInfo`, checked under an emulator:
-/// [`VERTEX_PRIMARIES`] primary attributes; the secondaries change only word 2's vertex
-/// count, and not for so few), without the PDS data size: the output size, 2 × its 128-bit
-/// words + 1 at bit 24 (0x05 up to 8 words, 0x07 up to 12, 0x09 for 16), 0x800000, the USSE
+/// The last word of a primitive block for a vertex program with `primaries` primary
+/// attributes, `temps` temporaries and `outputs` output words (`CalculateVertexDMSInfo`,
+/// checked under an emulator for 6 to 32 primaries, 0 to 8 temporaries, 0 to 64 secondaries,
+/// which change nothing), without the PDS data size: the output size, 2 × its 128-bit words
+/// + 1 at bit 24 (0x05 up to 8 words, 0x07 up to 12, 0x09 for 16), 0x800000, the USSE
 /// registers a vertex takes (primaries and temporaries) in 128-bit units at bit 9.
-fn dms_word5(temps: u32, outputs: u32) -> u32 {
-    let mut registers = VERTEX_PRIMARIES + temps;
+fn dms_word5(primaries: u32, temps: u32, outputs: u32) -> u32 {
+    let mut registers = primaries + temps;
     if (registers + 3) & 0xC == 0 {
         registers += 4;
     }
@@ -1224,6 +1225,7 @@ impl Triangle {
             own: self.own,
             vertex: None,
             cull: Cull::None,
+            layout: None,
         }
     }
 }
@@ -1263,6 +1265,98 @@ pub struct Mesh<'a> {
     pub vertex: Option<OwnVertex<'a>>,
     /// Which triangles are dropped by their winding on screen.
     pub cull: Cull,
+    /// Vertices of a layout of our own in the place of `vertices` (which is then not read),
+    /// for a vertex program of our own (`vertex`) that reads them where the layout puts them.
+    pub layout: Option<Layout<'a>>,
+}
+
+/// Vertices as words, a vertex every `stride` words (one stream, interleaved), each DMAed
+/// into the primary attributes by `elements`: what the vertex program reads, and where.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layout<'a> {
+    /// The vertices.
+    pub words: &'a [u32],
+    /// Words from one vertex to the next.
+    pub stride: u32,
+    /// What of a vertex goes where; 1 to [`MAX_ELEMENTS`].
+    pub elements: &'a [Element],
+}
+
+/// [`Layout::elements`]: `size` words from `offset` into a vertex, DMAed to pa`register` up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Element {
+    /// Words into the vertex.
+    pub offset: u32,
+    /// Words, 1 to [`MAX_ELEMENT_WORDS`].
+    pub size: u32,
+    /// The first primary attribute.
+    pub register: u32,
+}
+
+/// The most elements a [`Layout`] has (`PDS_VERTEX_STREAM`'s 16).
+pub const MAX_ELEMENTS: usize = 16;
+/// The most words an [`Element`] has: 32 (128 bytes, as `PDSGenerateVertexShaderProgram`
+/// encodes it under an emulator; its DMA's size field may take more, not checked).
+pub const MAX_ELEMENT_WORDS: u32 = 32;
+/// The most primary attributes a [`Layout`] fills.
+pub const MAX_PRIMARIES: u32 = 32;
+
+impl Layout<'_> {
+    /// Its vertices.
+    pub fn count(&self) -> usize {
+        if self.stride == 0 { 0 } else { self.words.len() / self.stride as usize }
+    }
+
+    /// The primary attributes its elements fill (pa0 up to this one, not including it), if
+    /// the layout is one this code takes: 1 to [`MAX_ELEMENTS`] elements, each of 1 to
+    /// [`MAX_ELEMENT_WORDS`] inside the stride, none past [`MAX_PRIMARIES`].
+    pub fn check(&self) -> Option<u32> {
+        if self.elements.is_empty() || self.elements.len() > MAX_ELEMENTS {
+            return None;
+        }
+        let mut primaries = 0;
+        for e in self.elements {
+            if e.size == 0
+                || e.size > MAX_ELEMENT_WORDS
+                || e.offset + e.size > self.stride
+                || e.register + e.size > MAX_PRIMARIES
+            {
+                return None;
+            }
+            primaries = primaries.max(e.register + e.size);
+        }
+        Some(primaries)
+    }
+}
+
+/// The words of [`vertex_pds`]'s program at most.
+const VERTEX_PDS_WORDS: usize = 4 * MAX_ELEMENTS + 4 + MAX_ELEMENTS + 3;
+
+/// The PDS program that DMAs each vertex of a stream at `address`, `stride` bytes apart, by
+/// `elements`, then starts the vertex program `task` (`PDSGenerateVertexShaderProgram` under an
+/// emulator, one stream, 1 to 3 elements): the data, 16 bytes an element (its address,
+/// (its size in words - 1) | its register << 8, the stride on the first only), then the task
+/// control; the code: the stream's set-up, a DMA per element (its data's word offset at bit
+/// 16), the start (the task control's word offset at bit 16), the end. Returns the words, how
+/// many, and the data size in bytes.
+fn vertex_pds(address: u32, stride: u32, elements: &[Element], task: u32) -> ([u32; VERTEX_PDS_WORDS], usize, u32) {
+    let mut words = [0; VERTEX_PDS_WORDS];
+    let n = elements.len();
+    for (k, e) in elements.iter().enumerate() {
+        let first_stride = if k == 0 { stride } else { 0 };
+        words[4 * k..4 * k + 4].copy_from_slice(&[address + 4 * e.offset, (e.size - 1) | e.register << 8, first_stride, 0]);
+    }
+    words[4 * n..4 * n + 4].copy_from_slice(&[task, 0, 0, 0]);
+    let mut at = 4 * n + 4;
+    words[at] = 0x6780_0072;
+    at += 1;
+    for k in 0..n as u32 {
+        words[at] = 0x2F01_91A3 + (4 * k << 16);
+        at += 1;
+    }
+    words[at] = 0x0300_01F5 | (4 * n as u32) << 16;
+    words[at + 1] = 0xAF00_0000;
+    (words, at + 2, 16 * (n as u32 + 1))
 }
 
 /// Which triangles the MTE drops by their winding as seen on the screen (`glCullFace`,
@@ -1679,7 +1773,13 @@ fn pds_state(secondary: &Buffer, secondary_data: u32, primary: &Buffer, primary_
 fn mesh_stream(alloc: &mut impl Allocator, programs: &Programs, mesh: &Mesh) -> Result<([u32; MESH_STREAM_WORDS], usize), Error> {
     let code = sgx_mem::PLAIN;
     let index_count = mesh.indices.len();
-    if index_count == 0 || !index_count.is_multiple_of(3) || index_count > MAX_INDICES || mesh.indices.iter().any(|&i| i as usize >= mesh.vertices.len()) {
+    let primaries = match (&mesh.layout, &mesh.vertex) {
+        (Some(layout), Some(_)) => layout.check().ok_or(Error::Vertex)?,
+        (Some(_), None) => return Err(Error::Vertex),
+        (None, _) => VERTEX_PRIMARIES,
+    };
+    let vertex_count = mesh.layout.map_or(mesh.vertices.len(), |l| l.count());
+    if index_count == 0 || !index_count.is_multiple_of(3) || index_count > MAX_INDICES || mesh.indices.iter().any(|&i| i as usize >= vertex_count) {
         return Err(Error::Indices);
     }
 
@@ -1714,12 +1814,19 @@ fn mesh_stream(alloc: &mut impl Allocator, programs: &Programs, mesh: &Mesh) -> 
         code,
     )?;
 
-    // The vertices: x, y, z, colour, u, v; 24 bytes each. The indices, 16 bits, two a word.
-    let vertices = alloc.alloc(GENERAL_HEAP, VERTEX_SIZE * mesh.vertices.len() as u32, 16, sgx_mem::PLAIN)?;
-    for (i, v) in mesh.vertices.iter().enumerate() {
-        let words = [v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), v.colour, v.u.to_bits(), v.v.to_bits()];
-        vertices.write_words(VERTEX_SIZE * i as u32, &words);
-    }
+    // The vertices: x, y, z, colour, u, v; 24 bytes each (or the layout's words). The
+    // indices, 16 bits, two a word.
+    let (vertices, stride) = if let Some(layout) = &mesh.layout {
+        let words = &layout.words[..layout.count() * layout.stride as usize];
+        (alloc.alloc_words(GENERAL_HEAP, words, 16, sgx_mem::PLAIN)?, 4 * layout.stride)
+    } else {
+        let vertices = alloc.alloc(GENERAL_HEAP, VERTEX_SIZE * mesh.vertices.len() as u32, 16, sgx_mem::PLAIN)?;
+        for (i, v) in mesh.vertices.iter().enumerate() {
+            let words = [v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), v.colour, v.u.to_bits(), v.v.to_bits()];
+            vertices.write_words(VERTEX_SIZE * i as u32, &words);
+        }
+        (vertices, VERTEX_SIZE)
+    };
     let indices = alloc.alloc(GENERAL_HEAP, (2 * index_count as u32).next_multiple_of(4), 16, sgx_mem::PLAIN)?;
     for (i, pair) in mesh.indices.chunks(2).enumerate() {
         let high = pair.get(1).copied().unwrap_or(0);
@@ -1727,8 +1834,7 @@ fn mesh_stream(alloc: &mut impl Allocator, programs: &Programs, mesh: &Mesh) -> 
     }
 
     // The PDS program that DMAs each vertex (one stream, stride 24, one element of 24 bytes to
-    // attribute 0: its size in words − 1, the stride) and starts the vertex program
-    // (PDSGenerateVertexShaderProgram, run under an emulator). With a transform or a vertex
+    // attribute 0; or the layout's elements) and starts the vertex program ([`vertex_pds`]). With a transform or a vertex
     // program of our own, its temporaries go in the task control word (`(temps + 3) >> 2 << 24`,
     // WritePDSVertexShaderProgramWithVAO), its uniforms in the vertex secondary attributes,
     // loaded by a secondary update in the VDM stream before the primitive block
@@ -1757,12 +1863,10 @@ fn mesh_stream(alloc: &mut impl Allocator, programs: &Programs, mesh: &Mesh) -> 
         sa_update = Some([program.va >> 4 | 0x4000_0000, data_size(data) | 0xE100 | (words.len() as u32 + 3) >> 2]);
     }
     let task = vertex_code(use_code) | (temps + 3) >> 2 << 24;
-    let vertex = alloc.alloc_words(
-        PDS_VERTEX_HEAP,
-        &[vertices.va, VERTEX_PRIMARIES - 1, VERTEX_SIZE, 0, task, 0, 0, 0, 0x6780_0072, 0x2F01_91A3, 0x0304_01F5, 0xAF00_0000],
-        16,
-        code,
-    )?;
+    const WHOLE: [Element; 1] = [Element { offset: 0, size: VERTEX_PRIMARIES, register: 0 }];
+    let elements = mesh.layout.map_or(&WHOLE[..], |l| l.elements);
+    let (words, len, pds_data) = vertex_pds(vertices.va, stride, elements, task);
+    let vertex = alloc.alloc_words(PDS_VERTEX_HEAP, &words[..len], 16, code)?;
 
     let mut stream = [0; MESH_STREAM_WORDS];
     let mut n = 0;
@@ -1781,7 +1885,7 @@ fn mesh_stream(alloc: &mut impl Allocator, programs: &Programs, mesh: &Mesh) -> 
         0x7000_0000,
         0x003F_FFFF,
         vertex.va >> 4 | 0x7000_0000,
-        32 >> 4 | dms_word5(temps, outputs >> 24),
+        pds_data >> 4 | dms_word5(primaries, temps, outputs >> 24),
     ]);
     Ok((stream, n + 8))
 }

@@ -792,6 +792,13 @@ core 1 started in 269 us
   pixels right with the depth test (worst channel error 1; linear on screen would be right in
   3250). MTE control bit 0 culls the triangles clockwise on screen, bit 1 the counterclockwise
   (`Cull`): each culled cube pixel exact against the faces kept. A render 6.5 ms.
+- G3, vertex layouts of our own ([gpu-render.md](docs/gpu-render.md#vertex-layouts-of-our-own-g3)):
+  `Layout` (words, a stride, up to 16 elements each DMAed to a register of its own), the PDS
+  program and the DMS word as `libGLESv2` makes them for any number of elements and
+  primaries (under the emulator). A lit cube: 24 vertices of 8 words (position, a word no
+  element takes, normal, colour; the normal and colour to pa0, the position to pa4), lit in
+  its vertex program (20 instructions): 149 796 of 149 796 pixels right (worst channel error
+  1), none if it were unlit.
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

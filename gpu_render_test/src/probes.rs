@@ -1051,6 +1051,7 @@ pub fn with_meshes<R>(first: usize, n: usize, f: impl FnOnce(&[Mesh]) -> R) -> R
         own: Some(OwnPixel::Probe((first + k) as u8)),
         vertex: None,
         cull: Cull::None,
+        layout: None,
     };
     let mut meshes = [mesh(0); PER_SCENE];
     for (k, slot) in meshes.iter_mut().enumerate().take(n) {

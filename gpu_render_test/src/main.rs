@@ -380,6 +380,8 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
     // The perspective cube's vertex program, compiled (`compiled.rs`).
     let cube_vertex =
         VertexProgram::new(memory, &probes::CUBE_VERTEX_CORE, probes::CUBE_VERTEX_TEMPS).map_err(|_| "cube vertex")?;
+    let lit_vertex =
+        VertexProgram::new(memory, &probes::LIT_VERTEX_CORE, probes::LIT_VERTEX_TEMPS).map_err(|_| "lit vertex")?;
     // Every scene of the tests, packed: they stay for the keys to render again.
     let packed = &mut Packed::new(memory);
     let output = Output::new(packed, &programs, &target, &source_surface, &surface, PIXEL_EVENT).map_err(|_| "output")?;
@@ -396,7 +398,7 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
     let mut cubes = [const { None }; cube::TESTS.len()];
     for (slot, test) in cubes.iter_mut().zip(cube::TESTS.iter()) {
         *slot = Some(
-            cube::with_mesh(test, cube_vertex, |meshes| Scene::new(packed, &programs, &output, meshes))
+            cube::with_mesh(test, cube_vertex, lit_vertex, |meshes| Scene::new(packed, &programs, &output, meshes))
                 .map_err(|_| "cube scene")?,
         );
     }
@@ -440,8 +442,8 @@ cube, {}:", test.name);
 fn compare_cube(gpu: &Gpu, test: &cube::Test) {
     let s = &gpu.surface;
     let begin = Mct::new().micros();
-    let placed = cube::placed();
     let models = cube::models(test);
+    let placed = models.map(|m| cube::placed(test, m.lit));
     // Per model: triangle pixels and those right, the worst error, others and those right,
     // not checked.
     let mut tally = [[0u32; 6]; 2];
@@ -452,7 +454,7 @@ fn compare_cube(gpu: &Gpu, test: &cube::Test) {
             let got = cached(&gpu.destination, offset) & 0x00FF_FFFF;
             let want = cached(&gpu.source, offset) & 0x00FF_FFFF;
             for (m, (model, t)) in models.iter().zip(tally.iter_mut()).enumerate() {
-                match cube::expected(&placed, test.depth, *model, x as f32 + 0.5, y as f32 + 0.5) {
+                match cube::expected(&placed[m], test.depth, *model, x as f32 + 0.5, y as f32 + 0.5) {
                     None => t[5] += 1,
                     Some(Some(colour)) => {
                         t[0] += 1;

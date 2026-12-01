@@ -64,6 +64,9 @@ pub const GPK2: Bank = Bank::at(soc::GPIO_LB_BASE + 0xE0);
 /// GPJ2, "left bottom" +0x40: pin 2 enables the WiFi chip (`GPIO_WLAN_EN`), pin 5 its Bluetooth
 /// half (`GPIO_BT_EN`), `gpio-exynos5410-3g-rev00.h:188,192`.
 pub const GPJ2: Bank = Bank::at(soc::GPIO_LB_BASE + 0x40);
+/// GPJ3, "left bottom" +0x60: pin 7 wakes the Audience ES325 (`board-universal5410-2mic.c`
+/// `gpio_wakeup`).
+pub const GPJ3: Bank = Bank::at(soc::GPIO_LB_BASE + 0x60);
 /// GPJ1, "left bottom" +0x20 (`exynos5410_gpios_LB`): pin 0 is the panel's reset, `GPIO_MLCD_RST`.
 pub const GPJ1: Bank = Bank::at(soc::GPIO_LB_BASE + 0x20);
 

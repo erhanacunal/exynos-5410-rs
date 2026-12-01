@@ -74,13 +74,19 @@ bootloader left it first, then after our own setup) and has keys for each action
      `wm5102_reva_patch`, later ones `wm5102_revb_patch`; the `case 0` has no `break`, so
      every revision gets rev B's, as ours, rev 2, would anyway), the crystal out on `CLKOUT`
      (`PMU_DEBUG`), FLL1 from MCLK1 to `rate × 512` for SYSCLK, AIF1 as master, I2S, 16 bits;
-   - done: I2S0 as slave, polled: a 1 kHz sine to the speaker (SPKOUTL, the codec's own
-     class-D), heard (`drivers::{audss, i2s, wdt}`, `Wm5102::{route_aif1_to_speaker,
-     set_speaker}`, README); I2S0 needs `CON_RSTCLR` before its FIFO works. Open: why
-     `UNDERCLOCKED_STS` stays set;
-   - DMA (I2S0's own IDMA or `pdma`), volume and mute, the headphones (HPOUT1);
-   - later: headset detection and its buttons, the microphones (AIF1 transmit), the Audience
-     ES325 on I2C.
+   - done: I2S0 as slave, polled, and the speaker path (SPKOUTL, the codec's own class-D)
+     (`drivers::{audss, i2s, wdt}`, README); I2S0 needs `CON_RSTCLR` before its FIFO works.
+     Only the codec's tone generator was heard then, not I2S0's sine (see the next step);
+     `UNDERCLOCKED_STS` is the ASRC's, which nothing uses;
+   - done: the Audience ES325, which sits in the data lines between I2S0 and AIF1, booted
+     with Android's firmware and set to pass through (`drivers::es325`; its 1.1 V supply is
+     LDO23, off after SBOOT); then I2S0 fed by its IDMA from the audio subsystem's RAM, heard
+     from the speaker, volume and mute while it plays, the headphones (HPOUT1) heard
+     (`I2s::start_idma`, `Wm5102::{route_aif1, set_output, set_volume, set_mute}`, README).
+     Open: on the headphones both channels reach both ears equally (the headset's ground
+     return open): try another headset, find what grounds the jack under Android;
+   - later: headset detection and its buttons, the microphones (AIF1 transmit), the ES325's
+     own processing.
 
 ## Graphics: 2D first, the GPU as a research track
 

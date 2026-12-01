@@ -86,6 +86,10 @@ pub const GPIO_RT_BASE: usize = 0x1340_0000;
 pub const GPIO_LB_BASE: usize = 0x1400_0000;
 /// GPIO block of the C2C pins. `map.h:235` `EXYNOS5410_PA_GPIO_C2C`.
 pub const GPIO_C2C_BASE: usize = 0x10D1_0000;
+/// The audio subsystem's internal RAM, the SRP DSP's memory and I2S0's IDMA buffer
+/// (`clock-audss.c` `EXYNOS_PA_AUDSS_INTMEM`; `dev-audio.c` puts the IDMA buffer at +4,
+/// `idma.h` lets it grow to 160 KiB). Mapped as Device: 32-bit accesses.
+pub const AUDSS_RAM_BASE: usize = 0x0300_0000;
 /// The audio subsystem's clock controller (`ASS_CLK_SRC`, `_DIV`, `_GATE`). `map.h`
 /// `EXYNOS_PA_AUDSS`.
 pub const AUDSS_BASE: usize = 0x0381_0000;

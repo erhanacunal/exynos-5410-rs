@@ -53,9 +53,12 @@ const TRANS_HELD: u32 = 0x2_0000;
 /// `CLKGATE_IP_PERIC` (CMU + 0x10950): HS-I2C0-3 are bits 10-13 (`clock-exynos5410.c:2361`).
 const CLKGATE_IP_PERIC: usize = soc::CMU_BASE + 0x1_0950;
 
-/// How long one message may take, in microseconds: the kernel's `nak_timeout` is a jiffy
-/// count of the same order.
+/// How long one message may take, in microseconds, besides [`TIMEOUT_PER_BYTE_US`] for each
+/// byte: the kernel's `nak_timeout` is a jiffy count of the same order.
 const TIMEOUT_US: u64 = 20_000;
+/// A byte takes 22.5 us at 400 kHz; long messages (the ES325's firmware goes in 1 KiB writes)
+/// get this much more time a byte.
+const TIMEOUT_PER_BYTE_US: u64 = 30;
 
 /// Bus speed [`Hsi2c::reset`] sets up again when [`Hsi2c::init`] was never called.
 pub const DEFAULT_SPEED_HZ: u32 = 400_000;
@@ -133,17 +136,22 @@ impl Hsi2c {
         mmio::read(CLKGATE_IP_PERIC) & (1 << (10 + self.index)) != 0
     }
 
-    /// Sets the pins (channel 1: GPA2(2) and GPA2(3), function 3, pull-up, as
-    /// `exynos5_hs_i2c1_cfg_gpio` does on the 5410), opens the clock gate, makes the channel an
+    /// Sets the pins (channel 0: GPA2(0) and GPA2(1), the Audience ES325's bus; channel 1:
+    /// GPA2(2) and GPA2(3), the PMIC's; function 3, pull-up, as `exynos5_hs_i2c0_cfg_gpio` and
+    /// `exynos5_hs_i2c1_cfg_gpio` do on the 5410), opens the clock gate, makes the channel an
     /// I2C master and programs fast-mode timing for `speed` Hz from [`clock::aclk_66_hz`], as
-    /// `exynos5_i2c_init` does. The vendor kernel runs the PMIC's bus at 400 kHz.
+    /// `exynos5_i2c_init` does. The vendor kernel runs both buses at 400 kHz.
     ///
     /// # Panics
     ///
-    /// On a channel other than 1, whose pins this crate does not know yet.
+    /// On channels 2 and 3, whose pins this crate does not know yet.
     pub fn init(&self, speed: u32) {
-        assert!(self.index == 1, "only HS-I2C1's pins are known");
-        for n in [2, 3] {
+        let pins = match self.index {
+            0 => [0, 1],
+            1 => [2, 3],
+            _ => panic!("only HS-I2C0's and HS-I2C1's pins are known"),
+        };
+        for n in pins {
             gpio::GPA2.pin(n).set_function(3, Pull::Up);
         }
         mmio::modify(CLKGATE_IP_PERIC, 0, 1 << (10 + self.index));
@@ -210,7 +218,8 @@ impl Hsi2c {
     }
 
     fn fail(&self) -> Error {
-        let error = Error::Timeout { trans_status: self.read_reg(TRANS_STATUS), fifo_status: self.read_reg(FIFO_STATUS) };
+        let error =
+            Error::Timeout { trans_status: self.read_reg(TRANS_STATUS), fifo_status: self.read_reg(FIFO_STATUS) };
         self.reset();
         error
     }
@@ -219,9 +228,10 @@ impl Hsi2c {
         self.begin(address, bytes.len(), false, stop)?;
         let mct = Mct::new();
         let begin = mct.micros();
+        let timeout = TIMEOUT_US + TIMEOUT_PER_BYTE_US * bytes.len() as u64;
         let mut sent = 0;
         while sent < bytes.len() {
-            if mct.micros() - begin > TIMEOUT_US {
+            if mct.micros() - begin > timeout {
                 return Err(self.fail());
             }
             if self.read_reg(FIFO_STATUS) & 0x7F < 64 {
@@ -235,7 +245,7 @@ impl Hsi2c {
             if fifo == FIFO_EMPTY && (trans == 0 || (!stop && trans == TRANS_HELD)) {
                 return Ok(());
             }
-            if mct.micros() - begin > TIMEOUT_US {
+            if mct.micros() - begin > timeout {
                 return Err(self.fail());
             }
         }
@@ -245,12 +255,13 @@ impl Hsi2c {
         self.begin(address, buffer.len(), true, true)?;
         let mct = Mct::new();
         let begin = mct.micros();
+        let timeout = TIMEOUT_US + TIMEOUT_PER_BYTE_US * buffer.len() as u64;
         let mut received = 0;
         while received < buffer.len() {
             if self.read_reg(FIFO_STATUS) & RX_FIFO_EMPTY == 0 {
                 buffer[received] = self.read_reg(RX_DATA) as u8;
                 received += 1;
-            } else if mct.micros() - begin > TIMEOUT_US {
+            } else if mct.micros() - begin > timeout {
                 return Err(self.fail());
             }
         }

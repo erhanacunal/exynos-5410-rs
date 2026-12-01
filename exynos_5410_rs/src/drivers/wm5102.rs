@@ -390,57 +390,102 @@ impl Wm5102 {
         self.update(REG_AIF1_RX_PIN_CTRL, AIF1_LRCLK_FRC, bit(AIF1_LRCLK_FRC))
     }
 
-    /// AIF1's receive channels 1 and 2 into the speaker's mixer (`SPKOUTL Input 1` = AIF1RX1,
-    /// `Input 2` = AIF1RX2, each at `mix_db` dB, -32 to +12), the channels on. The speaker is
-    /// mono: left and right are summed.
-    pub fn route_aif1_to_speaker(&self, mix_db: i8) -> Result<(), Error> {
+    /// AIF1's receive channels 1 and 2 (left and right) into `output`'s mixers at `mix_db` dB
+    /// (-32 to +12), the channels on. The headphones take left to HPOUT1L and right to HPOUT1R
+    /// (`HPOUT1L Input 1`, `HPOUT1R Input 1`); the speaker is mono and takes both
+    /// (`SPKOUTL Input 1` and `2`), summed.
+    pub fn route_aif1(&self, output: Output, mix_db: i8) -> Result<(), Error> {
         let volume = mixer_volume(mix_db);
-        self.write(REG_OUT4LMIX_INPUT_1_SOURCE, MIXER_SOURCE_AIF1RX1)?;
-        self.write(REG_OUT4LMIX_INPUT_1_SOURCE + 1, volume)?;
-        self.write(REG_OUT4LMIX_INPUT_1_SOURCE + 2, MIXER_SOURCE_AIF1RX1 + 1)?;
-        self.write(REG_OUT4LMIX_INPUT_1_SOURCE + 3, volume)?;
+        match output {
+            Output::Headphones => {
+                self.write(REG_OUT1LMIX_INPUT_1_SOURCE, MIXER_SOURCE_AIF1RX1)?;
+                self.write(REG_OUT1LMIX_INPUT_1_SOURCE + 1, volume)?;
+                self.write(REG_OUT1RMIX_INPUT_1_SOURCE, MIXER_SOURCE_AIF1RX1 + 1)?;
+                self.write(REG_OUT1RMIX_INPUT_1_SOURCE + 1, volume)?;
+            }
+            Output::Speaker => {
+                self.write(REG_OUT4LMIX_INPUT_1_SOURCE, MIXER_SOURCE_AIF1RX1)?;
+                self.write(REG_OUT4LMIX_INPUT_1_SOURCE + 1, volume)?;
+                self.write(REG_OUT4LMIX_INPUT_1_SOURCE + 2, MIXER_SOURCE_AIF1RX1 + 1)?;
+                self.write(REG_OUT4LMIX_INPUT_1_SOURCE + 3, volume)?;
+            }
+        }
         self.update(REG_AIF1_RX_ENABLES, AIF1RX1_ENA | AIF1RX2_ENA, AIF1RX1_ENA | AIF1RX2_ENA)
     }
 
-    /// The speaker output, OUT4L (SPKOUTL), on or off: `arizona_spk_ev`, which refuses while
-    /// the thermal shutdown status is set. On, its digital volume is set to `volume` and
-    /// unmuted; off, it is muted first.
-    pub fn set_speaker(&self, on: bool, volume: DigitalVolume) -> Result<(), Error> {
+    /// `output` on, at `volume`, unmuted; or muted and off.
+    ///
+    /// The speaker: `arizona_spk_ev`, which refuses while the thermal shutdown status is set.
+    /// The headphones: `arizona_hp_ev` and `arizona_out_ev`, 17 ms for the output stage to
+    /// settle after the enable.
+    pub fn set_output(&self, output: Output, on: bool, volume: DigitalVolume) -> Result<(), Error> {
         if on {
-            let status = self.read(REG_INTERRUPT_RAW_STATUS_3)?;
-            if status & SPK_SHUTDOWN != 0 {
-                return Err(Error::SpeakerShutdown(status));
+            if output == Output::Speaker {
+                let status = self.read(REG_INTERRUPT_RAW_STATUS_3)?;
+                if status & SPK_SHUTDOWN != 0 {
+                    return Err(Error::SpeakerShutdown(status));
+                }
             }
-            self.update(REG_OUTPUT_ENABLES_1, OUT4L_ENA, OUT4L_ENA)?;
-            self.set_speaker_volume(volume)
+            self.update(REG_OUTPUT_ENABLES_1, output.enables(), output.enables())?;
+            if output == Output::Headphones {
+                Mct::new().delay_us(HP_SETTLE_US);
+            }
+            self.set_volume(output, volume)?;
+            self.set_mute(output, false)
         } else {
-            self.write(REG_DAC_DIGITAL_VOLUME_4L, DIGITAL_VU | OUT_MUTE | volume.code())?;
-            self.update(REG_OUTPUT_ENABLES_1, OUT4L_ENA, 0)
+            self.set_mute(output, true)?;
+            self.update(REG_OUTPUT_ENABLES_1, output.enables(), 0)
         }
     }
 
-    /// The speaker's digital volume, unmuted (`Speaker Digital Volume`, latched by the update
-    /// bit).
-    pub fn set_speaker_volume(&self, volume: DigitalVolume) -> Result<(), Error> {
-        self.write(REG_DAC_DIGITAL_VOLUME_4L, DIGITAL_VU | volume.code())
+    /// `output`'s digital volume (`Speaker Digital Volume`, `HPOUT1 Digital Volume`), its mute
+    /// left as it is. Both channels of the headphones are written, the update bit with the
+    /// second, so they change together.
+    pub fn set_volume(&self, output: Output, volume: DigitalVolume) -> Result<(), Error> {
+        let regs = output.volume_registers();
+        let last = regs.len() - 1;
+        for (n, &reg) in regs.iter().enumerate() {
+            let vu = if n == last { DIGITAL_VU } else { 0 };
+            self.update(reg, DIGITAL_VU | OUT_VOLUME_MASK, vu | volume.code())?;
+        }
+        Ok(())
     }
 
-    /// The speaker path's registers, as read: output enables (0x400), OUT4L's path and volume
-    /// (0x428, 0x429), its mixer (0x6B0-0x6B3), AIF1's receive enables (0x51A), raw status 3.
-    pub fn speaker(&self) -> Result<[u16; 9], Error> {
-        let mut mixer = [0; 4];
-        self.read_many(REG_OUT4LMIX_INPUT_1_SOURCE, &mut mixer)?;
-        Ok([
-            self.read(REG_OUTPUT_ENABLES_1)?,
-            self.read(REG_DAC_DIGITAL_VOLUME_4L - 1)?,
-            self.read(REG_DAC_DIGITAL_VOLUME_4L)?,
-            mixer[0],
-            mixer[1],
-            mixer[2],
-            mixer[3],
-            self.read(REG_AIF1_RX_ENABLES)?,
-            self.read(REG_INTERRUPT_RAW_STATUS_3)?,
-        ])
+    /// `output` muted or not (`Speaker Digital Switch`, `HPOUT1 Digital Switch`), its volume
+    /// left as it is.
+    pub fn set_mute(&self, output: Output, mute: bool) -> Result<(), Error> {
+        let regs = output.volume_registers();
+        let last = regs.len() - 1;
+        for (n, &reg) in regs.iter().enumerate() {
+            let vu = if n == last { DIGITAL_VU } else { 0 };
+            self.update(reg, DIGITAL_VU | OUT_MUTE, vu | if mute { OUT_MUTE } else { 0 })?;
+        }
+        Ok(())
+    }
+
+    /// `output`'s registers, as read: output enables (0x400), its digital volumes (one or two),
+    /// its mixers' first two inputs (source, volume, source, volume; the headphones' left then
+    /// right), AIF1's receive enables (0x51A), raw status 3.
+    pub fn output_registers(&self, output: Output) -> Result<OutputRegisters, Error> {
+        let mut volumes = [0; 2];
+        for (value, &reg) in volumes.iter_mut().zip(output.volume_registers()) {
+            *value = self.read(reg)?;
+        }
+        let mut mixers = [0; 8];
+        match output {
+            Output::Headphones => {
+                self.read_many(REG_OUT1LMIX_INPUT_1_SOURCE, &mut mixers[..4])?;
+                self.read_many(REG_OUT1RMIX_INPUT_1_SOURCE, &mut mixers[4..])?;
+            }
+            Output::Speaker => self.read_many(REG_OUT4LMIX_INPUT_1_SOURCE, &mut mixers[..4])?,
+        }
+        Ok(OutputRegisters {
+            enables: self.read(REG_OUTPUT_ENABLES_1)?,
+            volumes,
+            mixers,
+            aif1_rx_enables: self.read(REG_AIF1_RX_ENABLES)?,
+            raw_status_3: self.read(REG_INTERRUPT_RAW_STATUS_3)?,
+        })
     }
 
     /// The clocking registers and status, as read.
@@ -788,9 +833,62 @@ const FLL1_CLOCK_OK: u16 = 0x0001;
 const SPK_SHUTDOWN: u16 = 0x4000;
 const REG_OUTPUT_ENABLES_1: u32 = 0x400;
 const OUT4L_ENA: u16 = 0x0080;
+/// `ARIZONA_OUT1L_ENA`, `ARIZONA_OUT1R_ENA`.
+const OUT1L_ENA: u16 = 0x0002;
+const OUT1R_ENA: u16 = 0x0001;
+const REG_DAC_DIGITAL_VOLUME_1L: u32 = 0x411;
+const REG_DAC_DIGITAL_VOLUME_1R: u32 = 0x415;
 const REG_DAC_DIGITAL_VOLUME_4L: u32 = 0x429;
 /// `ARIZONA_OUT4L_MUTE`, and the other outputs' alike.
 const OUT_MUTE: u16 = 0x0100;
+/// `ARIZONA_OUT4L_VOL_MASK`, and the other outputs' alike.
+const OUT_VOLUME_MASK: u16 = 0x00FF;
+/// `ARIZONA_OUT1LMIX_INPUT_1_SOURCE`, `ARIZONA_OUT1RMIX_INPUT_1_SOURCE`.
+const REG_OUT1LMIX_INPUT_1_SOURCE: u32 = 0x680;
+const REG_OUT1RMIX_INPUT_1_SOURCE: u32 = 0x688;
+/// `arizona_out_ev`: `msleep(17)` after OUT1-3 come on.
+const HP_SETTLE_US: u64 = 17_000;
+
+/// One of the codec's outputs the phone uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    /// HPOUT1 (OUT1L and OUT1R), the headset jack.
+    Headphones,
+    /// SPKOUTL (OUT4L), the codec's class-D amplifier on the bottom speaker.
+    Speaker,
+}
+
+impl Output {
+    fn enables(self) -> u16 {
+        match self {
+            Self::Headphones => OUT1L_ENA | OUT1R_ENA,
+            Self::Speaker => OUT4L_ENA,
+        }
+    }
+
+    fn volume_registers(self) -> &'static [u32] {
+        match self {
+            Self::Headphones => &[REG_DAC_DIGITAL_VOLUME_1L, REG_DAC_DIGITAL_VOLUME_1R],
+            Self::Speaker => &[REG_DAC_DIGITAL_VOLUME_4L],
+        }
+    }
+}
+
+/// An output's registers as read, [`Wm5102::output_registers`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutputRegisters {
+    /// `OUTPUT_ENABLES_1` (0x400).
+    pub enables: u16,
+    /// The digital volumes: the speaker's in the first, the headphones' left and right.
+    pub volumes: [u16; 2],
+    /// The mixers' first two inputs, source then volume: the speaker's in the first four, the
+    /// headphones' left in the first four, right in the last.
+    pub mixers: [u16; 8],
+    /// `AIF1_RX_ENABLES` (0x51A).
+    pub aif1_rx_enables: u16,
+    /// Raw status 3 (0xD21), with the speaker's thermal bits and `UNDERCLOCKED_STS`.
+    pub raw_status_3: u16,
+}
 /// `ARIZONA_OUT4LMIX_INPUT_1_SOURCE`; input 1's volume follows, then input 2's source and
 /// volume.
 const REG_OUT4LMIX_INPUT_1_SOURCE: u32 = 0x6B0;

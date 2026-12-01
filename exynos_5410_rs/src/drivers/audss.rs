@@ -86,6 +86,11 @@ pub fn power() -> Power {
     }
 }
 
+/// Releases the audio pads (GPZ) from retention, as `exynos_pd_power` does after power-on.
+pub fn release_pads() {
+    mmio::write(PAD_RET_MAUDIO_OPTION, PAD_RET_RELEASE);
+}
+
 /// Switches the power domain on or off and waits for its status. Returns the state after, or
 /// as it was when the wait gave up.
 pub fn set_power(on: bool) -> Result<Power, Power> {

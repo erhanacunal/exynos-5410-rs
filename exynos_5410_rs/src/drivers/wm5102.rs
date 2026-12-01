@@ -18,11 +18,33 @@
 //! The codec's core supply, DCVDD, comes from its own LDO1, which `LDOENA` switches on
 //! (`arizona-ldo1.c`). [`Wm5102::power_up`] does what `arizona_dev_init` does with these
 //! board's pins: `/RESET` low, DCVDD on, `/RESET` high, 1 ms, then the ID and revision, then
-//! waits for the boot to finish (`BOOT_DONE_STS`, up to 5 ms) and acknowledges it.
+//! waits for the boot to finish (`BOOT_DONE_STS`, up to 5 ms) and acknowledges it, unless
+//! register 0x19 says it was booted and patched before.
+//!
+//! # Boot
+//!
+//! [`Wm5102::boot`] does the rest of `arizona_dev_init` and the codec's probe (`wm5102_probe`)
+//! as this board sets them: the revision's register patch (`wm5102_patch`; its `case 0` falls
+//! through, so every revision takes rev B's) and the board's output power patch
+//! (`wm5102t_output_pwr` = 4), the hardware patch (`arizona_apply_hardware_patch`: SYSCLK from
+//! FLL1 free-running while the write sequencer runs its sequence at 160), FLL1 and FLL2 out of
+//! free-running (`arizona_init_fll`), the 32 kHz clock from MCLK2 (the chip's default,
+//! `clk32k_src` unset), sample rates 2 and 3 at 8 and 16 kHz, and the DAC volumes' update bits.
+//!
+//! # Clocks
+//!
+//! The board gives the codec MCLK1, the SoC's crystal on `CLKOUT` ([`enable_mclk`]).
+//! [`Wm5102::start_sysclk`] is `adonisuniv_set_media_clocking`: FLL1 from MCLK1 to 512 times the
+//! sample rate (`arizona_set_fll` with no REFCLK; [`FllConfig`] is `arizona_calc_fll`), SYSCLK
+//! from FLL1 at that rate (`arizona_set_sysclk`), on. [`Wm5102::set_aif1`] is what
+//! `adonisuniv_aif1_hw_params` asks for media: AIF1 clock master (BCLK and LRCLK out), I2S
+//! (`arizona_set_fmt`), the rate, word length and BCLK (`arizona_hw_params`).
 
 use crate::drivers::gpio::{self, Pin, Pull};
 use crate::drivers::mct::Mct;
+use crate::drivers::pmu;
 use crate::drivers::spi::{self, Spi};
+use crate::{mmio, soc};
 
 /// `ARIZONA_SOFTWARE_RESET`: reads the device ID.
 pub const REG_SOFTWARE_RESET: u32 = 0x00;
@@ -34,6 +56,8 @@ pub const REG_INTERRUPT_STATUS_5: u32 = 0xD04;
 pub const REG_INTERRUPT_RAW_STATUS_5: u32 = 0xD23;
 /// `ARIZONA_BOOT_DONE_STS` in both.
 pub const BOOT_DONE: u16 = 1 << 8;
+/// Register 0x19: bit 0 set by the patch ([`Wm5102::boot`]) and kept through `/RESET`.
+const REG_BOOT_MARK: u32 = 0x19;
 /// What [`REG_SOFTWARE_RESET`] reads on a WM5102.
 pub const DEVICE_ID: u16 = 0x5102;
 
@@ -57,6 +81,15 @@ pub enum Error {
     WrongId(u16),
     /// `BOOT_DONE_STS` did not come up; the raw status read last.
     BootTimeout(u16),
+    /// A register did not reach the value awaited in time.
+    PollTimeout {
+        /// The register.
+        reg: u32,
+        /// Its value, read last.
+        value: u16,
+    },
+    /// No FLL, SYSCLK or AIF setting gives this rate.
+    UnsupportedRate(u32),
 }
 
 impl From<spi::Error> for Error {
@@ -72,7 +105,8 @@ pub struct Info {
     pub bus_hz: u32,
     /// [`REG_DEVICE_REVISION`], bits 0-7: 0 is rev A, 1 rev B and so on.
     pub revision: u8,
-    /// Polls until `BOOT_DONE_STS`, 1 ms apart.
+    /// Polls until `BOOT_DONE_STS`, 1 ms apart; 0 if it was not awaited (register 0x19 bit 0
+    /// set: the codec booted and was patched before).
     pub boot_polls: u32,
 }
 
@@ -140,6 +174,11 @@ impl Wm5102 {
         }
         let revision = self.read(REG_DEVICE_REVISION)? as u8;
 
+        // `arizona_dev_init`: on a WM5102 whose register 0x19 still has bit 0 (the patch sets
+        // it, and it outlives `/RESET`), the boot is not signalled again: no wait.
+        if self.read(REG_BOOT_MARK)? & 1 != 0 {
+            return Ok(Info { bus_hz, revision, boot_polls: 0 });
+        }
         let mut raw = 0;
         for poll in 1..=BOOT_POLLS {
             raw = self.read(REG_INTERRUPT_RAW_STATUS_5)?;
@@ -178,4 +217,506 @@ impl Wm5102 {
         }
         Ok(())
     }
+
+    /// Sets the bits of `mask` in register `reg` to those of `value`.
+    pub fn update(&self, reg: u32, mask: u16, value: u16) -> Result<(), Error> {
+        let old = self.read(reg)?;
+        let new = (old & !mask) | (value & mask);
+        if new != old {
+            self.write(reg, new)?;
+        }
+        Ok(())
+    }
+
+    /// Reads `reg` up to `polls` times, 1 ms apart, until its bits in `mask` equal `target`.
+    /// Returns how many reads it took.
+    fn poll(&self, reg: u32, mask: u16, target: u16, polls: u32) -> Result<u32, Error> {
+        let mct = Mct::new();
+        let mut value = 0;
+        for poll in 1..=polls {
+            value = self.read(reg)?;
+            if value & mask == target {
+                return Ok(poll);
+            }
+            mct.delay_ms(1);
+        }
+        Err(Error::PollTimeout { reg, value })
+    }
+
+    /// The rest of the codec's set-up after [`Wm5102::power_up`]; see the module's "Boot".
+    pub fn boot(&self) -> Result<BootInfo, Error> {
+        for &(reg, value) in PATCH_REV_B.iter().chain(PATCH_OUTPUT_POWER_4.iter()) {
+            self.write(reg, value)?;
+        }
+
+        // `arizona_apply_hardware_patch`: the FLL and SYSCLK settings put back whatever happens.
+        let fll = self.read(REG_FLL1_CONTROL_1)?;
+        let sysclk = self.read(REG_SYSTEM_CLOCK_1)?;
+        self.write(REG_FLL1_CONTROL_1, FLL1_ENA | FLL1_FREERUN)?;
+        let fll_polls = self.poll(REG_INTERRUPT_RAW_STATUS_5, FLL1_CLOCK_OK, FLL1_CLOCK_OK, 25);
+        let sequencer_polls = match fll_polls {
+            Ok(_) => {
+                self.write(REG_SYSTEM_CLOCK_1, HARDWARE_PATCH_SYSCLK)?;
+                self.write(REG_WRITE_SEQUENCER_CTRL_0, WSEQ_ENA | WSEQ_START | HARDWARE_PATCH_SEQUENCE)?;
+                let done = self.poll(REG_WRITE_SEQUENCER_CTRL_1, WSEQ_BUSY, 0, 5);
+                if done.is_err() {
+                    self.write(REG_WRITE_SEQUENCER_CTRL_0, WSEQ_ABORT)?;
+                }
+                self.write(REG_SYSTEM_CLOCK_1, sysclk)?;
+                done
+            }
+            Err(error) => Err(error),
+        };
+        self.write(REG_FLL1_CONTROL_1, fll)?;
+        let fll_polls = fll_polls?;
+        let sequencer_polls = sequencer_polls?;
+
+        // `arizona_init_fll` for FLL1 and FLL2.
+        self.update(REG_FLL1_CONTROL_1, FLL1_FREERUN, 0)?;
+        self.update(REG_FLL2_CONTROL_1, FLL1_FREERUN, 0)?;
+        // The 32 kHz clock from MCLK2 (`ARIZONA_32KZ_MCLK2` - 1), on (`arizona_clk32k_enable`).
+        self.update(REG_CLOCK_32K_1, CLK_32K_SRC_MASK, 1)?;
+        self.update(REG_CLOCK_32K_1, CLK_32K_ENA, CLK_32K_ENA)?;
+        // `wm5102_probe`: "SR2 fixed at 8kHz, SR3 fixed at 16kHz", "Latch volume update bits".
+        self.update(REG_SAMPLE_RATE_2, SAMPLE_RATE_MASK, 0x11)?;
+        self.update(REG_SAMPLE_RATE_3, SAMPLE_RATE_MASK, 0x12)?;
+        for &reg in DAC_DIGITAL_VOLUMES.iter() {
+            self.update(reg, DIGITAL_VU, DIGITAL_VU)?;
+        }
+        Ok(BootInfo { fll_polls, sequencer_polls, sequencer_ctrl_1: self.read(REG_WRITE_SEQUENCER_CTRL_1)? })
+    }
+
+    /// FLL1 from MCLK1 ([`MCLK1_HZ`]) to 512 times `rate`, then SYSCLK from it, on; waits for
+    /// FLL1's clock to be good (up to 250 ms, as `arizona_enable_fll`). Returns the FLL1 setting
+    /// and how many reads, 1 ms apart, the clock took.
+    pub fn start_sysclk(&self, rate: u32) -> Result<(FllConfig, u32), Error> {
+        let fs = if rate >= 192_000 { 256 } else { 512 };
+        let sysclk_hz = rate * fs;
+        let config = FllConfig::new(MCLK1_HZ, sysclk_hz).ok_or(Error::UnsupportedRate(sysclk_hz))?;
+        let freq = sysclk_freq(sysclk_hz).ok_or(Error::UnsupportedRate(sysclk_hz))?;
+
+        // Off first, SYSCLK then FLL1 (`adonisuniv_stop_sysclk`).
+        self.update(REG_SYSTEM_CLOCK_1, SYSCLK_ENA, 0)?;
+        self.update(REG_FLL1_CONTROL_1, FLL1_ENA, 0)?;
+
+        // `arizona_enable_fll` given a SYNCCLK only: its setting goes into REFCLK's registers
+        // (`arizona_apply_fll`), the synchroniser off, its bandwidth bit set.
+        self.update(REG_FLL1_CONTROL_5, FLL1_OUTDIV_MASK, (config.outdiv as u16) << 1)?;
+        self.update(REG_FLL1_CONTROL_3, 0xFFFF, config.theta as u16)?;
+        self.update(REG_FLL1_CONTROL_4, 0xFFFF, config.lambda as u16)?;
+        self.update(REG_FLL1_CONTROL_5, FLL1_FRATIO_MASK, (config.fratio as u16) << 8)?;
+        self.update(
+            REG_FLL1_CONTROL_6,
+            FLL1_CLK_REF_DIV_MASK | FLL1_CLK_REF_SRC_MASK,
+            (config.refdiv as u16) << 6 | CLK_SRC_MCLK1,
+        )?;
+        self.update(REG_FLL1_CONTROL_7, FLL1_GAIN_MASK, (config.gain as u16) << 2)?;
+        self.update(REG_FLL1_CONTROL_2, FLL1_CTRL_UPD | FLL1_N_MASK, FLL1_CTRL_UPD | config.n as u16)?;
+        self.update(REG_FLL1_SYNCHRONISER_1, FLL1_SYNC_ENA, 0)?;
+        self.update(REG_FLL1_SYNCHRONISER_7, FLL1_SYNC_BW, FLL1_SYNC_BW)?;
+        self.update(REG_FLL1_CONTROL_1, FLL1_ENA, FLL1_ENA)?;
+        let polls = self.poll(REG_INTERRUPT_RAW_STATUS_5, FLL1_CLOCK_OK, FLL1_CLOCK_OK, 250)?;
+
+        // `arizona_set_sysclk`; sample rate 1 as `arizona_hw_params_rate` sets it, which Linux
+        // does before the "SYSCLK" supply widget sets the enable bit.
+        let frac = if sysclk_hz % 6_144_000 != 0 { SYSCLK_FRAC } else { 0 };
+        self.update(
+            REG_SYSTEM_CLOCK_1,
+            SYSCLK_FRAC | SYSCLK_FREQ_MASK | SYSCLK_SRC_MASK,
+            frac | freq << 8 | CLK_SRC_FLL1,
+        )?;
+        self.update(REG_SAMPLE_RATE_1, SAMPLE_RATE_MASK, sample_rate_index(rate)?)?;
+        self.update(REG_SYSTEM_CLOCK_1, SYSCLK_ENA, SYSCLK_ENA)?;
+        Ok((config, polls))
+    }
+
+    /// SYSCLK off, then FLL1.
+    pub fn stop_sysclk(&self) -> Result<(), Error> {
+        self.update(REG_SYSTEM_CLOCK_1, SYSCLK_ENA, 0)?;
+        self.update(REG_FLL1_CONTROL_1, FLL1_ENA, 0)
+    }
+
+    /// AIF1 as clock master in I2S, `rate` frames per second of two `bits`-bit slots, from
+    /// SYSCLK: `arizona_set_fmt` (I2S, BCLK and LRCLK masters, not inverted) and
+    /// `arizona_hw_params`. Its channels are left as they were. Returns the BCLK rate.
+    pub fn set_aif1(&self, rate: u32, bits: u16) -> Result<u32, Error> {
+        let sample_rate = sample_rate_index(rate)?;
+        let rates = if rate % 4000 != 0 { &BCLK_RATES_44K1 } else { &BCLK_RATES_48K };
+        let target = rate * 2 * u32::from(bits);
+        let bclk = rates.iter().position(|&r| r >= target && r % rate == 0).ok_or(Error::UnsupportedRate(rate))?;
+        let lrclk = rates[bclk] / rate;
+
+        // `arizona_set_fmt`.
+        self.update(REG_AIF1_BCLK_CTRL, AIF1_BCLK_INV | AIF1_BCLK_MSTR, AIF1_BCLK_MSTR)?;
+        self.update(REG_AIF1_TX_PIN_CTRL, AIF1_LRCLK_INV | AIF1_LRCLK_MSTR, AIF1_LRCLK_MSTR)?;
+        self.update(REG_AIF1_RX_PIN_CTRL, AIF1_LRCLK_INV | AIF1_LRCLK_MSTR, AIF1_LRCLK_MSTR)?;
+        self.update(REG_AIF1_FORMAT, AIF1_FMT_MASK, AIF1_FMT_I2S)?;
+
+        // `arizona_hw_params`, the channels off meanwhile.
+        let tx = self.read(REG_AIF1_TX_ENABLES)?;
+        let rx = self.read(REG_AIF1_RX_ENABLES)?;
+        self.update(REG_AIF1_TX_ENABLES, 0xFF, 0)?;
+        self.update(REG_AIF1_RX_ENABLES, 0xFF, 0)?;
+        // `arizona_wm5102_set_dac_comp` below 176.4 kHz, then `arizona_hw_params_rate`.
+        self.write(REG_TEST_KEY, 0x3)?;
+        self.write(REG_DAC_COMP_2, 0)?;
+        self.write(REG_TEST_KEY, 0x0)?;
+        self.update(REG_SAMPLE_RATE_1, SAMPLE_RATE_MASK, sample_rate)?;
+        self.update(REG_AIF1_RATE_CTRL, AIF1_RATE_MASK, 0)?;
+        self.update(REG_AIF1_BCLK_CTRL, AIF1_BCLK_FREQ_MASK, bclk as u16)?;
+        self.update(REG_AIF1_TX_BCLK_RATE, AIF1_BCPF_MASK, lrclk as u16)?;
+        self.update(REG_AIF1_RX_BCLK_RATE, AIF1_BCPF_MASK, lrclk as u16)?;
+        let frame = bits << 8 | bits;
+        self.update(REG_AIF1_FRAME_CTRL_1, AIF1_WL_MASK | AIF1_SLOT_LEN_MASK, frame)?;
+        self.update(REG_AIF1_FRAME_CTRL_2, AIF1_WL_MASK | AIF1_SLOT_LEN_MASK, frame)?;
+        self.update(REG_AIF1_TX_ENABLES, 0xFF, tx)?;
+        self.update(REG_AIF1_RX_ENABLES, 0xFF, rx)?;
+        Ok(rates[bclk])
+    }
+
+    /// Makes AIF1 drive BCLK and LRCLK while none of its channels is on (`AIF1_BCLK_FRC`,
+    /// `AIF1TX_LRCLK_FRC`, `AIF1RX_LRCLK_FRC`), or only while one is.
+    pub fn force_aif1_clocks(&self, on: bool) -> Result<(), Error> {
+        let bit = |bit: u16| if on { bit } else { 0 };
+        self.update(REG_AIF1_BCLK_CTRL, AIF1_BCLK_FRC, bit(AIF1_BCLK_FRC))?;
+        self.update(REG_AIF1_TX_PIN_CTRL, AIF1_LRCLK_FRC, bit(AIF1_LRCLK_FRC))?;
+        self.update(REG_AIF1_RX_PIN_CTRL, AIF1_LRCLK_FRC, bit(AIF1_LRCLK_FRC))
+    }
+
+    /// The clocking registers and status, as read.
+    pub fn clocks(&self) -> Result<Clocks, Error> {
+        let mut fll1 = [0; 7];
+        self.read_many(REG_FLL1_CONTROL_1, &mut fll1[..6])?;
+        fll1[6] = self.read(REG_FLL1_CONTROL_7)?;
+        let mut aif1 = [0; 9];
+        self.read_many(REG_AIF1_BCLK_CTRL, &mut aif1)?;
+        Ok(Clocks {
+            clock_32k: self.read(REG_CLOCK_32K_1)?,
+            system_clock: self.read(REG_SYSTEM_CLOCK_1)?,
+            sample_rate_1: self.read(REG_SAMPLE_RATE_1)?,
+            sample_rate_1_status: self.read(REG_SAMPLE_RATE_1_STATUS)?,
+            fll1,
+            aif1,
+            raw_status_3: self.read(REG_INTERRUPT_RAW_STATUS_3)?,
+            raw_status_5: self.read(REG_INTERRUPT_RAW_STATUS_5)?,
+        })
+    }
 }
+
+/// What [`Wm5102::boot`] saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootInfo {
+    /// Reads, 1 ms apart, until FLL1 free-running gave a good clock.
+    pub fll_polls: u32,
+    /// Reads, 1 ms apart, until the write sequencer finished the hardware patch.
+    pub sequencer_polls: u32,
+    /// `WRITE_SEQUENCER_CTRL_1` (0x17) afterwards.
+    pub sequencer_ctrl_1: u16,
+}
+
+/// The codec's clocking, as read by [`Wm5102::clocks`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clocks {
+    /// `CLOCK_32K_1` (0x100): bit 6 on, bits 0-1 the source (1 MCLK2).
+    pub clock_32k: u16,
+    /// `SYSTEM_CLOCK_1` (0x101): bit 6 on, bits 8-10 the rate, bits 0-3 the source (4 FLL1).
+    pub system_clock: u16,
+    /// `SAMPLE_RATE_1` (0x102).
+    pub sample_rate_1: u16,
+    /// `SAMPLE_RATE_1_STATUS` (0x10A): the rate the codec runs at.
+    pub sample_rate_1_status: u16,
+    /// FLL1's control registers 1-6 (0x171-0x176) and 7 (0x179).
+    pub fll1: [u16; 7],
+    /// AIF1's registers 0x500-0x508.
+    pub aif1: [u16; 9],
+    /// `INTERRUPT_RAW_STATUS_3` (0xD21): FLL1 locked bit 2, clock generator error bit 1,
+    /// overclocked bit 5, underclocked bit 6.
+    pub raw_status_3: u16,
+    /// `INTERRUPT_RAW_STATUS_5` (0xD23): FLL1's clock good bit 0, boot done bit 8.
+    pub raw_status_5: u16,
+}
+
+impl Clocks {
+    /// FLL1 locked to its reference.
+    pub const fn fll1_locked(&self) -> bool {
+        self.raw_status_3 & FLL1_LOCK != 0
+    }
+
+    /// FLL1's output good.
+    pub const fn fll1_clock_ok(&self) -> bool {
+        self.raw_status_5 & FLL1_CLOCK_OK != 0
+    }
+}
+
+/// The SoC's side of MCLK1: the crystal out on `CLKOUT` ([`pmu::set_clkout`]) with the pad's
+/// drive raised as `exynos5_audio_set_mclk` does (0x4 into `GPIO_LB` + 0x16C); or `CLKOUT` off.
+pub fn enable_mclk(on: bool) {
+    if on {
+        mmio::write(soc::GPIO_LB_BASE + MCLK_DRIVE_OFFSET, MCLK_DRIVE);
+        pmu::set_clkout(Some(pmu::CLKOUT_XXTI));
+    } else {
+        pmu::set_clkout(None);
+    }
+}
+
+/// The MCLK pad's drive register (`GPIO_LB` + 0x16C), as read.
+pub fn mclk_drive() -> u32 {
+    mmio::read(soc::GPIO_LB_BASE + MCLK_DRIVE_OFFSET)
+}
+
+/// One FLL setting: `Fout = Fref / 2^refdiv × ratio(fratio) × (n + theta / lambda) / outdiv`
+/// (`struct arizona_fll_cfg`; `vco_mult` 1, as `wm5102_probe` sets).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FllConfig {
+    /// Integer part of the multiplier.
+    pub n: u32,
+    /// Fractional part's numerator.
+    pub theta: u32,
+    /// Fractional part's denominator.
+    pub lambda: u32,
+    /// The reference is divided by 2 to this power.
+    pub refdiv: u32,
+    /// The VCO is divided by this for the output.
+    pub outdiv: u32,
+    /// `FLL1_FRATIO`'s field.
+    pub fratio: u32,
+    /// `FLL1_GAIN`'s field.
+    pub gain: u32,
+}
+
+impl FllConfig {
+    /// `arizona_calc_fll`: the setting for `fout` from `fref`, or `None` if there is none.
+    pub const fn new(fref: u32, fout: u32) -> Option<Self> {
+        // The reference at most 13.5 MHz.
+        let mut refdiv = 0;
+        let mut fref = fref;
+        while fref > 13_500_000 {
+            fref /= 2;
+            refdiv += 1;
+            if refdiv > 3 {
+                return None;
+            }
+        }
+        // The VCO at 90 MHz or more.
+        let mut outdiv = 1;
+        while (fout as u64) * (outdiv as u64) < 90_000_000 {
+            outdiv += 1;
+            if outdiv > 7 {
+                return None;
+            }
+        }
+        let target = fout * outdiv;
+        let (fratio, ratio) = if fref <= 64_000 {
+            (4, 16)
+        } else if fref <= 128_000 {
+            (3, 8)
+        } else if fref <= 256_000 {
+            (2, 4)
+        } else if fref <= 1_000_000 {
+            (1, 2)
+        } else {
+            (0, 1)
+        };
+        let gain = if fref <= 256_000 {
+            0
+        } else if fref <= 1_000_000 {
+            2
+        } else {
+            4
+        };
+        let step = ratio * fref;
+        let n = target / step;
+        let (mut theta, mut lambda) = if target % step != 0 {
+            let g = gcd(target, step);
+            ((target - n * step) / g, step / g)
+        } else {
+            (0, 0)
+        };
+        while lambda >= 1 << 16 {
+            theta >>= 1;
+            lambda >>= 1;
+        }
+        Some(Self { n, theta, lambda, refdiv, outdiv, fratio, gain })
+    }
+}
+
+const fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+/// `SAMPLE_RATE_n` for a rate (`arizona_hw_params_rate`).
+fn sample_rate_index(rate: u32) -> Result<u16, Error> {
+    match SAMPLE_RATES.iter().position(|&r| r == rate) {
+        Some(index) if rate != 0 => Ok(index as u16),
+        _ => Err(Error::UnsupportedRate(rate)),
+    }
+}
+
+/// `SYSCLK_FREQ` for a SYSCLK rate (`arizona_set_sysclk`): 6.144 or 5.6448 MHz times 1, 2, 4,
+/// 8, 12, 16 or 24.
+const fn sysclk_freq(hz: u32) -> Option<u16> {
+    let base = if hz % 6_144_000 == 0 { 6_144_000 } else { 5_644_800 };
+    if hz % base != 0 {
+        return None;
+    }
+    match hz / base {
+        1 => Some(0),
+        2 => Some(1),
+        4 => Some(2),
+        8 => Some(3),
+        12 => Some(4),
+        16 => Some(5),
+        24 => Some(6),
+        _ => None,
+    }
+}
+
+/// The board's MCLK1, the SoC's crystal (`ADONISUNIV_DEFAULT_MCLK1`).
+pub const MCLK1_HZ: u32 = soc::FIN_HZ;
+/// `exynos5_audio_set_mclk`: "Change MCLK drive strength".
+const MCLK_DRIVE_OFFSET: usize = 0x16C;
+const MCLK_DRIVE: u32 = 0x4;
+
+/// `arizona_sr_vals`: `SAMPLE_RATE_n` holds the index of the rate (0 and 8 unused).
+const SAMPLE_RATES: [u32; 24] = [
+    0, 12000, 24000, 48000, 96000, 192000, 384000, 768000, 0, 11025, 22050, 44100, 88200, 176400, 352800, 705600, 4000,
+    8000, 16000, 32000, 64000, 128000, 256000, 512000,
+];
+/// `arizona_48k_bclk_rates`: `AIF1_BCLK_FREQ` holds the index (0 unused).
+const BCLK_RATES_48K: [u32; 19] = [
+    0, 48000, 64000, 96000, 128000, 192000, 256000, 384000, 512000, 768000, 1024000, 1536000, 2048000, 3072000,
+    4096000, 6144000, 8192000, 12288000, 24576000,
+];
+/// `arizona_44k1_bclk_rates`.
+const BCLK_RATES_44K1: [u32; 19] = [
+    0, 44100, 58800, 88200, 117600, 177640, 235200, 352800, 470400, 705600, 940800, 1411200, 1881600, 2822400, 3763200,
+    5644800, 7526400, 11289600, 22579200,
+];
+
+/// `wm5102_revb_patch` (`wm5102-tables.c`).
+const PATCH_REV_B: [(u32, u16); 17] = [
+    (0x19, 0x0001),
+    (0x80, 0x0003),
+    (0x81, 0xE022),
+    (0x410, 0x6080),
+    (0x418, 0xA080),
+    (0x420, 0xA080),
+    (0x428, 0xE000),
+    (0x442, 0x3F0A),
+    (0x443, 0xDC1F),
+    (0x4B0, 0x0066),
+    (0x458, 0x000B),
+    (0x212, 0x0000),
+    (0x171, 0x0000),
+    (0x35E, 0x000C),
+    (0x2D4, 0x0000),
+    (0x4DC, 0x0900),
+    (0x80, 0x0000),
+];
+/// `wm5102t_pwr_4`, for the board's `wm5102t_output_pwr` = 4.
+const PATCH_OUTPUT_POWER_4: [(u32, u16); 15] = [
+    (0x462, 0xC00),
+    (0x464, 0xC00),
+    (0x466, 0xC00),
+    (0x468, 0xC00),
+    (0x46A, 0xC00),
+    (0x46C, 0xC00),
+    (0x46E, 0xC00),
+    (0x470, 0xC00),
+    (0x472, 0xC00),
+    (0x474, 0xC00),
+    (0x476, 0xC00),
+    (0x478, 0xC00),
+    (0x47A, 0xC00),
+    (0x47C, 0xC00),
+    (0x47E, 0xC00),
+];
+/// `wm5102_digital_vu`: `ARIZONA_DAC_DIGITAL_VOLUME_1L`..`5R`.
+const DAC_DIGITAL_VOLUMES: [u32; 10] = [0x411, 0x415, 0x419, 0x41D, 0x421, 0x425, 0x429, 0x42D, 0x431, 0x435];
+/// `WM5102_DIG_VU`.
+const DIGITAL_VU: u16 = 0x0200;
+/// The hardware patch's SYSCLK (FLL1, on) and the write sequence it runs.
+const HARDWARE_PATCH_SYSCLK: u16 = 0x0144;
+const HARDWARE_PATCH_SEQUENCE: u16 = 160;
+/// The register the patches and `arizona_wm5102_set_dac_comp` write 3 to before their writes
+/// and 0 after.
+const REG_TEST_KEY: u32 = 0x80;
+
+const REG_WRITE_SEQUENCER_CTRL_0: u32 = 0x16;
+const REG_WRITE_SEQUENCER_CTRL_1: u32 = 0x17;
+const WSEQ_ABORT: u16 = 0x0800;
+const WSEQ_START: u16 = 0x0400;
+const WSEQ_ENA: u16 = 0x0200;
+const WSEQ_BUSY: u16 = 0x0200;
+const REG_CLOCK_32K_1: u32 = 0x100;
+const CLK_32K_ENA: u16 = 0x0040;
+const CLK_32K_SRC_MASK: u16 = 0x0003;
+const REG_SYSTEM_CLOCK_1: u32 = 0x101;
+const SYSCLK_FRAC: u16 = 0x8000;
+const SYSCLK_FREQ_MASK: u16 = 0x0700;
+const SYSCLK_ENA: u16 = 0x0040;
+const SYSCLK_SRC_MASK: u16 = 0x000F;
+const REG_SAMPLE_RATE_1: u32 = 0x102;
+const REG_SAMPLE_RATE_2: u32 = 0x103;
+const REG_SAMPLE_RATE_3: u32 = 0x104;
+const REG_SAMPLE_RATE_1_STATUS: u32 = 0x10A;
+const SAMPLE_RATE_MASK: u16 = 0x001F;
+/// `ARIZONA_CLK_SRC_MCLK1`, `ARIZONA_CLK_SRC_FLL1`.
+const CLK_SRC_MCLK1: u16 = 0x0;
+const CLK_SRC_FLL1: u16 = 0x4;
+const REG_FLL1_CONTROL_1: u32 = 0x171;
+const REG_FLL1_CONTROL_2: u32 = 0x172;
+const REG_FLL1_CONTROL_3: u32 = 0x173;
+const REG_FLL1_CONTROL_4: u32 = 0x174;
+const REG_FLL1_CONTROL_5: u32 = 0x175;
+const REG_FLL1_CONTROL_6: u32 = 0x176;
+const REG_FLL1_CONTROL_7: u32 = 0x179;
+const REG_FLL1_SYNCHRONISER_1: u32 = 0x181;
+const REG_FLL1_SYNCHRONISER_7: u32 = 0x187;
+const REG_FLL2_CONTROL_1: u32 = 0x191;
+const FLL1_FREERUN: u16 = 0x0002;
+const FLL1_ENA: u16 = 0x0001;
+const FLL1_CTRL_UPD: u16 = 0x8000;
+const FLL1_N_MASK: u16 = 0x03FF;
+const FLL1_FRATIO_MASK: u16 = 0x0700;
+const FLL1_OUTDIV_MASK: u16 = 0x000E;
+const FLL1_CLK_REF_DIV_MASK: u16 = 0x00C0;
+const FLL1_CLK_REF_SRC_MASK: u16 = 0x000F;
+const FLL1_GAIN_MASK: u16 = 0x003C;
+const FLL1_SYNC_ENA: u16 = 0x0001;
+const FLL1_SYNC_BW: u16 = 0x0001;
+const REG_DAC_COMP_2: u32 = 0x4DD;
+const REG_AIF1_BCLK_CTRL: u32 = 0x500;
+const REG_AIF1_TX_PIN_CTRL: u32 = 0x501;
+const REG_AIF1_RX_PIN_CTRL: u32 = 0x502;
+const REG_AIF1_RATE_CTRL: u32 = 0x503;
+const REG_AIF1_FORMAT: u32 = 0x504;
+const REG_AIF1_TX_BCLK_RATE: u32 = 0x505;
+const REG_AIF1_RX_BCLK_RATE: u32 = 0x506;
+const REG_AIF1_FRAME_CTRL_1: u32 = 0x507;
+const REG_AIF1_FRAME_CTRL_2: u32 = 0x508;
+const REG_AIF1_TX_ENABLES: u32 = 0x519;
+const REG_AIF1_RX_ENABLES: u32 = 0x51A;
+const AIF1_BCLK_INV: u16 = 0x0080;
+const AIF1_BCLK_FRC: u16 = 0x0040;
+const AIF1_BCLK_MSTR: u16 = 0x0020;
+const AIF1_BCLK_FREQ_MASK: u16 = 0x001F;
+/// Bits alike in the TX and RX pin registers.
+const AIF1_LRCLK_INV: u16 = 0x0004;
+const AIF1_LRCLK_FRC: u16 = 0x0002;
+const AIF1_LRCLK_MSTR: u16 = 0x0001;
+const AIF1_RATE_MASK: u16 = 0x7800;
+const AIF1_FMT_MASK: u16 = 0x0007;
+/// `arizona_set_fmt`: `SND_SOC_DAIFMT_I2S` is mode 2.
+const AIF1_FMT_I2S: u16 = 2;
+const AIF1_BCPF_MASK: u16 = 0x1FFF;
+const AIF1_WL_MASK: u16 = 0x3F00;
+const AIF1_SLOT_LEN_MASK: u16 = 0x00FF;
+const REG_INTERRUPT_RAW_STATUS_3: u32 = 0xD21;
+const FLL1_LOCK: u16 = 0x0004;
+const FLL1_CLOCK_OK: u16 = 0x0001;

@@ -68,7 +68,9 @@ bootloader left it first, then after our own setup) and has keys for each action
    `drivers/mfd/arizona-core.c`, `wm5102-tables.c`). Steps:
    - done: SPI2 and the codec's power-up, ID 0x5102 rev 2, register reads and writes
      (`drivers::{spi, wm5102}`, `audio_test`, README);
-   - the codec's boot: the revision's register patch (`wm5102_patch`: rev 0 takes
+   - done: the codec's boot, MCLK1, FLL1, SYSCLK at 24.576 MHz and AIF1 clocking out 48 kHz
+     I2S, LRCLK measured on GPZ(2) (`Wm5102::{boot, start_sysclk, set_aif1}`, `drivers::audss`,
+     README): the revision's register patch (`wm5102_patch`: rev 0 takes
      `wm5102_reva_patch`, later ones `wm5102_revb_patch`; the `case 0` has no `break`, so
      every revision gets rev B's, as ours, rev 2, would anyway), the crystal out on `CLKOUT`
      (`PMU_DEBUG`), FLL1 from MCLK1 to `rate × 512` for SYSCLK, AIF1 as master, I2S, 16 bits;

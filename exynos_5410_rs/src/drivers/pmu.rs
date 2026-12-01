@@ -37,6 +37,36 @@ pub enum BootMode {
     Recovery = 4,
 }
 
+/// `regs-pmu.h:95` `EXYNOS_PMU_DEBUG`: the `XCLKOUT` pin's source in bits 8-12
+/// (`clock-exynos5410.c` `exynos5_clk_clkout`) and its disable in bit 0
+/// (`exynos5_clk_clkout_ctrl` clears it to enable).
+const PMU_DEBUG: usize = soc::PMU_BASE + 0x0A00;
+const CLKOUT_SOURCE_SHIFT: u32 = 8;
+const CLKOUT_SOURCE_MASK: u32 = 0x1F << CLKOUT_SOURCE_SHIFT;
+const CLKOUT_DISABLE: u32 = 1 << 0;
+/// The crystal, XXTI, as `CLKOUT`'s source (`exynos5_clkset_clk_clkout_list[16]`); the other
+/// sources are "for debugging".
+pub const CLKOUT_XXTI: u32 = 16;
+
+/// `PMU_DEBUG` as read: the `CLKOUT` pin's source (bits 8-12) and whether it is off (bit 0).
+pub fn clkout() -> u32 {
+    mmio::read(PMU_DEBUG)
+}
+
+/// Sends `source` (a `PMU_DEBUG` source number, [`CLKOUT_XXTI`]) out on the `CLKOUT` pin, or
+/// turns the pin's clock off with `None`. `mach-exynos5-audio.c` sets the crystal there as the
+/// audio codec's master clock (`exynos5_audio_setup_clocks`, `exynos5_audio_set_mclk`).
+pub fn set_clkout(source: Option<u32>) {
+    match source {
+        Some(source) => mmio::modify(
+            PMU_DEBUG,
+            CLKOUT_SOURCE_MASK | CLKOUT_DISABLE,
+            (source << CLKOUT_SOURCE_SHIFT) & CLKOUT_SOURCE_MASK,
+        ),
+        None => mmio::modify(PMU_DEBUG, 0, CLKOUT_DISABLE),
+    }
+}
+
 /// The INFORM register `n` (0 to 7).
 pub fn inform(n: usize) -> u32 {
     assert!(n < 8);

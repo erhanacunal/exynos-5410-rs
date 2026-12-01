@@ -1,5 +1,6 @@
 //! Peripheral drivers.
 
+pub mod audss;
 pub mod bcm4335;
 pub mod combiner;
 pub mod display;

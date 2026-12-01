@@ -48,7 +48,9 @@ cite its files.
     `standby_test` use it)
   - `drivers::{spi, wm5102}`: the SPI master (polled, the chip select a GPIO, its clock from the
     crystal) and the WM5102 audio codec on SPI2: power-up through `LDOENA` and `/RESET`, its ID,
-    revision and boot, register reads and writes
+    revision and boot, the vendor kernel's patches, FLL1 from the crystal on `CLKOUT` to SYSCLK,
+    AIF1 as I2S clock master
+  - `drivers::audss`: the audio subsystem's power domain (I2S0 and its pins, GPZ)
   - `heap` (feature `heap`): the global allocator, TLSF (`rlsf`) over the region `link.x`
     reserves after the stacks (`__heap_size` in `memory.x`), behind a lock all cores share
   - `embassy` (feature `embassy`): async tasks with Embassy, an executor per core, the
@@ -109,9 +111,9 @@ cite its files.
   how much of it in `wfi`, how long each worker stood still, and the RTC against the MCT;
   `wifi` joins the network first (the firmware built in from `firmware/wifi/`), takes a lease
   and answers pings, then joins again after each standby
-- `audio_test/`: the WM5102 codec's bus (SPI2), clock and pins as SBOOT left them, then its
-  power-up (ID, revision, boot) and a dump of its first registers; keys to power it down and
-  up, and a write read back
+- `audio_test/`: the WM5102 codec's bus (SPI2), clock and pins as SBOOT left them, then the
+  codec from reset to AIF1 clocking out 48 kHz I2S, and I2S0's pins sampled to count BCLK's and
+  LRCLK's edges; keys to turn MCLK1 off and on, read and write registers
 - `kfc_test/`: the Cortex-A7 cluster as SBOOT left it (power, KPLL, `vdd_kfc`, the SYSRAM boot
   words), then its cores started from the keyboard, each reporting its ID registers,
   cache sizes and its clock every 10 ms; `a` starts cores 1-3, turns voltage scaling on and
@@ -599,6 +601,27 @@ core 1 started in 269 us
   0x0082 and back to 0x0080, each read back the same.
 - Powered down (`/RESET` and `LDOENA` low) the ID reads 0; powered up again, 0x5102 rev 2 in
   2.7 ms.
+- `CLKOUT` (`PMU_DEBUG`) as SBOOT leaves it: 0, source 0 (not the crystal, 16), output
+  enabled; the MCLK pad's drive register (`GPIO_LB` + 0x16C) 0. Set to 0x1000 and 0x4. The audio power domain is on
+  (configuration 7, status 0x60007).
+- `Wm5102::boot`: the rev B and output power patches, the hardware patch (FLL1 free-running
+  good after 2 ms, the write sequencer done at the first poll), the rest of the probe: 3.5 ms.
+  Register 0x19's bit 0, which the patch sets, outlives `/RESET` and the SoC's restart: the
+  next power-up gets no `BOOT_DONE_STS` (5 ms waited in vain) and must not wait for it, as
+  `arizona_dev_init` does not.
+- `Wm5102::start_sysclk(48000)`: FLL1 from MCLK1 (24 MHz) to 24.576 MHz: N 8, θ/λ 24/125,
+  reference divided by 2, output by 4 (a 98.304 MHz VCO), gain 4, as `arizona_calc_fll` gives;
+  locked and its clock good at the second read (2 ms), 1.8 ms in all. SYSCLK 0x0244 (24.576 MHz
+  from FLL1, on). With `CLKOUT` off FLL1 does not lock in 250 ms, and the pins below stay
+  still; on again, it locks in 2 ms.
+- `Wm5102::set_aif1(48000, 16)`: BCLK 1.536 MHz (index 11), 32 BCLKs a frame, slots and words
+  of 16 bits, I2S, BCLK and LRCLK masters (AIF1 0x500-0x508: 0x2b with the forced clocks, 9,
+  1, 0, 2, 0x20, 0x20, 0x1010, 0x1010).
+- With the clocks forced out and GPZ as inputs, sampled 538 times a millisecond for 20 ms:
+  GPZ(2), LRCLK, 1928 edges, 48 000 Hz; GPZ(0), BCLK, changes at 98 kHz, BCLK's 1.536 MHz
+  aliased by the sampling; GPZ(1) and 3-6 still. Unforced, with no channel on, both still.
+- `SAMPLE_RATE_1_STATUS` (0x10A) and its neighbours read 0x11 throughout, whatever sample rate 1
+  and 2, SYSCLK's enable or AIF1's receive channels are set to; Linux never reads them.
 
 `emmc_test`:
 

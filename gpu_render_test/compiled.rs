@@ -2,7 +2,8 @@
 //! source of `$OUT_DIR/compiled.rs`, which `probes.rs` includes.
 //!
 //! - `COMPILED`: probes (as `probes::Probe`), each a program of constants whose result is
-//!   written to pa0, with the word expected, worked out here in `f32`. Their values are such
+//!   written to pa0, with the word expected, worked out here in `f32`. Their constants come
+//!   through pa0 (0.0), so that the compiler cannot fold them. Their values are such
 //!   that the GPU's result is exact (sums and products of short binary fractions; reciprocals
 //!   and square roots only through a pack to bytes, which absorbs an ulp or two).
 //! - `COLOUR_CORE`, `MODULATE_CORE` (and their temporaries): the colour transform's and the
@@ -37,8 +38,13 @@ struct Probe {
     build: fn(&mut Builder) -> u32,
 }
 
+/// The constants `v`, as an input the compiler cannot fold: 0.0 + v, the 0.0 read from pa0 (a
+/// probe's flat colour, 0). (The compiler folds arithmetic on constants, which would leave
+/// the GPU nothing to do.)
 fn f(b: &mut Builder, v: &[f32]) -> Value {
-    b.float(v)
+    let zero = b.primary(0, Ty::Float(1));
+    let c = b.float(v);
+    b.add(zero, c)
 }
 
 /// The result to pa0.
@@ -96,6 +102,18 @@ const PROBES: &[Probe] = &[
             let y = b.comp(m, 1);
             out(b, y);
             14.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc: x and z read in place (a vector source four registers wide)",
+        build: |b| {
+            let (a, c) = (f(b, &[2.0, 3.0, 5.0, 7.0]), f(b, &[11.0, 13.0]));
+            let xz = b.swizzle(a, "xz");
+            let wy = b.swizzle(a, "wy");
+            let m = b.mad(xz, c, wy);
+            let y = b.comp(m, 1);
+            out(b, y);
+            (5.0f32 * 13.0 + 3.0).to_bits()
         },
     },
     Probe {

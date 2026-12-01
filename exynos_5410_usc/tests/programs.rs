@@ -218,3 +218,59 @@ fn vec3() {
     assert_eq!(assemble(&p.to_string(), &mut w).unwrap(), p.words().len());
     assert_eq!(&w[..p.words().len()], p.words());
 }
+
+/// Components read in place four registers wide, and swizzles no table has (copied).
+#[test]
+fn wide_swizzles() {
+    let mut b = Builder::new();
+    let a = b.float(&[2.0, 3.0, 5.0, 7.0]);
+    let c = b.float(&[11.0, 13.0]);
+    let xz = b.swizzle(a, "xz");
+    let wy = b.swizzle(a, "wy");
+    let m = b.mad(xz, c, wy);
+    b.output(Loc::o(0), m);
+    let p = compile(&b);
+    std::println!("{p:?}");
+}
+
+/// Constants: folded where both sides are (one IEEE operation a component), read from the
+/// hardware's table where a pair has the values (`c12` is 0.5, 0.25; `mov c2` 1.0), loaded
+/// otherwise, and only the lanes used.
+#[test]
+fn constants() {
+    let mut b = Builder::new();
+    let x = b.primary(0, Ty::Float(2));
+    let k = b.float(&[0.25, 0.25]);
+    let two = b.float(&[2.0]);
+    let half = b.mul(k, two); // folded: 0.5, 0.5
+    let m = b.mad(x, half, k);
+    let odd = b.float(&[3.0, 0.375]);
+    let s = b.add(m, odd);
+    let one = b.float(&[1.0]);
+    let neg = b.neg(one);
+    let v = b.vec(&[s, neg, one]);
+    b.output(Loc::o(0), v);
+    listing(
+        &compile(&b),
+        "\
+vmad.skipinv r0, pa0, c12.xxxx, c12.yyyy
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3ec00000
+vadd.skipinv o0, r0, r2
+limm.skipinv o2, #0xbf800000
+mov.skipinv o3, c2
+",
+    );
+}
+
+/// Of a commutative instruction's two orders, the one with fewer sources to copy: `vadd`
+/// negates only its first, and a constant fits only its second here.
+#[test]
+fn fewest_copies() {
+    let mut b = Builder::new();
+    let x = b.primary(0, Ty::Float(2));
+    let f = b.fract(x);
+    let fl = b.sub(x, f);
+    b.output(Loc::o(0), fl);
+    listing(&compile(&b), "vfrc.skipinv r0, pa0, pa0\nvadd.skipinv o0, -r0, pa0\n");
+}

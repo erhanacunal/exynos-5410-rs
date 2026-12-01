@@ -378,6 +378,26 @@ pn 3).
   second w0[13:7] (state) or w0[6:0] (vertex); w1 = 0xfb234000 | vertex << 12; no-schedule
   w1[11], end w1[18], free-partition w0[21].
 
+## What the sources read (measured)
+
+From `gpu_render_test`'s probes 71–89 (constants into registers, the result read back):
+
+- **Hardware constants.** The `c` bank holds `libusc`'s table (`g_asVecHardwareConstants`: 64
+  pairs; read out of the blob, `GetHardwareConstantValueu`, `IsSwizzledHardwareConstant`). A
+  vector source `cN` is pair N, lanes x and y: `vadd r0, r2, c8` gives 512.0, 1024.0, `c9`
+  2048.0, 4096.0 (odd N as well); its z and w read 0. `mov pa0, cN` reads pair N's first
+  (`c3` 1.0, `c44` 0x39a83da8, `c63` 0x7fff7fff). Measured in `vadd`'s second slot, `vmul`'s
+  first, `vmad`'s second and third. Useful pairs: c0 (0, 0), c1 (0, 1), c2 (1, 0), c3 (1, 1),
+  c4..c11 the powers of two 2..2^15, c12..c19 ½..2^-16, c20 (e, 1/e), c21 (√2, 1/√2), c22 (π,
+  π/2), c31 (0.5, 1.0); 50..55 reserved.
+- **A vector source's width.** The two-source instructions' first source reads four
+  registers from its number (`vadd r4, r0.zwzw, r6` reads r2, r3), as a dual-issue unified
+  store source does. `vmad`'s sources read z and w as 0, in each slot (`vmad r4, r0.wwww, r0,
+  r6` gives 0): a pair only. The two-source instructions' second source not measured for
+  temporaries (a constant's z, w there read 0).
+- An instruction reads its sources before it writes, lanes crossed included (`vmul r0,
+  r0.yxwz, r2`: probes of `exynos_5410_usc`).
+
 ## Known gaps
 
 - `libGLESv2`'s hand-written code sets bits libusc's assembler never does (its clear program's

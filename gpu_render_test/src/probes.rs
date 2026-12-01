@@ -50,7 +50,7 @@ pub const PROBES: [Probe; HAND.len() + COMPILED.len()] = {
 // The compiled probes (`COMPILED`) and pixel programs, from `build.rs`.
 include!(concat!(env!("OUT_DIR"), "/compiled.rs"));
 
-const HAND: [Probe; 71] = [
+const HAND: [Probe; 90] = [
     Probe {
         name: "vpckf16f32 1.0, -2.0 into lanes x, y",
         code: "limm.skipinv r0, #0x3f800000\nlimm.skipinv r1, #0xc0000000\nlimm.skipinv pa0, #0\nvpckf16f32.skipinv pa0.xy, r0, r2, xyzw",
@@ -546,6 +546,185 @@ mov.skipinv pa0, r5",
         name: "ima16 1 * #-1.s8: a signed immediate",
         code: "limm.skipinv r1, #0x10001\nlimm.skipinv r2, #0xf0e08890\nlimm.skipinv r3, #0\nlimm.skipinv r0, #0xaaaaaaaa\nima16.skipinv r0, r1, #-1.s8, #0\nmov.skipinv pa0, r0",
         expected: 0xffff_ffff,
+    },
+    Probe {
+        name: "constants: mov c3 (libusc's table: 1.0)",
+        code: "mov.skipinv pa0, c3",
+        expected: 0x3f80_0000,
+    },
+    Probe {
+        name: "constants: mov c44: pair 44's first (libusc's flat entry 88)",
+        code: "mov.skipinv pa0, c44",
+        expected: 0x39a8_3da8,
+    },
+    Probe {
+        name: "constants: mov c63: pair 63's first",
+        code: "mov.skipinv pa0, c63",
+        expected: 0x7fff_7fff,
+    },
+    Probe {
+        name: "constants: vadd 0, c8: x (pair 8's first, 512.0)",
+        code: "limm.skipinv r2, #0
+limm.skipinv r3, #0
+vadd.skipinv r0, r2, c8
+mov.skipinv pa0, r0",
+        expected: 0x4400_0000,
+    },
+    Probe {
+        name: "constants: vadd 0, c8: y (pair 8's second, 1024.0)",
+        code: "limm.skipinv r2, #0
+limm.skipinv r3, #0
+vadd.skipinv r0, r2, c8
+mov.skipinv pa0, r1",
+        expected: 0x4480_0000,
+    },
+    Probe {
+        name: "constants: vadd 0, c8.zzzz: 0 (a constant is two wide)",
+        code: "limm.skipinv r2, #0
+limm.skipinv r3, #0
+vadd.skipinv r0, r2, c8.zzzz
+mov.skipinv pa0, r0",
+        expected: 0x0000_0000,
+    },
+    Probe {
+        name: "constants: vadd 0, c8.wwww: 0",
+        code: "limm.skipinv r2, #0
+limm.skipinv r3, #0
+vadd.skipinv r0, r2, c8.wwww
+mov.skipinv pa0, r0",
+        expected: 0x0000_0000,
+    },
+    Probe {
+        name: "constants: vadd 0, c9: x (pair 9's first, 2048.0)",
+        code: "limm.skipinv r2, #0
+limm.skipinv r3, #0
+vadd.skipinv r0, r2, c9
+mov.skipinv pa0, r0",
+        expected: 0x4500_0000,
+    },
+    Probe {
+        name: "constants: vadd 0, c9: y (4096.0)",
+        code: "limm.skipinv r2, #0
+limm.skipinv r3, #0
+vadd.skipinv r0, r2, c9
+mov.skipinv pa0, r1",
+        expected: 0x4580_0000,
+    },
+    Probe {
+        name: "vmad r0.wwww, c6, c0: 0 (vmad reads z and w as 0)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x40800000
+limm.skipinv r6, #0
+limm.skipinv r7, #0
+vmad.skipinv r4, r0.wwww, c6, c0
+mov.skipinv pa0, r4",
+        expected: 0x0000_0000,
+    },
+    Probe {
+        name: "temporaries: vadd r0.zwzw, 0: x (r2, 3.0, if four wide)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x40800000
+limm.skipinv r6, #0
+limm.skipinv r7, #0
+vadd.skipinv r4, r0.zwzw, r6
+mov.skipinv pa0, r4",
+        expected: 0x4040_0000,
+    },
+    Probe {
+        name: "temporaries: vadd r0.zwzw, 0: y (r3, 4.0)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x40800000
+limm.skipinv r6, #0
+limm.skipinv r7, #0
+vadd.skipinv r4, r0.zwzw, r6
+mov.skipinv pa0, r5",
+        expected: 0x4080_0000,
+    },
+    Probe {
+        name: "constants: vmad r0, c6, c0 (1.0 x 32.0 + 0)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x40800000
+limm.skipinv r6, #0
+limm.skipinv r7, #0
+vmad.skipinv r4, r0, c6, c0
+mov.skipinv pa0, r4",
+        expected: 0x4200_0000,
+    },
+    Probe {
+        name: "constants: vmad r0, r0, c3 (1 x 1 + 1.0)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x40800000
+limm.skipinv r6, #0
+limm.skipinv r7, #0
+vmad.skipinv r4, r0, r0, c3
+mov.skipinv pa0, r4",
+        expected: 0x4000_0000,
+    },
+    Probe {
+        name: "temporaries: vmad r0.wwww, r0, r6: 0 (z, w read 0 in vmad)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x40800000
+limm.skipinv r6, #0
+limm.skipinv r7, #0
+vmad.skipinv r4, r0.wwww, r0, r6
+mov.skipinv pa0, r4",
+        expected: 0x0000_0000,
+    },
+    Probe {
+        name: "temporaries: vmad r0.zzzz, r0, r6: 0",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x40800000
+limm.skipinv r6, #0
+limm.skipinv r7, #0
+vmad.skipinv r4, r0.zzzz, r0, r6
+mov.skipinv pa0, r4",
+        expected: 0x0000_0000,
+    },
+    Probe {
+        name: "temporaries: vmad r0, r0.wwww, r6: 0 (b's w too)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x40800000
+limm.skipinv r6, #0
+limm.skipinv r7, #0
+vmad.skipinv r4, r0, r0.wwww, r6
+mov.skipinv pa0, r4",
+        expected: 0x0000_0000,
+    },
+    Probe {
+        name: "constants: vadd 0, c8.yyyy (1024.0)",
+        code: "limm.skipinv r2, #0
+limm.skipinv r3, #0
+vadd.skipinv r0, r2, c8.yyyy
+mov.skipinv pa0, r0",
+        expected: 0x4480_0000,
+    },
+    Probe {
+        name: "constants: vmul c8, 1 (a: 512.0)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x40800000
+limm.skipinv r6, #0
+limm.skipinv r7, #0
+vmul.skipinv r4, c8, r0.xxxx
+mov.skipinv pa0, r4",
+        expected: 0x4400_0000,
     },
 ];
 

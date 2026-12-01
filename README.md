@@ -729,6 +729,13 @@ core 1 started in 269 us
   program of constants each, 16 to a scene, pa0 read back at one pixel) in one run: float to
   integer rounds to the nearest, ties to even, and saturates; F16 lane x is the low half; C10 is a signed 10-bit lane, 1.0 = 0xff (0x200
   reads back as −2.0 exactly). All 45 scene checks of the run still pixel exact.
+- The compiler's code, smaller: values shared, constants folded (add, mul, min, max) and read
+  from the hardware's table (`cN`: pair N, lanes x, y; z, w read 0; `mov cN` pair N's first;
+  read out of `libusc` with Ghidra, then measured), copies coalesced by the allocator, dead
+  code dropped, z and w of a temporary read in place where the instruction reads four
+  registers (the two-source instructions' first source; `vmad` reads z, w as 0, measured).
+  22 hand probes of these facts and 15 compiled ones: 105 of 105 right, 45 scene checks
+  pixel exact, the animation as before (206.2 frames a second, 222.2 two in flight).
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

@@ -65,8 +65,8 @@ impl Loc {
 pub(crate) enum Node {
     /// Read in place.
     Input(Loc),
-    /// Up to four floats.
-    ConstF([f32; 4]),
+    /// Up to four floats, as bits (so that 0.0 and −0.0 stay two values).
+    ConstF([u32; 4]),
     /// 32 bits.
     ConstI(u32),
     /// Components picked (0 x .. 3 w), as many as the type has.
@@ -143,6 +143,11 @@ impl Builder {
         if self.error.is_some() {
             return POISON;
         }
+        // The same operation on the same values is the same value (constants shared,
+        // `floor` and `fract` of one value computing it once).
+        if let Some(k) = self.nodes[..self.len].iter().position(|&n| n == (node, ty)) {
+            return Value(k as u16);
+        }
         if self.len == MAX_VALUES {
             return self.fail(Error::Full);
         }
@@ -187,8 +192,10 @@ impl Builder {
         if !(1..=4).contains(&v.len()) {
             return self.fail(Error::Type);
         }
-        let mut c = [0.0; 4];
-        c[..v.len()].copy_from_slice(v);
+        let mut c = [0; 4];
+        for (c, v) in c.iter_mut().zip(v) {
+            *c = v.to_bits();
+        }
         self.push(Node::ConstF(c), Ty::Float(v.len() as u8))
     }
 

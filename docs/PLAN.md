@@ -224,9 +224,17 @@ GPUs took teams years). Phases, each a stopping point:
       before it writes, lanes crossed included (measured). A vector source is four F32
       registers (probes 33, 34): the compiler could read z, w through a pair too, but reads
       pairs through x, y only.
-   3. Next: copies coalesced (`vec` of moved components, `mov r4, r4`), constants shared,
-      the hardware constants (`c*`) for 0 and 1, `vdp`; branches and predicates (`select`,
-      comparisons); a text front end over the same builder.
+   3. Done: smaller code. Values shared (the builder's), constants folded (add, mul, min,
+      max: one IEEE operation each; not mad) and read from the hardware's table (docs/usse.md,
+      "What the sources read"), a constant loaded once and only its lanes used; copies
+      coalesced by the allocator (a copy from a placed value put onto it), a `vec`'s parts
+      written in place with it; the order of a commutative instruction's sources with the
+      fewest to copy; dead code dropped; z and w read in place where the instruction reads
+      four registers. Measured: 105 of 105 probes, every scene pixel exact.
+   4. Next: branches and predicates (`select`, comparisons into p0, `if` over a block); then
+      a text front end over the same builder. Smaller: `vdp` (measure what it sums), the
+      two-source instructions' second source width for temporaries, folding `mad` if the GPU
+      rounds it twice.
 
 ## Open items, smaller
 

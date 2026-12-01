@@ -80,6 +80,33 @@ const HW_CONSTANTS: [Option<[u32; 2]>; 64] = {
     t
 };
 
+/// `x` if it is a float the folding takes: finite, and not subnormal (which the GPU may flush).
+fn plain(x: f32) -> Option<f32> {
+    (x == 0.0 || x.is_normal()).then_some(x)
+}
+
+/// `x` + `y` as `vadd` computes it: to the nearest, ties to even (measured: 1 + 2^-24 gives 1.0),
+/// as the host's.
+fn add(x: f32, y: f32) -> Option<f32> {
+    plain(plain(x)? + plain(y)?)
+}
+
+/// `x` × `y` as `vmul` (and `vmad`'s product) computes it: to the nearest, but ties up
+/// (measured: (1 + 2^-12)^2 gives 1 + 2^-11 + 2^-23, not to even), so a tie is not folded
+/// (which way a negative one goes is not measured). The exact product, in `f64`.
+fn mul(x: f32, y: f32) -> Option<f32> {
+    let p = plain(x)? as f64 * plain(y)? as f64;
+    let r = p as f32;
+    if r as f64 != p {
+        // Not exact: the two floats around it, and whether it is half way.
+        let (lo, hi) = if (r as f64) < p { (r, r.next_up()) } else { (r.next_down(), r) };
+        if p - lo as f64 == hi as f64 - p {
+            return None;
+        }
+    }
+    plain(r)
+}
+
 /// Whether operand `k` of `op` reads a vector four registers wide (z and w from the next
 /// pair): the two-source instructions' first (measured: `vadd r4, r0.zwzw, r6` reads r2, r3).
 /// `vmad`'s sources read 0 for z and w (measured, in each slot), as a constant does.
@@ -229,12 +256,16 @@ struct Lower<'b> {
     /// The predicate and the test of the instruction [`Lower::select`] makes (not of its
     /// copies).
     ctl: (Pred, Option<Test>),
-    /// The block being lowered: its result, its branch (instruction), the constants copied
-    /// before it (which alone stay copied after it).
-    block: Option<(u16, usize, usize, usize)>,
+    /// The blocks being lowered, the innermost last: each one's result, its branch
+    /// (instruction) to patch, the constants copied before it (which alone stay copied after
+    /// it).
+    blocks: [(u16, usize, usize, usize); 8],
+    nblock: usize,
     /// The blocks' branches and the instructions they go to.
-    branches: [(usize, usize); 8],
+    branches: [(usize, usize); 16],
     nbranch: usize,
+    /// The products computed by the sum that reads them ([`compile`]).
+    fused: [bool; MAX_VALUES],
 }
 
 /// An operand as tried: the encoder's operand and its virtual register.
@@ -599,10 +630,24 @@ impl<'b> Lower<'b> {
                 self.begin_if(k, cond, a, b)?;
                 Src::at(Base::Imm(0), 1)
             }
-            Node::EndIf(_, t, _) => Src::at(Base::V(self.end_if(t, n)?), n),
+            Node::Else(_) => {
+                self.begin_else(k)?;
+                Src::at(Base::Imm(0), 1)
+            }
+            Node::EndIf(o, t, e) => {
+                let has_else = matches!(self.b.nodes[o.0 as usize].0, Node::Else(_));
+                Src::at(Base::V(self.end_if(if has_else { e } else { t }, n)?), n)
+            }
             Node::Select(cond, a, b, t, e) if self.fold_test(cond, a, b).is_some() => {
                 self.src(if self.fold_test(cond, a, b) == Some(true) { t } else { e })
             }
+            _ if self.fused[k] => match self.fold(node, n) {
+                Some(c) => {
+                    self.fused[k] = false;
+                    Src::at(Base::Float(c), n)
+                }
+                None => Src::at(Base::V(NO), n),
+            },
             _ => match self.fold(node, n) {
                 Some(c) => Src::at(Base::Float(c), n),
                 None => {
@@ -634,8 +679,8 @@ impl<'b> Lower<'b> {
     }
 
     /// `node`'s value if it is an operation on float constants that the host computes as the
-    /// GPU does: one IEEE operation a component (`add`, `mul`, `min`, `max`; not `mad`, which
-    /// may round once), or constants put together.
+    /// GPU does ([`add`], [`mul`]; `mad` the product, then the sum), or constants put
+    /// together.
     fn fold(&self, node: Node, n: u8) -> Option<[u32; 4]> {
         let consts = |v: Value| match self.src(v) {
             Src { base: Base::Float(c), .. } => Some(self.src(v)).map(|s| (c, s)),
@@ -649,13 +694,22 @@ impl<'b> Lower<'b> {
                     let x = f32::from_bits(ca[sa.comp(i) as usize]);
                     let y = f32::from_bits(cb[sb.comp(i) as usize]);
                     *o = match op {
-                        Op::Vadd => x + y,
-                        Op::Vmul => x * y,
-                        Op::Vmin => x.min(y),
-                        Op::Vmax => x.max(y),
+                        Op::Vadd => add(x, y)?,
+                        Op::Vmul => mul(x, y)?,
+                        Op::Vmin => plain(x.min(plain(y)?))?,
+                        Op::Vmax => plain(x.max(plain(y)?))?,
                         _ => return None,
                     }
                     .to_bits();
+                }
+            }
+            Node::Mad(a, b, c) => {
+                let ((ca, sa), (cb, sb), (cc, sc)) = (consts(a)?, consts(b)?, consts(c)?);
+                for (i, o) in out.iter_mut().enumerate().take(n as usize) {
+                    let x = f32::from_bits(ca[sa.comp(i) as usize]);
+                    let y = f32::from_bits(cb[sb.comp(i) as usize]);
+                    let z = f32::from_bits(cc[sc.comp(i) as usize]);
+                    *o = add(mul(x, y)?, z)?.to_bits();
                 }
             }
             Node::Vec(parts, count) => {
@@ -671,6 +725,27 @@ impl<'b> Lower<'b> {
             _ => return None,
         }
         Some(out)
+    }
+
+    /// The factors of `v` if it is a product computed by its sum (or the negation of one), and
+    /// whether negated.
+    fn product(&self, v: Value) -> Option<(Value, Value, bool)> {
+        let (m, neg) = match self.b.nodes[v.0 as usize].0 {
+            Node::Neg(m) => (m, true),
+            _ => (v, false),
+        };
+        match self.b.nodes[m.0 as usize].0 {
+            Node::Float(Op::Vmul, x, y) if self.fused[m.0 as usize] => Some((x, y, neg)),
+            _ => None,
+        }
+    }
+
+    /// `s` negated: a constant's bits, else the modifier.
+    fn negated(&self, s: Src) -> Src {
+        match s.base {
+            Base::Float(c) => Src { base: Base::Float(c.map(|x| x ^ 0x8000_0000)), ..s },
+            _ => Src { neg: !s.neg, ..s },
+        }
     }
 
     /// p0 = `a` − `b` meets `cond` (channel x).
@@ -693,46 +768,92 @@ impl<'b> Lower<'b> {
         if src.plain() { Ok(src) } else { self.copy(src, int) }
     }
 
-    /// A block's start: the test, the result's `else` value, and a branch over the block where
-    /// the test fails (its target set when it is emitted).
-    fn begin_if(&mut self, k: usize, cond: Cond, a: Value, b: Value) -> Result<(), Error> {
-        let Some(e) =
-            (k + 1..self.b.len).find(|&e| matches!(self.b.nodes[e].0, Node::EndIf(s, ..) if s.0 as usize == k))
-        else {
-            return Err(Error::Block);
-        };
-        let (Node::EndIf(_, _, otherwise), ty) = self.b.nodes[e] else { unreachable!() };
-        let int = ty == Ty::Int;
-        let (a, b) = (self.src(a), self.src(b));
-        let other = self.src(otherwise);
-        let other = self.plain(other, int)?;
-        let d = self.vreg(ty)?;
-        self.test(cond, a, b)?;
-        for j in 0..ty.regs() {
-            self.put(Mods::SKIPINV, d, j, other, j)?;
-        }
+    /// The `EndIf` of the block `If` `k` starts, and its `Else` if it has one.
+    fn block_of(&self, k: usize) -> Result<(usize, Option<usize>), Error> {
+        let els = (k + 1..self.b.len).find(|&e| matches!(self.b.nodes[e].0, Node::Else(s) if s.0 as usize == k));
+        let opener = els.unwrap_or(k);
+        let end = (opener + 1..self.b.len)
+            .find(|&e| matches!(self.b.nodes[e].0, Node::EndIf(s, ..) if s.0 as usize == opener))
+            .ok_or(Error::Block)?;
+        Ok((end, els))
+    }
+
+    /// A branch where `pred` holds (`Pred::None`: always), its target set when it is emitted.
+    fn branch(&mut self, pred: Pred) -> Result<usize, Error> {
         if self.nbranch == self.branches.len() {
             return Err(Error::Full);
         }
-        self.ctl = (Pred::NotP0, None);
+        self.ctl = (pred, None);
         let r = self.select(Op::Br, Mods(0), &[Spec::Fixed(Operand::imm(0), 0)], &[]);
         self.ctl = (Pred::None, None);
         r?;
-        self.block = Some((d, self.n - 1, self.nimm, self.nfloat));
+        Ok(self.n - 1)
+    }
+
+    /// The branch `br` goes to the next instruction.
+    fn land(&mut self, br: usize) {
+        self.branches[self.nbranch] = (br, self.n);
+        self.nbranch += 1;
+    }
+
+    /// A block's start: the test, the result's `else` value (when there is no else block),
+    /// and a branch over the block where the test fails.
+    fn begin_if(&mut self, k: usize, cond: Cond, a: Value, b: Value) -> Result<(), Error> {
+        let (e, els) = self.block_of(k)?;
+        let (Node::EndIf(_, _, otherwise), ty) = self.b.nodes[e] else { unreachable!() };
+        let (a, b) = (self.src(a), self.src(b));
+        let d = self.vreg(ty)?;
+        self.test(cond, a, b)?;
+        if els.is_none() {
+            let other = self.src(otherwise);
+            let other = self.plain(other, ty == Ty::Int)?;
+            for j in 0..ty.regs() {
+                self.put(Mods::SKIPINV, d, j, other, j)?;
+            }
+        }
+        if self.nblock == self.blocks.len() {
+            return Err(Error::Full);
+        }
+        let br = self.branch(Pred::NotP0)?;
+        self.blocks[self.nblock] = (d, br, self.nimm, self.nfloat);
+        self.nblock += 1;
         Ok(())
     }
 
-    /// A block's end: its `then` value into the result, and the branch's target after it.
-    fn end_if(&mut self, then: Value, n: u8) -> Result<u16, Error> {
-        let (d, br, nimm, nfloat) = self.block.take().ok_or(Error::Block)?;
-        let int = self.b.ty(then) == Some(Ty::Int);
+    /// The then block's end, the else block's start: the then value into the result, a branch
+    /// over the else block, and the test's branch to it.
+    fn begin_else(&mut self, k: usize) -> Result<(), Error> {
+        let Node::Else(start) = self.b.nodes[k].0 else { unreachable!() };
+        let (e, _) = self.block_of(start.0 as usize)?;
+        let (Node::EndIf(_, then, _), ty) = self.b.nodes[e] else { unreachable!() };
+        let (d, br, nimm, nfloat) = *self.blocks[..self.nblock].last().ok_or(Error::Block)?;
         let t = self.src(then);
+        let t = self.plain(t, ty == Ty::Int)?;
+        for j in 0..ty.regs() {
+            self.put(Mods::SKIPINV, d, j, t, j)?;
+        }
+        let over = self.branch(Pred::None)?;
+        self.land(br);
+        self.blocks[self.nblock - 1].1 = over;
+        (self.nimm, self.nfloat) = (nimm, nfloat);
+        Ok(())
+    }
+
+    /// A block's end: its last value (the then block's, or the else block's) into the result,
+    /// and the branch over it to the next instruction.
+    fn end_if(&mut self, last: Value, n: u8) -> Result<u16, Error> {
+        if self.nblock == 0 {
+            return Err(Error::Block);
+        }
+        self.nblock -= 1;
+        let (d, br, nimm, nfloat) = self.blocks[self.nblock];
+        let int = self.b.ty(last) == Some(Ty::Int);
+        let t = self.src(last);
         let t = self.plain(t, int)?;
         for j in 0..n {
             self.put(Mods::SKIPINV, d, j, t, j)?;
         }
-        self.branches[self.nbranch] = (br, self.n);
-        self.nbranch += 1;
+        self.land(br);
         // What the block copied is not there where it did not run.
         (self.nimm, self.nfloat) = (nimm, nfloat);
         Ok(d)
@@ -763,6 +884,15 @@ impl<'b> Lower<'b> {
             Spec::Dest { vreg: d, off: l0, mask: if two { 3 } else { 1 }, comps: if two { 3 << l0 } else { 1 << l0 } }
         };
         match node {
+            Node::Float(Op::Vadd, a, b) if self.product(a).is_some() || self.product(b).is_some() => {
+                let (p, c) = if self.product(a).is_some() { (a, b) } else { (b, a) };
+                let (x, y, neg) = self.product(p).unwrap();
+                let (x, y, c) = (self.src(x), self.src(y), self.src(c));
+                let x = if neg { self.negated(x) } else { x };
+                for h in pairs(n) {
+                    self.select(Op::Vmad, s, &[half(h), vec(x, h), vec(y, h), vec(c, h)], &[(1, 2)])?;
+                }
+            }
             Node::Float(op, a, b) => {
                 let (a, b) = (self.src(a), self.src(b));
                 for h in pairs(n) {
@@ -866,6 +996,7 @@ impl<'b> Lower<'b> {
             | Node::Neg(_)
             | Node::Abs(_)
             | Node::If(..)
+            | Node::Else(_)
             | Node::EndIf(..) => {
                 unreachable!()
             }
@@ -1084,9 +1215,11 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
         insts: [MInst { inst: blank, refs: [NOREF; MAX_ARGS], width: [0; MAX_ARGS], dead: false, keeps: NOREF };
             MAX_INSTS],
         ctl: (Pred::None, None),
-        block: None,
-        branches: [(0, 0); 8],
+        blocks: [(NO, 0, 0, 0); 8],
+        nblock: 0,
+        branches: [(0, 0); 16],
         nbranch: 0,
+        fused: [false; MAX_VALUES],
         n: 0,
         vregs: [VReg { n: 0, size: 0, align: 1, fixed: None, phys: 0 }; MAX_VREGS],
         nv: 0,
@@ -1114,6 +1247,34 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
     }
     if b.open != 0 {
         return Err(Error::Block);
+    }
+    // How often each value is read; a product read only by a sum is computed there, with it,
+    // by `vmad` (which rounds the product as `vmul` and the sum as `vadd` do: measured, probes
+    // 94 and 97 to 100, so the result is the same).
+    let mut uses = [0u8; MAX_VALUES];
+    for &(_, v) in &b.outputs[..b.outs] {
+        uses[v.0 as usize] = 2;
+    }
+    for k in (0..b.len).filter(|&k| needed[k]) {
+        let (args, n) = b.nodes[k].0.args();
+        for v in &args[..n] {
+            uses[v.0 as usize] = uses[v.0 as usize].saturating_add(1);
+        }
+    }
+    for k in (0..b.len).filter(|&k| needed[k]) {
+        if let Node::Float(Op::Vadd, x, y) = b.nodes[k].0 {
+            for v in [x, y] {
+                // The product, or its negation, read once.
+                let m = match b.nodes[v.0 as usize].0 {
+                    Node::Neg(m) if uses[v.0 as usize] == 1 => m,
+                    _ => v,
+                };
+                if matches!(b.nodes[m.0 as usize].0, Node::Float(Op::Vmul, ..)) && uses[m.0 as usize] == 1 {
+                    l.fused[m.0 as usize] = true;
+                    break;
+                }
+            }
+        }
     }
     for k in 0..b.len {
         if needed[k] {

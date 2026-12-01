@@ -395,6 +395,17 @@ From `gpu_render_test`'s probes 71–89 (constants into registers, the result re
   store source does. `vmad`'s sources read z and w as 0, in each slot (`vmad r4, r0.wwww, r0,
   r6` gives 0): a pair only. The two-source instructions' second source not measured for
   temporaries (a constant's z, w there read 0).
+- **The second source** of the two-source instructions reads a pair: a temporary's z and w
+  read 0 there (`vadd r4, r6, r0.zwzw` and `vmul r4, r6, r0.wwww` give 0; probes 92, 93).
+- **`vdp`** sums four lanes (`vdp r0, r0, r4.xyxy` with 1, 2, 3, 4 and 16, 32: 256) into x
+  and y: its first source four registers, its second a pair, z and w 0, and those products
+  are made (r2 infinite gives NaN, 0x7fffffff; probes 90, 91, 95, 96). A dot of two lanes
+  from it is wrong where the next registers hold an infinity or a NaN.
+- **Rounding.** `vadd` to the nearest, ties to even (1 + 2^-24: 1.0). `vmul` to the nearest,
+  ties up ((1 + 2^-12)^2: 1 + 2^-11 + 2^-23, not to even; 1 + 2^-12 + 2^-13 + 2^-25, not a
+  tie: 1 + 2^-12 + 2^-13). `vmad` is not fused: its product rounded as `vmul`'s, then its
+  sum as `vadd`'s ((1 + 2^-12)^2 − 1: 2^-11 + 2^-23; fused it would be 2^-11 + 2^-24).
+  Probes 94, 97 to 101. So `vmul` then `vadd` and `vmad` agree.
 - An instruction reads its sources before it writes, lanes crossed included (`vmul r0,
   r0.yxwz, r2`: probes of `exynos_5410_usc`).
 

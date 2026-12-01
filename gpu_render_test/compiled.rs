@@ -346,6 +346,55 @@ const PROBES: &[Probe] = &[
         },
     },
     Probe {
+        name: "usc text: else if (x 3.0, y 0.5: the second, 2.0)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;           // 0.0, so that nothing folds
+                 let x = z + 3.0;
+                 let y = z + 0.5;
+                 pa0 = if x < 0.0 { rcp(x) } else if y < 1.0 { y * 4.0 } else 8.0;",
+            );
+            2.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: an else block (y 0.5 > 1.0 no: x x 3.0, 9.0)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let x = z + 3.0;
+                 let y = z + 0.5;
+                 pa0 = if y > 1.0 { 16.0 + y } else { x * x };",
+            );
+            9.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: a block in a block (x 3.0: a 6.0, 6.0 + 0.5)",
+        build: |b| {
+            *b = parse(
+                "let x = pa0: float + 3.0;
+                 let v = if x > 1.0 {
+                     let a = x * 2.0;
+                     if a > 5.0 { a + 0.5 } else a
+                 } else 0.25;
+                 pa0 = v;",
+            );
+            6.5f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: a loop, unrolled (s = 2s + i four times from 1: 27)",
+        build: |b| {
+            *b = parse(
+                "let s = pa0: float + 1.0;
+                 for i in 0..4 { s = s * 2.0 + i; }
+                 pa0 = s;",
+            );
+            27.0f32.to_bits()
+        },
+    },
+    Probe {
         name: "usc: less than a constant (0.375 < 0.5: 1.0, 0.75 < 0.5: 0.0), summed",
         build: |b| {
             let (x, y) = (f(b, &[0.375]), f(b, &[0.75]));
@@ -397,8 +446,12 @@ fn modulate() -> Program {
 
 /// The program `src` (the text front end's) compiles to.
 fn text(name: &str, src: &str) -> Program {
-    let b = exynos_5410_usc::parse(src).unwrap_or_else(|e| panic!("{name}: {e}"));
-    compile(name, &b)
+    compile(name, &parse(src))
+}
+
+/// The builder of `src`.
+fn parse(src: &str) -> Builder {
+    exynos_5410_usc::parse(src).unwrap_or_else(|e| panic!("{e}: {src}"))
 }
 
 fn words(s: &mut String, name: &str, p: &Program) {

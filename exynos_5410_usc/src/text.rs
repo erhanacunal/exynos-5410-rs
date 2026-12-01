@@ -7,8 +7,9 @@
 //! pa0 = pack(c);                    // an output
 //! ```
 //!
-//! - **Statements**: `let name = expr;`, and `loc = expr;` an output (`pa`, `sa` or `o` and its
-//!   register number). Names may be bound again; a block's go with it.
+//! - **Statements**: `let name = expr;`, `name = expr;`, `for …`, and `loc = expr;` an output
+//!   (`pa`, `sa` or `o` and its register number). Names may be bound again; a block's go
+//!   with it.
 //! - **Inputs**: `pa4: vec2`, `sa0: float` (`float`, `vec2`, `vec3`, `vec4`, `int`).
 //! - **Literals**: a number with a `.` or an exponent is a float (`0.5`, `1e3`), else an
 //!   integer (`255`, `0xff00`).
@@ -20,7 +21,12 @@
 //!   state)` (the state an integer literal), `select(a < b, then, else)`.
 //! - **Blocks**: `if a < b { let …; value } else value`: the block is computed only where the
 //!   comparison holds; `else`'s value (a name, a literal, a call: no binary operator without
-//!   parentheses) is computed before it. Comparisons `<` `<=` `==` `!=`
+//!   parentheses) is computed before it. `else { … }` and `else if …` make an else block,
+//!   computed only where the comparison fails. Blocks may be in blocks.
+//! - **Assignments**: `name = expr;` to a bound name (not, in an `if` block, one from outside
+//!   it).
+//! - **Loops**: `for i in 0..4 { statements }`, unrolled: the statements once for each `i`
+//!   (a float constant), at most 64 times; assignments carry from one to the next. Comparisons `<` `<=` `==` `!=`
 //!   `>=` `>` of single floats.
 //! - `//` comments to the end of the line.
 
@@ -34,8 +40,15 @@ const MAX_NAMES: usize = 64;
 
 /// `src` as a [`Builder`]'s values and outputs; [`Error::Syntax`] with the byte it is at.
 pub fn parse(src: &str) -> Result<Builder, Error> {
-    let mut p =
-        Parser { src: src.as_bytes(), text: src, at: 0, b: Builder::new(), names: [("", Value(0)); MAX_NAMES], n: 0 };
+    let mut p = Parser {
+        src: src.as_bytes(),
+        text: src,
+        at: 0,
+        b: Builder::new(),
+        names: [("", Value(0)); MAX_NAMES],
+        n: 0,
+        fence: 0,
+    };
     p.space();
     while p.at < p.src.len() {
         p.statement()?;
@@ -54,6 +67,8 @@ struct Parser<'s> {
     b: Builder,
     names: [(&'s str, Value); MAX_NAMES],
     n: usize,
+    /// The names below it may not be assigned (they are of outside the `if` block being read).
+    fence: usize,
 }
 
 type R<T> = Result<T, Error>;
@@ -136,6 +151,7 @@ impl<'s> Parser<'s> {
     }
 
     fn statement(&mut self) -> R<()> {
+        self.space();
         let start = self.at;
         match self.ident() {
             Some("let") => {
@@ -144,6 +160,15 @@ impl<'s> Parser<'s> {
                 let v = self.expr()?;
                 self.expect(";")?;
                 self.bind(name, v)
+            }
+            Some("for") => self.repeat(),
+            Some(name) if self.names[..self.n].iter().any(|(n, _)| *n == name) && self.eat("=") => {
+                let k = self.names[..self.n].iter().rposition(|(n, _)| *n == name).unwrap_or(0);
+                if k < self.fence {
+                    return Err(Error::Syntax(start as u32));
+                }
+                self.names[k].1 = self.expr()?;
+                self.expect(";")
             }
             Some(name) if Self::loc(name).is_some() && self.eat("=") => {
                 let v = self.expr()?;
@@ -384,13 +409,28 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `if a < b { … } else e`, after the `if`: `else`'s value first (it must be there before
-    /// the block), then the block.
-    fn block(&mut self) -> R<Value> {
-        let (cond, x, y) = self.comparison()?;
-        self.expect("{")?;
-        let open = self.at;
-        // To the block's end.
+    /// Whether a statement comes next: `let`, `for`, or a name and `=`.
+    fn at_statement(&mut self) -> bool {
+        let at = self.at;
+        let r = match self.ident() {
+            Some("let" | "for") => true,
+            Some(_) => self.eat("="),
+            None => false,
+        };
+        self.at = at;
+        r
+    }
+
+    /// Whether the word `w` comes next (not taken).
+    fn peek(&mut self, w: &str) -> bool {
+        let at = self.at;
+        let r = self.ident() == Some(w);
+        self.at = at;
+        r
+    }
+
+    /// After a `{`: to after its `}`.
+    fn skip_block(&mut self) -> R<()> {
         let mut depth = 1;
         while depth > 0 {
             match self.src.get(self.at) {
@@ -407,26 +447,91 @@ impl<'s> Parser<'s> {
             }
             self.at += 1;
         }
+        Ok(())
+    }
+
+    /// An `if` block's body, after its `{`: statements, then its value, and the `}`. Its names
+    /// go with it; the names from before it may not be assigned in it.
+    fn body(&mut self) -> R<Value> {
+        let (names, fence) = (self.n, self.fence);
+        self.fence = self.n;
+        while self.at_statement() {
+            self.statement()?;
+        }
+        let v = self.expr()?;
+        self.expect("}")?;
+        (self.n, self.fence) = (names, fence);
+        Ok(v)
+    }
+
+    /// A decimal count.
+    fn count(&mut self) -> R<u32> {
+        self.space();
+        let len = self.src[self.at..].iter().take_while(|c| c.is_ascii_digit()).count();
+        let n = self.text[self.at..self.at + len].parse().map_err(|_| Error::Syntax(self.at as u32))?;
+        self.at += len;
+        Ok(n)
+    }
+
+    /// `for i in a..b { … }`, after the `for`: the statements once for each i from a up to b
+    /// (unrolled; `i` a float constant), at most 64 times. Its names go with each turn;
+    /// assignments to the names from before it stay.
+    fn repeat(&mut self) -> R<()> {
+        let at = self.at;
+        let name = self.ident().ok_or(Error::Syntax(at as u32))?;
+        self.expect("in")?;
+        let from = self.count()?;
+        self.expect("..")?;
+        let to = self.count()?;
+        if to < from || to - from > 64 {
+            return Err(Error::Syntax(at as u32));
+        }
+        self.expect("{")?;
+        let body = self.at;
+        self.skip_block()?;
+        let end = self.at;
+        for k in from..to {
+            let names = self.n;
+            let i = self.b.float(&[k as f32]);
+            self.bind(name, i)?;
+            self.at = body;
+            while !self.eat("}") {
+                self.statement()?;
+            }
+            self.n = names;
+        }
+        self.at = end;
+        Ok(())
+    }
+
+    /// `if a < b { … } else e`, after the `if`. With `else { … }` or `else if`, an else block;
+    /// else `e` is read first (it must be there before the block), then the block.
+    fn block(&mut self) -> R<Value> {
+        let (cond, x, y) = self.comparison()?;
+        self.expect("{")?;
+        let open = self.at;
+        self.skip_block()?;
         self.expect("else")?;
+        self.space();
+        if self.src.get(self.at) == Some(&b'{') || self.peek("if") {
+            self.at = open;
+            self.b.begin_if(cond, x, y);
+            let then = self.body()?;
+            self.expect("else")?;
+            self.b.begin_else();
+            let otherwise = if self.eat("{") {
+                self.body()?
+            } else {
+                self.expect("if")?;
+                self.block()?
+            };
+            return Ok(self.b.end_if(then, otherwise));
+        }
         let otherwise = self.unary()?;
         let end = self.at;
-        // The block: its statements, then its value.
         self.at = open;
         self.b.begin_if(cond, x, y);
-        let names = self.n;
-        loop {
-            let at = self.at;
-            if self.ident() == Some("let") {
-                self.at = at;
-                self.statement()?;
-            } else {
-                self.at = at;
-                break;
-            }
-        }
-        let then = self.expr()?;
-        self.expect("}")?;
-        self.n = names;
+        let then = self.body()?;
         self.at = end;
         Ok(self.b.end_if(then, otherwise))
     }

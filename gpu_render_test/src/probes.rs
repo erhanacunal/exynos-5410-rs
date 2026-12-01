@@ -50,7 +50,7 @@ pub const PROBES: [Probe; HAND.len() + COMPILED.len()] = {
 // The compiled probes (`COMPILED`) and pixel programs, from `build.rs`.
 include!(concat!(env!("OUT_DIR"), "/compiled.rs"));
 
-const HAND: [Probe; 90] = [
+const HAND: [Probe; 102] = [
     Probe {
         name: "vpckf16f32 1.0, -2.0 into lanes x, y",
         code: "limm.skipinv r0, #0x3f800000\nlimm.skipinv r1, #0xc0000000\nlimm.skipinv pa0, #0\nvpckf16f32.skipinv pa0.xy, r0, r2, xyzw",
@@ -547,21 +547,13 @@ mov.skipinv pa0, r5",
         code: "limm.skipinv r1, #0x10001\nlimm.skipinv r2, #0xf0e08890\nlimm.skipinv r3, #0\nlimm.skipinv r0, #0xaaaaaaaa\nima16.skipinv r0, r1, #-1.s8, #0\nmov.skipinv pa0, r0",
         expected: 0xffff_ffff,
     },
-    Probe {
-        name: "constants: mov c3 (libusc's table: 1.0)",
-        code: "mov.skipinv pa0, c3",
-        expected: 0x3f80_0000,
-    },
+    Probe { name: "constants: mov c3 (libusc's table: 1.0)", code: "mov.skipinv pa0, c3", expected: 0x3f80_0000 },
     Probe {
         name: "constants: mov c44: pair 44's first (libusc's flat entry 88)",
         code: "mov.skipinv pa0, c44",
         expected: 0x39a8_3da8,
     },
-    Probe {
-        name: "constants: mov c63: pair 63's first",
-        code: "mov.skipinv pa0, c63",
-        expected: 0x7fff_7fff,
-    },
+    Probe { name: "constants: mov c63: pair 63's first", code: "mov.skipinv pa0, c63", expected: 0x7fff_7fff },
     Probe {
         name: "constants: vadd 0, c8: x (pair 8's first, 512.0)",
         code: "limm.skipinv r2, #0
@@ -725,6 +717,140 @@ limm.skipinv r7, #0
 vmul.skipinv r4, c8, r0.xxxx
 mov.skipinv pa0, r4",
         expected: 0x4400_0000,
+    },
+    Probe {
+        name: "vdp r0, r0, r4: x (1, 2, 3, 4 . 16, 32: 80, b reads a pair)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x40800000
+limm.skipinv r4, #0x41800000
+limm.skipinv r5, #0x42000000
+limm.skipinv r6, #0x42800000
+limm.skipinv r7, #0x43000000
+vdp.skipinv r0, r0, r4
+mov.skipinv pa0, r0",
+        expected: 0x42a0_0000,
+    },
+    Probe {
+        name: "vdp r0, r0, r4: y (the same)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x40800000
+limm.skipinv r4, #0x41800000
+limm.skipinv r5, #0x42000000
+limm.skipinv r6, #0x42800000
+limm.skipinv r7, #0x43000000
+vdp.skipinv r0, r0, r4
+mov.skipinv pa0, r1",
+        expected: 0x42a0_0000,
+    },
+    Probe {
+        name: "temporaries: vadd r4, r6, r0.zwzw: 0 (b reads a pair: z, w 0)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x40800000
+limm.skipinv r6, #0
+limm.skipinv r7, #0
+vadd.skipinv r4, r6, r0.zwzw
+mov.skipinv pa0, r4",
+        expected: 0x0000_0000,
+    },
+    Probe {
+        name: "temporaries: vmul r4, r6, r0.wwww: 0 (b, w 0)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x40800000
+limm.skipinv r6, #0x3f800000
+limm.skipinv r7, #0x3f800000
+vmul.skipinv r4, r6, r0.wwww
+mov.skipinv pa0, r4",
+        expected: 0x0000_0000,
+    },
+    Probe {
+        name: "vmad (1 + 2^-12)^2 - 1: 2^-11 + 2^-23 (the product rounded up, then the sum)",
+        code: "limm.skipinv r0, #0x3f800800
+limm.skipinv r1, #0x3f800800
+limm.skipinv r2, #0xbf800000
+limm.skipinv r3, #0xbf800000
+vmad.skipinv r4, r0, r0, r2
+mov.skipinv pa0, r4",
+        expected: 0x3a00_0800,
+    },
+    Probe {
+        name: "vdp r0, r0, r4.xyxy: 256 if four lanes, 80 if two",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x40800000
+limm.skipinv r4, #0x41800000
+limm.skipinv r5, #0x42000000
+vdp.skipinv r0, r0, r4.xyxy
+mov.skipinv pa0, r0",
+        expected: 0x4380_0000,
+    },
+    Probe {
+        name: "vdp r0, r0, r4 with r2 infinite: NaN if a's z is multiplied (by 0)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x7f800000
+limm.skipinv r3, #0x40800000
+limm.skipinv r4, #0x41800000
+limm.skipinv r5, #0x42000000
+vdp.skipinv r0, r0, r4
+mov.skipinv pa0, r0",
+        expected: 0x7fff_ffff,
+    },
+    Probe {
+        name: "vmul (1 + 2^-12)^2, a tie: rounded up, 1 + 2^-11 + 2^-23 (not to even)",
+        code: "limm.skipinv r0, #0x3f800800
+limm.skipinv r1, #0x3f800800
+vmul.skipinv r4, r0, r0
+mov.skipinv pa0, r4",
+        expected: 0x3f80_1001,
+    },
+    Probe {
+        name: "vadd 1 + 2^-24, a tie: 1.0 to even, 1 + 2^-23 up",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x3f800000
+limm.skipinv r6, #0x33800000
+limm.skipinv r7, #0x33800000
+vadd.skipinv r4, r0, r6
+mov.skipinv pa0, r4",
+        expected: 0x3f80_0000,
+    },
+    Probe {
+        name: "vmad 1 x 1 + 2^-24: the sum's tie",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x3f800000
+limm.skipinv r2, #0x33800000
+limm.skipinv r3, #0x33800000
+vmad.skipinv r4, r0, r0, r2
+mov.skipinv pa0, r4",
+        expected: 0x3f80_0000,
+    },
+    Probe {
+        name: "vmad (1 + 2^-12)^2 + 0: the product's tie",
+        code: "limm.skipinv r0, #0x3f800800
+limm.skipinv r1, #0x3f800800
+limm.skipinv r2, #0
+limm.skipinv r3, #0
+vmad.skipinv r4, r0, r0, r2
+mov.skipinv pa0, r4",
+        expected: 0x3f80_1001,
+    },
+    Probe {
+        name: "vmul (1 + 2^-12)(1 + 2^-13): not a tie (a quarter of an ulp over): to the nearest, 1 + 3 x 2^-13",
+        code: "limm.skipinv r0, #0x3f800800
+limm.skipinv r1, #0x3f800800
+limm.skipinv r6, #0x3f800400
+limm.skipinv r7, #0x3f800400
+vmul.skipinv r4, r0, r6
+mov.skipinv pa0, r4",
+        expected: 0x3f80_0c00,
     },
 ];
 

@@ -96,7 +96,10 @@ pub(crate) enum Node {
     Select(Cond, Value, Value, Value, Value),
     /// The start of a block that runs only where a − b meets the condition.
     If(Cond, Value, Value),
-    /// The end of the block that starts at the `If`: its `then` where it ran, else `else`.
+    /// The start of the `If`'s else block, which runs where it does not.
+    Else(Value),
+    /// The end of the blocks that start at the `If` (or its `Else`, which then it names): the
+    /// then block's value where it ran, else the else block's (or a value from before).
     EndIf(Value, Value, Value),
 }
 
@@ -109,7 +112,7 @@ impl Node {
             Node::Swizzle(a, _) | Node::Neg(a) | Node::Abs(a) | Node::Frac(a) | Node::Complex(_, a) => {
                 ([a, p, p, p], 1)
             }
-            Node::Unpack(a) | Node::Pack(a) | Node::Sample2d(a, _) => ([a, p, p, p], 1),
+            Node::Unpack(a) | Node::Pack(a) | Node::Sample2d(a, _) | Node::Else(a) => ([a, p, p, p], 1),
             Node::Float(_, a, b) | Node::Int(_, a, b) | Node::If(_, a, b) => ([a, b, p, p], 2),
             Node::Mad(a, b, c) | Node::EndIf(a, b, c) => ([a, b, c, p], 3),
             Node::Select(_, a, b, c, d) => ([a, b, c, d], 4),
@@ -164,6 +167,22 @@ impl Builder {
         if (v.0 as usize) < self.len { Some(self.nodes[v.0 as usize].1) } else { None }
     }
 
+    /// Whether `v` may be read in block `block` (its opening node + 1; 0 outside every block):
+    /// `v` is of it or of a block it is in.
+    fn visible(&self, v: Value, block: u16) -> bool {
+        let Some(&s) = self.scope.get(v.0 as usize) else { return false };
+        let mut b = block;
+        loop {
+            if b == s {
+                return true;
+            }
+            if b == 0 {
+                return false;
+            }
+            b = self.scope[b as usize - 1];
+        }
+    }
+
     fn fail(&mut self, e: Error) -> Value {
         self.error.get_or_insert(e);
         POISON
@@ -173,20 +192,19 @@ impl Builder {
         if self.error.is_some() {
             return POISON;
         }
-        // A value of a block only in it (`EndIf` reads its `then`).
+        // A value of a block only in it and the blocks in it (`end_if` checks its own).
         let (args, n) = node.args();
-        let reads = if let Node::EndIf(..) = node { &args[..0] } else { &args[..n] };
-        if reads.iter().any(|v| !matches!(self.scope[v.0 as usize], 0) && self.scope[v.0 as usize] != self.open) {
+        let reads = if let Node::EndIf(..) | Node::Else(_) = node { &args[..0] } else { &args[..n] };
+        if reads.iter().any(|&v| !self.visible(v, self.open)) {
             return self.fail(Error::Block);
         }
         // The same operation on the same values is the same value (constants shared,
         // `floor` and `fract` of one value computing it once), but one of a block outside it,
         // and a block's start and end.
         let open = self.open;
-        let fresh = matches!(node, Node::If(..) | Node::EndIf(..));
+        let fresh = matches!(node, Node::If(..) | Node::Else(_) | Node::EndIf(..));
         if !fresh
-            && let Some(k) =
-                (0..self.len).find(|&k| self.nodes[k] == (node, ty) && (self.scope[k] == 0 || self.scope[k] == open))
+            && let Some(k) = (0..self.len).find(|&k| self.nodes[k] == (node, ty) && self.visible(Value(k as u16), open))
         {
             return Value(k as u16);
         }
@@ -464,14 +482,11 @@ impl Builder {
         }
     }
 
-    /// Starts a block: the values made until [`Builder::end_if`] are computed only where `a` −
-    /// `b` meets `cond` (a branch over them elsewhere; `a`, `b` single floats). Its values may
-    /// be read only in it, and by `end_if`; one block at a time.
+    /// Starts a block: the values made until [`Builder::end_if`] (or [`Builder::begin_else`])
+    /// are computed only where `a` − `b` meets `cond` (a branch over them elsewhere; `a`, `b`
+    /// single floats). Its values may be read only in it (and the blocks in it), and by
+    /// `end_if`. Blocks may be in blocks.
     pub fn begin_if(&mut self, cond: Cond, a: Value, b: Value) {
-        if self.open != 0 {
-            self.fail(Error::Block);
-            return;
-        }
         match (self.ty(a), self.ty(b)) {
             (Some(Ty::Float(1)), Some(Ty::Float(1))) => {
                 let v = self.push(Node::If(cond, a, b), Ty::Int);
@@ -485,22 +500,43 @@ impl Builder {
         }
     }
 
-    /// Ends the block: `then` (of it, or from before it) where it ran, else `otherwise` (from
-    /// before it), of one type.
+    /// Ends the block [`Builder::begin_if`] started and starts its else block: the values made
+    /// until [`Builder::end_if`] are computed only where the test fails.
+    pub fn begin_else(&mut self) {
+        let start = self.open.wrapping_sub(1) as usize;
+        if self.open == 0 || !matches!(self.nodes[start].0, Node::If(..)) {
+            self.fail(Error::Block);
+            return;
+        }
+        // Of the block the `If` is in.
+        self.open = self.scope[start];
+        let v = self.push(Node::Else(Value(start as u16)), Ty::Int);
+        if v != POISON {
+            self.open = v.0 + 1;
+        }
+    }
+
+    /// Ends the block: `then` (of the then block, or from before it) where the test held, else
+    /// `otherwise` (of the else block, or from before the `if`), of one type.
     pub fn end_if(&mut self, then: Value, otherwise: Value) -> Value {
         if self.open == 0 {
             return self.fail(Error::Block);
         }
-        let start = Value(self.open - 1);
-        if self.ty(otherwise).is_some() && self.scope[otherwise.0 as usize] != 0 {
+        let opener = Value(self.open - 1);
+        let (start, other) = match self.nodes[opener.0 as usize].0 {
+            Node::If(..) => (opener, self.scope[opener.0 as usize]),
+            Node::Else(s) => (s, self.open),
+            _ => return self.fail(Error::Block),
+        };
+        if !self.visible(then, start.0 + 1) || !self.visible(otherwise, other) {
             return self.fail(Error::Block);
         }
         let t = match (self.ty(then), self.ty(otherwise)) {
             (Some(t), Some(e)) if t == e => t,
             _ => return self.fail(Error::Type),
         };
-        self.open = 0;
-        self.push(Node::EndIf(start, then, otherwise), t)
+        self.open = self.scope[start.0 as usize];
+        self.push(Node::EndIf(opener, then, otherwise), t)
     }
 
     /// 1.0 where `a` < `b`, else 0.0 (single floats).

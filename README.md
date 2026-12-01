@@ -750,6 +750,13 @@ core 1 started in 269 us
 - The compiler's text front end (`exynos_5410_usc::parse`): `let c = mad(pa0: vec4, sa0:
   vec4, sa4: vec4); pa0 = pack(c);`. The colour and modulate programs on the GPU come from
   it (the same words as built in Rust).
+- The compiler's blocks in blocks, else blocks and unrolled loops (`for i in 0..4 { s = s *
+  2.0 + i; }`: four `vmad`s). Measured for it: `vdp` sums four lanes (and multiplies what
+  follows a pair by 0: an infinity there gives NaN), the second source of the two-source
+  instructions reads a pair, `vmul` rounds ties up, `vadd` to even, `vmad` the product then
+  the sum (not fused). Constant folding and a product read once by a sum turned into `vmad`
+  follow that. 131 of 131 probes, 45 scene checks pixel exact (the animation 198.6 frames a
+  second, as the programs' places moved).
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

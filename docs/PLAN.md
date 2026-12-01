@@ -237,8 +237,15 @@ GPUs took teams years). Phases, each a stopping point:
       115 probes, every scene pixel exact. The text front end (`parse`, `src/text.rs`): lets,
       inputs, outputs, operators, swizzles, calls, `select`, `if … { … } else …`; the colour
       and modulate programs `gpu_render_test` runs are written in it (the same words).
-   5. Next: blocks in blocks and `else` blocks, loops; `vdp`; the two-source instructions'
-      second source width for temporaries; folding `mad` if the GPU rounds it twice. Smaller: `vdp` (measure what it sums), the
+   5. Done: blocks in blocks, else blocks (`begin_else`; text `else { … }`, `else if`),
+      loops unrolled in the text front end (`for i in 0..n`, assignments). Measured: `vdp`
+      sums four lanes (not used: it multiplies whatever follows a pair by 0, NaN on an
+      infinity); the second source reads a pair; `vmul` rounds ties up, `vadd` to even, and
+      `vmad` rounds the product, then the sum. So folding takes a product only off a tie,
+      folds `mad`, and a product read once by a sum becomes a `vmad`. 131 of 131 probes,
+      every scene pixel exact.
+   6. Next: loops with a branch back (a count or a test, values carried round), when a
+      program needs one that unrolling does not fit in 128 instructions. Smaller: `vdp` (measure what it sums), the
       two-source instructions' second source width for temporaries, folding `mad` if the GPU
       rounds it twice.
 

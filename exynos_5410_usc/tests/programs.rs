@@ -357,3 +357,66 @@ mov.skipinv o0, r0
     b.output(Loc::o(0), w);
     assert_eq!(b.compile().err(), Some(Error::Block));
 }
+
+/// An else block with a block in it: the test's branch goes to the else block, the then
+/// block's end branches over it; the inner block's branch to its own end.
+#[test]
+fn else_and_nested() {
+    let mut b = Builder::new();
+    let x = b.primary(0, Ty::Float(1));
+    let y = b.primary(1, Ty::Float(1));
+    let zero = b.float(&[0.0]);
+    b.begin_if(Cond::Gt, x, zero);
+    let r = b.rcp(x);
+    b.begin_else();
+    b.begin_if(Cond::Gt, y, zero);
+    let l = b.log2(y);
+    let inner = b.end_if(l, y);
+    let v = b.end_if(r, inner);
+    b.output(Loc::o(0), v);
+    listing(
+        &compile(&b),
+        "vadd.skipinv.tgt _, p0, pa0, c0.xxxx
+!p0 br #4
+vrcp.skipinv r0, pa0
+mov.skipinv o0, r0
+br #9
+mov.skipinv r0, pa1
+vadd.skipinv.tgt _, p0, r0, c0.xxxx
+mov.skipinv r0, pa1
+!p0 br #4
+mov.skipinv r2, pa1
+vlog.skipinv r2, r2
+mov.skipinv r0, r2
+mov.skipinv o0, r0
+",
+    );
+    // The then block's value in the else block: refused.
+    let mut b = Builder::new();
+    let x = b.primary(0, Ty::Float(1));
+    b.begin_if(Cond::Gt, x, x);
+    let r = b.rcp(x);
+    b.begin_else();
+    let s = b.add(r, x);
+    let v = b.end_if(r, s);
+    b.output(Loc::o(0), v);
+    assert_eq!(b.compile().err(), Some(Error::Block));
+}
+
+/// Folding as the GPU rounds: a product's tie is not folded (vmul rounds it up), `mad` is
+/// (product, then sum).
+#[test]
+fn folding() {
+    let mut b = Builder::new();
+    let t = b.float(&[1.0 + 1.0 / 4096.0]);
+    let p = b.mul(t, t);
+    b.output(Loc::o(0), p);
+    let three = b.float(&[3.0]);
+    let half = b.float(&[0.5]);
+    let m = b.mad(three, half, three);
+    b.output(Loc::o(1), m);
+    listing(
+        &compile(&b),
+        "limm.skipinv r0, #0x3f800800\nvmul.skipinv o0.x, r0.xxxx, r0.xxxx\nlimm.skipinv o1, #0x40900000\n",
+    );
+}

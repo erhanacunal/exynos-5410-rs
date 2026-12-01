@@ -1385,7 +1385,7 @@ pub enum Core {
 const CORE_INSTRUCTIONS: usize = 32;
 
 /// The most probes [`Programs::add_probes`] keeps.
-pub const MAX_PROBES: usize = 128;
+pub const MAX_PROBES: usize = 160;
 /// The most instructions a probe's code has.
 const PROBE_INSTRUCTIONS: usize = 24;
 /// The temporaries a probe may use: r0..r7 (with two primaries, as [`BITWISE_PRIMARIES`]).

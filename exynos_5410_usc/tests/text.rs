@@ -104,3 +104,49 @@ fn errors() {
         Some(Error::Syntax(74))
     );
 }
+
+#[test]
+fn else_blocks_and_loops() {
+    let mut b = Builder::new();
+    let x = b.primary(0, Ty::Float(1));
+    let y = b.primary(1, Ty::Float(1));
+    let zero = b.float(&[0.0]);
+    let one = b.float(&[1.0]);
+    // s = sum over i of x × i, unrolled.
+    let mut s = zero;
+    for i in 0..3 {
+        let k = b.float(&[i as f32]);
+        let t = b.mul(x, k);
+        s = b.add(s, t);
+    }
+    b.begin_if(Cond::Gt, x, zero);
+    let r = b.rcp(x);
+    b.begin_else();
+    b.begin_if(Cond::Lt, y, one);
+    let l = b.log2(y);
+    let inner = b.end_if(l, one);
+    let v = b.end_if(r, inner);
+    let o = b.add(v, s);
+    b.output(Loc::o(0), o);
+    same(
+        "let x = pa0: float;
+         let y = pa1: float;
+         let s = 0.0;
+         for i in 0..3 {
+             let t = x * i;      // gone after each turn
+             s = s + t;
+         }
+         let v = if x > 0.0 {
+             rcp(x)
+         } else if y < 1.0 {
+             log2(y)
+         } else 1.0;
+         o0 = v + s;",
+        &b,
+    );
+    // An outer name assigned in an `if` block.
+    assert_eq!(
+        parse("let x = pa0: float; let v = if x > 0.0 { x = 1.0; x } else x; o0 = v;").err(),
+        Some(Error::Syntax(41))
+    );
+}

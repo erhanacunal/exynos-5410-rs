@@ -350,9 +350,14 @@ GPUs took teams years). Phases, each a stopping point:
   nothing uses. The phone gets warm in long tests; the user powers it off between them.
   Done: the temperature sensors, the A15 clock from 200 MHz to SBOOT's 800, and a governor that
   throttles by temperature (`drivers::tmu`, `cpufreq`, `thermal`, `thermal_test`, README).
-  Not yet: lowering `vdd_arm` with the clock (the kernel's ASV table; the real power saving),
-  rates above 800 MHz (need a higher voltage), the A7 cluster (KPLL), the TMU's interrupts
-  instead of polling, the governor from a timer interrupt.
+  Done: `vdd_arm` with the clock from the kernel's ASV table (`asv`,
+  `cpufreq::enable_voltage_scaling`): group 3, 900 mV at every rate up to 800 against SBOOT's
+  1.0 V, 1.3-1.5 °C cooler under full load (README). Below 800 MHz the table gives nothing
+  more (900 mV is its floor), so the clock alone saves power there.
+  Not yet: rates above 800 MHz (now possible: the ASV table has their voltages, raised
+  before the clock), the A7 cluster (KPLL), the TMU's interrupts instead of polling, the
+  governor from a timer interrupt, the body bias: the kernel sets `BB_CON0` (PMU + 0x780) to
+  `ABB_X080` for group 3 (`arm_asv_abb_info`); what SBOOT leaves there is not read yet.
 
 ## Done
 

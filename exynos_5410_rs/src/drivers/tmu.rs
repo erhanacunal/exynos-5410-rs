@@ -178,6 +178,11 @@ impl Tmu {
     pub fn hottest(&self) -> Option<i32> {
         self.all().into_iter().flatten().max()
     }
+
+    /// The coldest sensor's temperature, which the kernel's cold check uses, or `None`.
+    pub fn coldest(&self) -> Option<i32> {
+        self.all().into_iter().flatten().min()
+    }
 }
 
 fn ungate() {

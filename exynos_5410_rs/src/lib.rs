@@ -41,6 +41,7 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![warn(missing_docs)]
 
+pub mod asv;
 pub mod atags;
 pub mod chipid;
 pub mod clock;

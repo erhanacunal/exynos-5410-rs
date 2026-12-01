@@ -39,6 +39,11 @@ pub const LDOS: u8 = 38;
 pub const REG_B1CTRL1: u8 = 0x25;
 /// The buck of the GPU's `vdd_g3d` (`board-universal5410-pmic-sec.c`, `s2m_buck4_consumer`).
 pub const BUCK_G3D: u8 = 4;
+/// The buck of the Cortex-A15 cluster's `vdd_arm` (`s2m_buck2_consumer`).
+pub const BUCK_ARM: u8 = 2;
+/// `S2MPS11_REG_RAMP`: bits 6-7 buck 2's ramp rate (6.25 mV/µs shifted left by the field,
+/// `get_ramp_delay`), bit 3 its ramp enable.
+pub const REG_RAMP: u8 = 0x10;
 
 /// LDO of the SoC's MIPI 1.0 V (`vmipi_1.0v_ap`).
 pub const LDO_MIPI_1V0: u8 = 6;
@@ -172,8 +177,8 @@ impl S2mps11 {
         Ok(Self::decode_ldo(number, self.read(REG_L1CTRL + number - 1)?))
     }
 
-    /// The state of buck `number`, 1 to 4. Read only: these supply the SoC's cores, memory
-    /// and GPU, and this crate never writes them.
+    /// The state of buck `number`, 1 to 4. These supply the SoC's cores, memory and GPU; see
+    /// [`set_buck_voltage`](Self::set_buck_voltage).
     ///
     /// # Panics
     ///
@@ -189,6 +194,31 @@ impl S2mps11 {
             _ => Mode::On,
         };
         Ok(Buck { number, control: raw[0], selector: raw[1], mode, microvolts: 600_000 + u32::from(raw[1]) * 6250 })
+    }
+
+    /// The ramp rate of buck 2 as the PMIC is set, in µV per µs: 6250 shifted left by
+    /// [`REG_RAMP`]'s bits 6-7 (the board file asks for 12 mV/µs, field 1).
+    pub fn buck2_ramp_uv_per_us(&self) -> Result<u32, hsi2c::Error> {
+        Ok(6250 << (self.read(REG_RAMP)? >> 6))
+    }
+
+    /// Sets buck `number`'s voltage, rounded down to its 6.25 mV step, and returns its state
+    /// read back. The PMIC ramps to it: a caller raising the voltage waits for
+    /// [`buck2_ramp_uv_per_us`](Self::buck2_ramp_uv_per_us) before relying on it.
+    ///
+    /// These bucks supply the SoC's cores, memory and GPU: a voltage too low for what runs
+    /// on them stops the phone, and the PMIC keeps the setting through a restart of the SoC.
+    /// Only [`cpufreq`](crate::cpufreq) sets `vdd_arm`, from the kernel's tables.
+    ///
+    /// # Panics
+    ///
+    /// If `number` is out of range, or `microvolts` is outside 0.6-1.5 V (the board's
+    /// constraints for buck 2).
+    pub fn set_buck_voltage(&self, number: u8, microvolts: u32) -> Result<Buck, hsi2c::Error> {
+        assert!((1..=4).contains(&number));
+        assert!((600_000..=1_500_000).contains(&microvolts));
+        self.write(REG_B1CTRL1 + 2 * (number - 1) + 1, ((microvolts - 600_000) / 6250) as u8)?;
+        self.buck(number)
     }
 
     /// Sets LDO `number`'s mode, keeping its voltage (`s2mps11_reg_enable` /

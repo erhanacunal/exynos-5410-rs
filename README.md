@@ -29,9 +29,11 @@ cite its files.
   - `drivers::display`: the whole display from reset in one call, with a brightness level,
     and with its PMIC supplies off and on
   - `drivers::{hsi2c, s2mps11}`: the HS-I2C master (polled) and the S2MPS11 PMIC on HS-I2C1
-  - `drivers::tmu`, `cpufreq`, `thermal`: the four temperature sensors in °C, the A15
-    cluster's clock set from 200 MHz up to the rate SBOOT left (the voltage untouched), and a
-    governor that lowers the clock at temperature trips and raises it again as the chip cools
+  - `drivers::tmu`, `asv`, `cpufreq`, `thermal`: the four temperature sensors in °C, this
+    chip's voltage group from its fuses, the A15 cluster's clock set from 200 MHz up to the
+    rate SBOOT left, with the kernel's voltage for each rate if asked (never above SBOOT's),
+    and a governor that lowers the clock at temperature trips and raises it again as the chip
+    cools
   - `drivers::{i2c, synaptics}`: the I2C master (polled) and the Synaptics RMI4 touch screen on
     I2C0 (supplies, PDT scan, F01, F12 finger slots)
   - `drivers::{i2c_gpio, touchkey}`: a bit-banged I2C master and the Cypress touch keys (menu,
@@ -69,8 +71,9 @@ cite its files.
 - `vibe_test/`: sets the vibration motor up and buzzes it from the console: short, long, a
   pattern, the strength in steps
 - `battery_test/`: reads the fuel gauge and the charger every 5 s, writing nothing
-- `thermal_test/`: the temperature sensors and the A15 clock as SBOOT left them, a sweep of
-  every allowed rate measured by the cycle counter, all four cores under load, and the governor
+- `thermal_test/`: the temperature sensors, the A15 clock and voltage as SBOOT left them, the
+  ASV fuses, a sweep of every allowed rate measured by the cycle counter at SBOOT's voltage and
+  with voltage scaling, the temperature under load with scaling off and on, and the governor
   with trips just above the temperature it starts at
 - `ext4_test/`: ext4 on USERDATA (`exynos_5410_ext4`, over the user's `ext4_rs`): what it holds, the
   first-run format after the `F` key, mount, a counter and an 8 MiB file written and read back
@@ -422,6 +425,18 @@ core 1 started in 269 us
   6.3 s, then steady at 58 °C. With the load off (cores 1-3 in `wfe`, core 0 still polling):
   600 MHz at 57 °C, 800 at 55 °C 17 s later. At 800 MHz and 1.0 V a full load only warms the
   chip by 2-4 °C, so the kernel's own trips (80 °C and up) are far away at this rate.
+- The ASV fuses: `CHIP_ID3` 0x12060d08, `CHIP_ID4` 0x0000002b, lot N61ZC. A speed group is
+  fused (bit 3): A 3, B 0, so group 3, with no voltage offsets. The kernel's table then gives
+  the A15s 900 mV at every rate from 200 to 800 MHz (925 at 900, 1.025 V at 1200, 1.1625 V at
+  1600). S2MPS11 `RAMP` 0x5f: buck 2 ramps at 12.5 mV/µs, as the board file asks.
+- With voltage scaling on, `vdd_arm` goes from SBOOT's 1.000 V to 900 mV (read back from the
+  PMIC) and `ARM_EMA_CTRL` from 0x333 to 0x1333 (write assist on). Every rate from 800 down to
+  200 MHz and back runs at 900 mV, the cycle counter's rate equal to the registers' each time.
+- Four 25 s phases at 800 MHz with all four cores busy, the hottest sensor's mean over each
+  phase's last 10 s: 1.0 V 66.4 °C, 0.9 V 65.1, 1.0 V 68.0, 0.9 V 66.5. The phone warms
+  through the run, but each 0.9 V phase is 1.3-1.5 °C below the 1.0 V phase before it.
+- A restart (`R`) left at 900 mV: SBOOT puts `vdd_arm` back to 1.000 V and `ARM_EMA_CTRL` to
+  0x333, so a lowered voltage does not outlive the application.
 
 `emmc_test`:
 

@@ -1,5 +1,6 @@
-//! The Cortex-A15 cluster's clock (`armclk`, from APLL), changed as the vendor kernel changes
-//! it, and only downwards from the rate SBOOT left.
+//! The Cortex-A15 cluster's clock (`armclk`, from APLL) and, if asked, its voltage (`vdd_arm`,
+//! S2MPS11 BUCK2), changed as the vendor kernel changes them, never above the rate and voltage
+//! SBOOT left.
 //!
 //! From `drivers/cpufreq/exynos5410-cpufreq.c`: the APLL settings
 //! (`exynos5410_apll_pms_table_CA15`) and the `CLK_DIV_CPU0`/`CLK_DIV_CPU1` dividers
@@ -8,14 +9,27 @@
 //! going up, the PLL first. When only APLL's S changes, S is written in place; otherwise the
 //! cores run from MPLL while APLL relocks (`exynos5410_set_apll_CA15`).
 //!
-//! The voltage (`vdd_arm`, S2MPS11 BUCK2) is never changed here: SBOOT set it for its own rate,
-//! and every rate below that runs at least as safely on it. So [`init`] records SBOOT's rate as
-//! the ceiling and [`set_mhz`] refuses anything above it. Lowering the voltage with the rate
-//! (the kernel's ASV table) would save more power; that is not done.
+//! [`init`] records SBOOT's rate as the ceiling and [`set_mhz`] refuses anything above it: a
+//! faster rate needs more voltage than SBOOT set. Until [`enable_voltage_scaling`], the voltage
+//! stays as SBOOT left it, which every slower rate runs on at least as safely.
+//!
+//! With voltage scaling, each rate gets this chip's voltage from the kernel's ASV table
+//! ([`Asv`]), never more than SBOOT's, in `exynos_cpufreq_scale`'s order
+//! (`drivers/cpufreq/exynos-iks-cpufreq.c`): the voltage raised before a faster rate, lowered
+//! after a slower one. When APLL relocks between two rates both below MPLL's (the cores run
+//! from MPLL meanwhile), at least the voltage of 800 MHz (`pll_safe_idx`) holds during the
+//! change. Below 20 °C the kernel adds 75 mV (`volt_offset`, up to 1.25 V): [`set_cold`].
+//! The SRAMs' write assist (`ARM_EMA_CTRL[12]`) is on at 950 mV and below, as
+//! `exynos5410_set_ema_CA15` sets it (the IKS driver this phone's kernel uses never calls it;
+//! its IKCS sibling does): switched on before the voltage falls to 950 mV or below, off after
+//! it rises above.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use crate::asv::Asv;
+use crate::drivers::hsi2c;
 use crate::drivers::mct::Mct;
+use crate::drivers::s2mps11::{BUCK_ARM, S2mps11};
 use crate::{clock, cpu, mmio, soc};
 
 const APLL_LOCK: usize = soc::CMU_BASE;
@@ -26,6 +40,18 @@ const CLKDIV_CPU0: usize = soc::CMU_BASE + 0x500;
 const CLKDIV_CPU1: usize = soc::CMU_BASE + 0x504;
 const CLKDIV_STATCPU0: usize = soc::CMU_BASE + 0x600;
 const CLKDIV_STATCPU1: usize = soc::CMU_BASE + 0x604;
+/// `EXYNOS5410_ARM_EMA_CTRL`, and its write assist enable.
+const ARM_EMA_CTRL: usize = soc::CMU_BASE + 0x1008;
+const WAS_ENABLE: u32 = 1 << 12;
+/// `EXYNOS5410_ARM_EMA_BASE_VOLT`: write assist at and below it.
+const EMA_BASE_UV: u32 = 950_000;
+/// `volt_offset` below 20 °C, and `LIMIT_COLD_VOLTAGE`.
+const COLD_OFFSET_UV: u32 = 75_000;
+const COLD_LIMIT_UV: u32 = 1_250_000;
+/// The rate of `pll_safe_idx` (L12) of the A15s.
+const PLL_SAFE_MHZ: u32 = 800;
+/// Extra wait after a ramp up, in µs.
+const RAMP_MARGIN_US: u64 = 5;
 
 const PLL_LOCKED: u32 = 1 << 29;
 const PMS_MASK: u32 = (0x3FF << 16) | (0x3F << 8) | 0x7;
@@ -79,7 +105,7 @@ pub const LEVELS: [Level; 15] = [
 /// `clkdiv_cpu1_5410_CA15`: the same at every level.
 const DIV1: [u8; 2] = [7, 7];
 
-/// Why a rate was not set.
+/// Why a rate or voltage was not set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     /// [`init`] was not called, or this core is not a Cortex-A15.
@@ -95,10 +121,37 @@ pub enum Error {
     },
     /// A mux, divider or the PLL lock did not settle. The cores may be left on MPLL.
     Timeout(&'static str),
+    /// The PMIC did not answer. When the voltage had to rise first, the rate was not changed.
+    Pmic(hsi2c::Error),
+    /// The voltage read back is not the one written.
+    VoltageMismatch {
+        /// Written, in µV.
+        wanted: u32,
+        /// Read back, in µV.
+        read: u32,
+    },
+}
+
+impl From<hsi2c::Error> for Error {
+    fn from(error: hsi2c::Error) -> Self {
+        Self::Pmic(error)
+    }
 }
 
 /// The highest rate allowed, in MHz; 0 before [`init`].
 static CEILING_MHZ: AtomicU32 = AtomicU32::new(0);
+/// Whether [`set_mhz`] sets the voltage too.
+static SCALING: AtomicBool = AtomicBool::new(false);
+/// SBOOT's `vdd_arm`, in µV, read by the first [`enable_voltage_scaling`]: the most ever set.
+static BOOT_UV: AtomicU32 = AtomicU32::new(0);
+/// The voltage last set or read, in µV.
+static ARM_UV: AtomicU32 = AtomicU32::new(0);
+/// Buck 2's ramp, µV per µs.
+static RAMP_UV_PER_US: AtomicU32 = AtomicU32::new(6250);
+/// [`set_cold`].
+static COLD: AtomicBool = AtomicBool::new(false);
+/// The voltage of each of [`LEVELS`], in µV.
+static LEVEL_UV: [AtomicU32; LEVELS.len()] = [const { AtomicU32::new(0) }; LEVELS.len()];
 
 /// The registers that decide the rate, as read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +164,8 @@ pub struct Registers {
     pub div0: u32,
     /// `CLK_DIV_CPU1`.
     pub div1: u32,
+    /// `ARM_EMA_CTRL`.
+    pub ema: u32,
 }
 
 /// Reads [`Registers`].
@@ -120,6 +175,7 @@ pub fn registers() -> Registers {
         clksrc: mmio::read(CLKSRC_CPU),
         div0: mmio::read(CLKDIV_CPU0),
         div1: mmio::read(CLKDIV_CPU1),
+        ema: mmio::read(ARM_EMA_CTRL),
     }
 }
 
@@ -165,30 +221,169 @@ pub fn floor_level(mhz: u32) -> &'static Level {
     allowed().find(|level| level.mhz <= mhz).unwrap_or(&LEVELS[LEVELS.len() - 1])
 }
 
-/// Sets the A15 cluster to `mhz`, one of [`LEVELS`] at or below the ceiling. All four A15
-/// cores share the clock. Call it from one core at a time.
+/// Sets the A15 cluster to `mhz`, one of [`LEVELS`] at or below the ceiling, with its voltage
+/// once [`enable_voltage_scaling`] was called. All four A15 cores share the clock. Call it
+/// from one core at a time.
 pub fn set_mhz(mhz: u32) -> Result<(), Error> {
     let ceiling = ceiling_mhz();
     if ceiling == 0 {
         return Err(Error::NotInitialised);
     }
-    let new = LEVELS.iter().find(|level| level.mhz == mhz).ok_or(Error::UnknownRate(mhz))?;
+    let index = LEVELS.iter().position(|level| level.mhz == mhz).ok_or(Error::UnknownRate(mhz))?;
     if mhz > ceiling {
         return Err(Error::AboveCeiling { mhz, ceiling });
     }
+    let new = &LEVELS[index];
     let old_pms = mmio::read(APLL_CON0) & PMS_MASK;
     let old_hz = arm_hz();
     let same_mp = old_pms >> 8 == new.pms >> 8 && mmio::read(CLKSRC_CPU) & SRC_CPU_MPLL == 0;
-    if new.mhz * 1_000_000 <= old_hz {
-        set_dividers(new)?;
-        if same_mp { set_s(new) } else { relock(new)? }
-    } else {
+    let faster = new.mhz * 1_000_000 > old_hz;
+
+    let scaling = voltage_scaling();
+    let target_uv = LEVEL_UV[index].load(Ordering::Relaxed);
+    let mpll_hz = clock::pll35xx_hz(clock::mpll_con0());
+    let safe = !same_mp && new.mhz * 1_000_000 < mpll_hz && old_hz < mpll_hz;
+    if scaling {
+        if safe {
+            set_voltage(level_uv(PLL_SAFE_MHZ).max(target_uv))?;
+        } else if faster {
+            set_voltage(target_uv)?;
+        }
+    }
+    if faster {
         if same_mp {
             set_s(new)
         } else {
             relock(new)?
         }
         set_dividers(new)?;
+    } else {
+        set_dividers(new)?;
+        if same_mp { set_s(new) } else { relock(new)? }
+    }
+    if scaling && (safe || !faster) {
+        set_voltage(target_uv)?;
+    }
+    Ok(())
+}
+
+/// What [`enable_voltage_scaling`] found and set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scaling {
+    /// SBOOT's `vdd_arm`, in µV: the most this module ever sets.
+    pub boot_uv: u32,
+    /// Buck 2's ramp, in µV per µs.
+    pub ramp_uv_per_us: u32,
+    /// The voltage now, for the current rate, in µV.
+    pub now_uv: u32,
+}
+
+/// From now on [`set_mhz`] sets the voltage too: this chip's from `asv`, capped at SBOOT's.
+/// Sets up the PMIC's bus, reads SBOOT's voltage (the first time) and the ramp, and sets the
+/// current rate's voltage. After [`init`].
+pub fn enable_voltage_scaling(asv: &Asv) -> Result<Scaling, Error> {
+    if ceiling_mhz() == 0 {
+        return Err(Error::NotInitialised);
+    }
+    let pmic = S2mps11::new();
+    pmic.bus().init(hsi2c::DEFAULT_SPEED_HZ);
+    let now = pmic.buck(BUCK_ARM)?.microvolts;
+    let boot_uv = match BOOT_UV.load(Ordering::Relaxed) {
+        0 => now,
+        known => known,
+    };
+    let ramp = pmic.buck2_ramp_uv_per_us()?;
+    BOOT_UV.store(boot_uv, Ordering::Relaxed);
+    ARM_UV.store(now, Ordering::Relaxed);
+    RAMP_UV_PER_US.store(ramp, Ordering::Relaxed);
+    for (slot, level) in LEVEL_UV.iter().zip(&LEVELS) {
+        slot.store(asv.arm_microvolts(level.mhz).unwrap_or(boot_uv).min(boot_uv), Ordering::Relaxed);
+    }
+    SCALING.store(true, Ordering::Relaxed);
+    set_voltage(level_uv(nearest_mhz()))?;
+    Ok(Scaling { boot_uv, ramp_uv_per_us: ramp, now_uv: arm_microvolts() })
+}
+
+/// Puts SBOOT's voltage back (at least what any allowed rate needs) and stops setting it. For
+/// before a restart: the PMIC keeps its setting through one.
+pub fn disable_voltage_scaling() -> Result<(), Error> {
+    if !SCALING.swap(false, Ordering::Relaxed) {
+        return Ok(());
+    }
+    let result = write_voltage(BOOT_UV.load(Ordering::Relaxed));
+    if result.is_err() {
+        SCALING.store(true, Ordering::Relaxed);
+    }
+    result
+}
+
+/// Whether [`set_mhz`] sets the voltage.
+pub fn voltage_scaling() -> bool {
+    SCALING.load(Ordering::Relaxed)
+}
+
+/// The voltage last set, in µV (0 before [`enable_voltage_scaling`]).
+pub fn arm_microvolts() -> u32 {
+    ARM_UV.load(Ordering::Relaxed)
+}
+
+/// The voltage scaling gives `mhz`, without the cold offset, in µV; 0 before
+/// [`enable_voltage_scaling`] or for a rate not in [`LEVELS`].
+pub fn level_uv(mhz: u32) -> u32 {
+    LEVELS.iter().position(|level| level.mhz == mhz).map_or(0, |index| LEVEL_UV[index].load(Ordering::Relaxed))
+}
+
+/// Below 20 °C (the kernel's `COLD_TEMP`, on the coldest sensor): 75 mV more at every rate, at
+/// most 1.25 V and never above SBOOT's voltage. Sets the current rate's voltage again if this
+/// changes it.
+pub fn set_cold(cold: bool) -> Result<(), Error> {
+    if COLD.swap(cold, Ordering::Relaxed) == cold || !voltage_scaling() {
+        return Ok(());
+    }
+    set_voltage(level_uv(nearest_mhz()))
+}
+
+/// Whether [`set_cold`] holds.
+pub fn cold() -> bool {
+    COLD.load(Ordering::Relaxed)
+}
+
+/// The level nearest the current rate.
+fn nearest_mhz() -> u32 {
+    let mhz = (arm_hz() + 500_000) / 1_000_000;
+    LEVELS.iter().min_by_key(|level| level.mhz.abs_diff(mhz)).map_or(0, |level| level.mhz)
+}
+
+/// Sets `microvolts` plus the cold offset, capped at SBOOT's voltage.
+fn set_voltage(microvolts: u32) -> Result<(), Error> {
+    let mut target = microvolts;
+    if cold() && target <= COLD_LIMIT_UV {
+        target = (target + COLD_OFFSET_UV).min(COLD_LIMIT_UV);
+    }
+    write_voltage(target.min(BOOT_UV.load(Ordering::Relaxed)))
+}
+
+/// Writes buck 2, with the write assist switched around it and a rise's ramp waited for.
+fn write_voltage(target: u32) -> Result<(), Error> {
+    let written = 600_000 + (target - 600_000) / 6250 * 6250;
+    let now = ARM_UV.load(Ordering::Relaxed);
+    if written == now {
+        return Ok(());
+    }
+    if written <= EMA_BASE_UV {
+        mmio::modify(ARM_EMA_CTRL, 0, WAS_ENABLE);
+    }
+    let buck = S2mps11::new().set_buck_voltage(BUCK_ARM, written)?;
+    if buck.microvolts != written {
+        return Err(Error::VoltageMismatch { wanted: written, read: buck.microvolts });
+    }
+    ARM_UV.store(written, Ordering::Relaxed);
+    if written > now {
+        let ramp = RAMP_UV_PER_US.load(Ordering::Relaxed).max(1);
+        Mct::new().delay_us(u64::from((written - now).div_ceil(ramp)) + RAMP_MARGIN_US);
+    }
+    if written > EMA_BASE_UV {
+        mmio::modify(ARM_EMA_CTRL, WAS_ENABLE, 0);
     }
     Ok(())
 }

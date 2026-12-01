@@ -9,6 +9,9 @@
 //! variant has from 120. A trip is left only once the temperature is [`Governor::hysteresis`]
 //! below it, so that the rate does not flap around one temperature.
 //!
+//! Each reading also tells [`cpufreq::set_cold`] whether the coldest sensor is at or below
+//! 20 °C, which raises the voltage when [`cpufreq::enable_voltage_scaling`] is on.
+//!
 //! Nothing runs by itself: call [`Governor::poll`] often (a main loop, or a timer interrupt).
 
 use crate::cpufreq;
@@ -33,6 +36,8 @@ pub const KERNEL_TRIPS: [Trip; 4] = [
 ];
 /// The default hysteresis, in °C.
 pub const HYSTERESIS: i32 = 5;
+/// `COLD_TEMP`: at or below it on the coldest sensor, [`cpufreq::set_cold`].
+pub const COLD_CELSIUS: i32 = 20;
 /// `PASSIVE_INTERVAL`, the kernel's polling period while throttled.
 pub const INTERVAL_US: u64 = 100_000;
 
@@ -126,6 +131,11 @@ impl<'a> Governor<'a> {
         let limit = self.trip.map_or(u32::MAX, |index| self.trips[index].max_mhz);
         let target = cpufreq::floor_level(limit.min(cpufreq::ceiling_mhz())).mhz;
         let mut report = Report { celsius, trip: self.trip, mhz: self.mhz, changed: false, error: None };
+        if let Some(coldest) = self.tmu.coldest()
+            && let Err(error) = cpufreq::set_cold(coldest <= COLD_CELSIUS)
+        {
+            report.error = Some(error);
+        }
         if target != self.mhz {
             match cpufreq::set_mhz(target) {
                 Ok(()) => {

@@ -117,6 +117,11 @@ pub const MCT_CLOCK_HZ: u32 = FIN_HZ;
 /// GIC interrupt ID of the MCT local timer of core 0; cores 1-3 follow. `irqs.h:315-318`
 /// `EXYNOS5_IRQ_MCT_L0`..`L3` = SPI 120-123; `mct.c:515-517` uses SPIs on this SoC.
 pub const MCT_LOCAL0_IRQ: u16 = 32 + 120;
+/// The MCT's comparator 0, `irqs.h:435` `EXYNOS5_IRQ_MCT_G0`: combiner group 23, source 3. The
+/// group also carries EINT0 (source 0) and the 3AA's System MMU (6, 7).
+pub const MCT_G0_COMBINER: (u8, u8) = (23, 3);
+/// GIC interrupt ID of [`MCT_G0_COMBINER`]'s group.
+pub const MCT_G0_IRQ: u16 = 32 + MCT_G0_COMBINER.0 as u16;
 /// GIC interrupt ID of the watchdog. `irqs.h:222` `EXYNOS5_IRQ_WDT` = SPI 42.
 pub const WDT_IRQ: u16 = 32 + 42;
 

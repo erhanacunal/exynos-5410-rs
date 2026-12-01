@@ -37,6 +37,16 @@ cite its files.
   - `drivers::display`: the whole display from reset in one call, with a brightness level,
     and with its PMIC supplies off and on
   - `drivers::{hsi2c, s2mps11}`: the HS-I2C master (polled) and the S2MPS11 PMIC on HS-I2C1
+  - `drivers::rtc`, `time`: the S2MPS11's real-time clock (the vendor kernel's `rtc0`), read
+    and set, and calendar dates to and from seconds since 1970
+  - `standby`: light standby on the power key: the display and its supplies off, the A15s at
+    200 MHz, the core in `wfi` with only the power key's interrupt enabled; short and long
+    presses told apart
+  - `heap` (feature `heap`): the global allocator, TLSF (`rlsf`) over the region `link.x`
+    reserves after the stacks (`__heap_size` in `memory.x`), behind a lock all cores share
+  - `embassy` (feature `embassy`): async tasks with Embassy, an executor per core, the
+    `embassy-time` driver on the MCT's comparator 0 (1 탎 ticks), a `critical-section` for all
+    cores
   - `drivers::tmu`, `asv`, `cpufreq`, `thermal`: the four temperature sensors in 째C, this
     chip's voltage group from its fuses, the A15 cluster's clock set from 200 MHz up to the
     rate SBOOT left, with the kernel's voltage for each rate if asked (never above SBOOT's),
@@ -83,6 +93,12 @@ cite its files.
   ASV fuses, a sweep of every allowed rate measured by the cycle counter at SBOOT's voltage and
   with voltage scaling, the temperature under load with scaling off and on, and the governor
   with trips just above the temperature it starts at
+- `async_test/`: the heap (`Vec`, `Box`, `String`, `BTreeMap`, the cost of a small allocation,
+  a request too large refused), then Embassy: timers on core 0, tasks on cores 1-3 with
+  channels between them, a job that allocates run on the three at once
+- `standby_test/`: reads the RTC (and sets it from the console's `set YYYY-MM-DD HH:MM:SS`),
+  shows our own buffer at 10% brightness, and goes into standby on a short press of the power
+  key, reporting how long, how much of it in `wfi`, and the RTC against the MCT
 - `kfc_test/`: the Cortex-A7 cluster as SBOOT left it (power, KPLL, `vdd_kfc`, the SYSRAM boot
   words), then its cores started from the keyboard, each reporting its ID registers,
   cache sizes and its clock every 10 ms; `a` starts cores 1-3, turns voltage scaling on and
@@ -510,6 +526,37 @@ core 1 started in 269 us
 - The hottest sensor after 30 s busy, against 20 s idle (about 44-47 째C): no change at 200,
   +1 째C from 400 to 800 MHz, +2 at 1000, +3 at 1200. The sensors are not by the A7s: all four
   rise together, by 1-3 째C.
+
+`async_test` (heap and Embassy, A15s at SBOOT's 800 MHz, caches on):
+
+- The heap: 32 MiB, all usable. A `Vec<u32>` of a million pushed one at a time in 8.8 ms
+  (it doubles to 1 048 576), a boxed 64 KiB array, a `String` and a `BTreeMap` of 1000 all
+  read back right. An allocation of 64 bytes and its free: 578 ns the pair. A request for
+  twice the heap returns null and is counted; everything freed, the heap is back to 0 bytes
+  used (peak 6 MiB, the `Vec`'s last doubling and the one before).
+- Embassy on core 0: timers of 1, 10, 100 and 500 ms wake 17-22 탎 late, by `embassy-time`
+  and by the MCT alike; 100, 200 and 300 ms awaited together end at 300 ms. The comparator
+  reaches the GIC through combiner group 23, source 3: 37 interrupts in the run, none
+  unhandled, none spurious.
+- Cores 1-3, an executor each, woken by `sev` from core 0's interrupt: 10 timers of 50 ms each,
+  11 탎 late on average, 12 at most. The job (the primes below 200 000 collected in a `Vec`,
+  17 984 of them, sum 1 709 600 813) takes 32 ms on each of the three at once, the same result
+  on all; three times on core 0 alone 96 ms, so 43 ms for the three together, channels
+  included.
+
+`standby_test` (the S2MPS11's RTC and `standby`):
+
+- The RTC as the stock system left it: `CTRL` 0x02 (binary, 24-hour), `CAP_SEL` 0xF8 (the
+  kernel's mark), 2013-01-05 02:10:13, weekday bit 6 (a Saturday, right): the kernel's reset
+  date of 2013-01-01, run since. Read twice 2 s apart, it moves 2 s.
+- Set to 2026-12-01 15:24:15 (UTC): `WUDR` is clear 2 탎 after the kernel's 1 ms wait; the hour
+  register holds 0x4F (15 with the PM bit, as `s2mps11_tm_to_data` writes it), and a read 4 s
+  later matches the PC's clock to the second.
+- Standby on a short press of the power key, the display off with its supplies and the A15s
+  from 800 to 200 MHz (900 mV, voltage scaling on), every interrupt but the power key's off in
+  the GIC: 10.75 s, 9.93 s of it in `wfi` (92 %; the rest the display off and on and the press
+  itself), one wake-up, the press that ended it. Back at 800 MHz, the display on again in
+  420 ms. The RTC moved 11 s against the MCT's 10.757.
 
 `emmc_test`:
 

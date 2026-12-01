@@ -4,7 +4,8 @@
  *
  *     MEMORY { RAM : ORIGIN = 0x40008000, LENGTH = 4M }
  *
- * memory.x may also override any stack size below, e.g. __svc_stack_size = 64K;
+ * memory.x may also override any stack size below, e.g. __svc_stack_size = 64K;, and give the
+ * heap a size, __heap_size = 64M; (the `heap` feature; RAM must then be that much longer).
  */
 INCLUDE memory.x
 
@@ -33,6 +34,7 @@ PROVIDE(__irq_stack_size = 8K);
 PROVIDE(__abt_stack_size = 8K);
 PROVIDE(__und_stack_size = 8K);
 PROVIDE(__fiq_stack_size = 4K);
+PROVIDE(__heap_size = 0);
 
 SECTIONS
 {
@@ -101,6 +103,14 @@ SECTIONS
         __stacks_end = .;
     } > RAM
 
+    /* The `heap` module's region, after the stacks of all eight cores. */
+    .heap (NOLOAD) : ALIGN(16)
+    {
+        __heap_start = .;
+        . += __heap_size;
+        __heap_end = .;
+    } > RAM
+
     /* Unwind tables are useless with panic=abort and would land in the binary. */
     /DISCARD/ :
     {
@@ -115,3 +125,4 @@ ASSERT(__exynos_relocate_up_end - _start <= 0x1000, "link.x: the upward relocati
 ASSERT(__exynos_vectors % 32 == 0, "link.x: VBAR requires a 32-byte aligned vector table");
 ASSERT(__bss_start % 4 == 0 && __bss_end % 4 == 0, "link.x: .bss must be word aligned");
 ASSERT(__stacks_end <= ORIGIN(RAM) + LENGTH(RAM), "link.x: the stacks do not fit in RAM; enlarge RAM in memory.x or shrink __*_stack_size");
+ASSERT(__heap_end <= ORIGIN(RAM) + LENGTH(RAM), "link.x: the heap does not fit in RAM; enlarge RAM in memory.x or shrink __heap_size");

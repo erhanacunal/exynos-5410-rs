@@ -1,0 +1,13 @@
+[package]
+name = "async_test"
+version = "0.1.0"
+edition = "2024"
+description = "The heap and Embassy: allocations on every core, timers on the MCT, tasks on cores 0-3 with channels between them"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs", features = ["heap", "embassy"] }
+embassy-executor = "0.10"
+embassy-time = "0.5"
+embassy-sync = "0.8"
+embassy-futures = "0.1"

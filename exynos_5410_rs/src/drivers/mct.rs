@@ -152,6 +152,28 @@ impl Mct {
         mmio::write(Self::reg(G_INT_ENB), 0);
     }
 
+    /// Raises comparator 0's interrupt once, when the counter reaches `at`, replacing any
+    /// earlier alarm or periodic interrupt. The comparator matches one count only: an `at`
+    /// already passed raises nothing until the counter wraps, so check the counter afterwards.
+    ///
+    /// The interrupt handler must call [`clear_interrupt`](Self::clear_interrupt).
+    pub fn set_alarm(&self, at: u64) {
+        // `mct.c` `exynos4_mct_comp0_start`: the comparator off while its value changes.
+        self.set_tcon(mmio::read(Self::reg(G_TCON)) & !(TCON_COMP0_ENABLE | TCON_COMP0_AUTO_INC));
+        mmio::write(Self::reg(G_COMP0_L), at as u32);
+        self.wait_write(WSTAT_COMP0_L);
+        mmio::write(Self::reg(G_COMP0_U), (at >> 32) as u32);
+        self.wait_write(WSTAT_COMP0_U);
+        self.clear_interrupt();
+        mmio::write(Self::reg(G_INT_ENB), INT_COMP0);
+        self.set_tcon(mmio::read(Self::reg(G_TCON)) | TCON_COMP0_ENABLE);
+    }
+
+    /// Whether comparator 0 has matched and its interrupt is not cleared yet.
+    pub fn interrupt_pending(&self) -> bool {
+        mmio::read(Self::reg(G_INT_CSTAT)) & INT_COMP0 != 0
+    }
+
     /// Clears a pending comparator interrupt.
     pub fn clear_interrupt(&self) {
         mmio::write(Self::reg(G_INT_CSTAT), INT_COMP0);

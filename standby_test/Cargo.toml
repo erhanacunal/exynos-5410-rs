@@ -1,0 +1,9 @@
+[package]
+name = "standby_test"
+version = "0.1.0"
+edition = "2024"
+description = "The S2MPS11's real-time clock, and standby on the power key"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }

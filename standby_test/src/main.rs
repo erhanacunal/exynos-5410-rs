@@ -1,0 +1,259 @@
+//! The S2MPS11's real-time clock ([`rtc`]), and standby on the power key ([`standby`]).
+//!
+//! At start: the clock's registers as they are, read twice 2 s apart (it must have moved by
+//! 2 s), the PMIC's power-on and power-off causes. Then the display is brought up on our own
+//! buffer at 10% brightness, the A15 clock gets voltage scaling, and the program waits for the
+//! power key and the console.
+//!
+//! - A short press of the power key: standby ([`standby::enter`]) until the next press; the
+//!   report and the clock read again, against the MCT's time.
+//! - A long press (2 s): power off.
+//! - Console: `set YYYY-MM-DD HH:MM:SS` sets the clock (UTC) and reads it back; `read` or an
+//!   empty line reads it; `r` restart, `d` download mode.
+//!
+//! Nothing is written to the clock without a `set` command.
+
+#![no_std]
+#![no_main]
+
+use exynos_5410_rs::asv::Asv;
+use exynos_5410_rs::drivers::display;
+use exynos_5410_rs::drivers::dsim::Dsim;
+use exynos_5410_rs::drivers::fimd::Framebuffer;
+use exynos_5410_rs::drivers::hsi2c;
+use exynos_5410_rs::drivers::mct::Mct;
+use exynos_5410_rs::drivers::pmu::{self, BootMode};
+use exynos_5410_rs::drivers::rtc::Rtc;
+use exynos_5410_rs::drivers::s2mps11::{REG_OFFSRC, REG_PWRONSRC, S2mps11};
+use exynos_5410_rs::drivers::s6e8fa0::{self, aid};
+use exynos_5410_rs::standby::{self, PowerButton, Press, Screen};
+use exynos_5410_rs::time::DateTime;
+use exynos_5410_rs::{BootArgs, console, cpufreq, irq, mmu, print, println};
+
+exynos_5410_rs::entry!(main);
+
+/// Our buffer: free DRAM above SBOOT's (0x67000000, 8 MiB).
+const FB: Framebuffer = Framebuffer::new(0x6800_0000, 1080, 1920);
+/// 10% of the panel's 300 nit: the battery.
+const BRIGHTNESS_NIT: u8 = 25;
+/// Shown next to UTC: Turkey is UTC+3 all year.
+const UTC_OFFSET_SECONDS: i64 = 3 * 3600;
+const LINE_MAX: usize = 40;
+const POLL_MS: u64 = 5;
+
+fn show(rtc: Rtc, mct: Mct) -> Option<DateTime> {
+    match rtc.read(mct) {
+        Ok(reading) => {
+            print!(
+                "RTC: CTRL {:#04x}, UPDATE {:#04x}, CAP_SEL {:#04x} ({}), registers {:02x?}: ",
+                reading.control,
+                reading.update,
+                reading.cap_sel,
+                if reading.is_set() { "set" } else { "never set" },
+                reading.raw
+            );
+            match reading.time() {
+                Some(time) => {
+                    println!("{} UTC, {} UTC+3", time, time.add_seconds(UTC_OFFSET_SECONDS));
+                    Some(time)
+                }
+                None => {
+                    println!("no valid time");
+                    None
+                }
+            }
+        }
+        Err(error) => {
+            println!("RTC ERROR {:?}", error);
+            None
+        }
+    }
+}
+
+/// The decimal number in `text[start..start + digits]`, all digits.
+fn number(text: &[u8], start: usize, digits: usize) -> Option<u16> {
+    text.get(start..start + digits)?
+        .iter()
+        .try_fold(0u16, |value, byte| byte.is_ascii_digit().then(|| value * 10 + u16::from(byte - b'0')))
+}
+
+/// `YYYY-MM-DD HH:MM:SS`, exactly.
+fn parse(text: &[u8]) -> Option<DateTime> {
+    if text.len() != 19
+        || text[4] != b'-'
+        || text[7] != b'-'
+        || text[10] != b' '
+        || text[13] != b':'
+        || text[16] != b':'
+    {
+        return None;
+    }
+    let time = DateTime {
+        year: number(text, 0, 4)?,
+        month: number(text, 5, 2)? as u8,
+        day: number(text, 8, 2)? as u8,
+        hour: number(text, 11, 2)? as u8,
+        minute: number(text, 14, 2)? as u8,
+        second: number(text, 17, 2)? as u8,
+    };
+    time.is_valid().then_some(time)
+}
+
+fn restart(mode: BootMode) -> ! {
+    if cpufreq::voltage_scaling() {
+        let _ = cpufreq::disable_voltage_scaling();
+    }
+    console::flush();
+    pmu::restart(mode)
+}
+
+fn command(rtc: Rtc, mct: Mct, line: &[u8]) {
+    match line {
+        b"" | b"read" => {
+            show(rtc, mct);
+        }
+        b"r" => restart(BootMode::Normal),
+        b"d" => restart(BootMode::Download),
+        _ => match line.strip_prefix(b"set ").and_then(parse) {
+            Some(time) => {
+                match rtc.set(mct, time) {
+                    Ok(Some(us)) => {
+                        println!("set {} (weekday {}): WUDR cleared {} us after the 1 ms", time, time.weekday(), us)
+                    }
+                    Ok(None) => println!("set {}: WUDR still set after 100 ms", time),
+                    Err(error) => println!("set FAILED: {:?}", error),
+                }
+                show(rtc, mct);
+            }
+            None => println!("? r, d, read, set YYYY-MM-DD HH:MM:SS"),
+        },
+    }
+}
+
+fn standby_once(rtc: Rtc, mct: Mct, button: &mut PowerButton, screen: Screen) {
+    let rtc_before = show(rtc, mct);
+    let mct_before = mct.micros();
+    println!("Standby: press the power key to come back");
+    console::flush();
+    let result = standby::enter(mct, button, Some(screen));
+    let elapsed_us = mct.micros() - mct_before;
+    println!("{:?}", result);
+    if let Ok(report) = result {
+        println!(
+            "Standby {} ms, {} ms of it in wfi ({}%), {} wake-ups; A15 {} -> {} -> {} MHz; display back in {} ms",
+            report.standby_us / 1000,
+            report.slept_us / 1000,
+            report.slept_us * 100 / report.standby_us.max(1),
+            report.wakes,
+            report.before_hz / 1_000_000,
+            report.standby_hz / 1_000_000,
+            report.after_hz / 1_000_000,
+            report.display_on_us / 1000
+        );
+    }
+    let rtc_after = show(rtc, mct);
+    if let (Some(before), Some(after)) = (rtc_before, rtc_after) {
+        let rtc_s = after.to_unix() - before.to_unix();
+        let mct_s = (elapsed_us / 1_000_000) as i64;
+        println!(
+            "RTC moved {} s, the MCT {}.{:03} s: {}",
+            rtc_s,
+            mct_s,
+            elapsed_us / 1000 % 1000,
+            if (rtc_s - mct_s).abs() <= 1 { "OK" } else { "MISMATCH" }
+        );
+    }
+}
+
+fn main(_args: BootArgs) -> ! {
+    let mct = Mct::new();
+    mct.start();
+    println!("\n=== standby_test ===");
+    mmu::enable();
+    irq::init();
+
+    let pmic = S2mps11::new();
+    pmic.bus().init(hsi2c::DEFAULT_SPEED_HZ);
+    println!("PMIC: PWRONSRC {:x?}, OFFSRC {:x?}", pmic.read(REG_PWRONSRC), pmic.read(REG_OFFSRC));
+    let rtc = Rtc::new();
+    let first = show(rtc, mct);
+    mct.delay_ms(2000);
+    let second = show(rtc, mct);
+    if let (Some(first), Some(second)) = (first, second) {
+        let moved = second.to_unix() - first.to_unix();
+        println!("Over 2 s the clock moved {} s: {}", moved, if (1..=3).contains(&moved) { "OK" } else { "MISMATCH" });
+    }
+
+    let calibration = s6e8fa0::read_calibration(&Dsim::new());
+    if let Err(error) = &calibration {
+        println!("reading the panel's calibration failed: {:?}", error);
+    }
+    let calibration = calibration.ok();
+    let level = aid::level_for_brightness(BRIGHTNESS_NIT);
+    let height = FB.height / 4;
+    for (i, color) in [0x00_10_20_40u32, 0x00_20_40_10, 0x00_40_10_20, 0x00_30_30_30].into_iter().enumerate() {
+        FB.fill_rect(0, i as u32 * height, FB.width, height, color);
+    }
+    let begin = mct.micros();
+    let result = display::init(&FB, calibration.as_ref(), level);
+    println!("display::init at {} nit: {:?} in {} ms", aid::nit(level), result, (mct.micros() - begin) / 1000);
+    let screen = Screen { fb: &FB, calibration: calibration.as_ref(), level };
+
+    match cpufreq::init() {
+        Some(ceiling) => {
+            println!("A15 ceiling {} MHz", ceiling);
+            println!("voltage scaling: {:?}", cpufreq::enable_voltage_scaling(&Asv::read()));
+        }
+        None => println!("cpufreq::init: not on an A15"),
+    }
+
+    let mut button = PowerButton::new();
+    println!(
+        "standby_test ready. Power key: short press standby, long press power off. Console: set YYYY-MM-DD HH:MM:SS, read, r, d"
+    );
+    print!("> ");
+    let uart = console::uart();
+    let mut line = [0u8; LINE_MAX];
+    let mut length = 0;
+    loop {
+        match button.poll(mct) {
+            Some(Press::Short) => {
+                println!();
+                standby_once(rtc, mct, &mut button, screen);
+                print!("> ");
+            }
+            Some(Press::Long) => {
+                println!("\nLong press: power off");
+                if cpufreq::voltage_scaling() {
+                    let _ = cpufreq::disable_voltage_scaling();
+                }
+                console::flush();
+                pmu::power_off();
+            }
+            None => {}
+        }
+        while let Some(byte) = uart.try_read_byte() {
+            match byte {
+                b'\r' | b'\n' => {
+                    println!();
+                    command(rtc, mct, &line[..length]);
+                    length = 0;
+                    print!("> ");
+                }
+                0x08 | 0x7F => {
+                    if length > 0 {
+                        length -= 1;
+                        print!("\x08 \x08");
+                    }
+                }
+                _ if length < LINE_MAX => {
+                    line[length] = byte;
+                    length += 1;
+                    print!("{}", byte as char);
+                }
+                _ => {}
+            }
+        }
+        mct.delay_ms(POLL_MS);
+    }
+}

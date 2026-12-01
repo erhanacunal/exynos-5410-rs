@@ -31,8 +31,10 @@
 //! A starting core that lacks VFP access or cannot set `ACTLR.SMP` writes `<n>V` or `<n>S` to
 //! UART2 and halts; [`start_cpu`] then returns [`StartError::BootTimeout`].
 
-use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use core::cell::UnsafeCell;
+use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use core::{hint, ptr};
 
 use crate::drivers::mct::Mct;
 use crate::drivers::pmu;
@@ -179,4 +181,67 @@ pub fn start_cpu(cpu: usize, entry: fn(usize) -> !) -> Result<(), StartError> {
         mct.delay_us(BOOT_RETRY_US);
     }
     if is_online(cpu) { Ok(()) } else { Err(StartError::BootTimeout) }
+}
+
+/// A lock all cores can share, held with IRQs masked on the holding core, so that an interrupt
+/// handler on that core cannot wait for it forever. Waiting spins: hold it briefly.
+///
+/// It needs the MMU on: exclusive loads and stores only work on Normal memory.
+pub struct SpinLock<T> {
+    locked: AtomicU32,
+    value: UnsafeCell<T>,
+}
+
+// SAFETY: `lock` gives one core at a time access to the value, and `T: Send` lets that access
+// move between cores.
+unsafe impl<T: Send> Sync for SpinLock<T> {}
+
+impl<T> SpinLock<T> {
+    /// Creates a lock, unlocked.
+    pub const fn new(value: T) -> Self {
+        Self { locked: AtomicU32::new(0), value: UnsafeCell::new(value) }
+    }
+
+    /// Waits for the lock.
+    ///
+    /// # Panics
+    ///
+    /// If the MMU is off on this core, where exclusive access cannot be relied on.
+    pub fn lock(&self) -> SpinLockGuard<'_, T> {
+        assert!(cpu::read_sctlr() & SCTLR_M != 0, "SpinLock needs the MMU on");
+        let irq_was_masked = cpu::mask_irq();
+        while self.locked.compare_exchange_weak(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            hint::spin_loop();
+        }
+        SpinLockGuard { lock: self, irq_was_masked }
+    }
+}
+
+/// Access to the value of a [`SpinLock`], which is released on drop.
+pub struct SpinLockGuard<'a, T> {
+    lock: &'a SpinLock<T>,
+    irq_was_masked: bool,
+}
+
+impl<T> Deref for SpinLockGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: the guard's existence proves this core holds the lock.
+        unsafe { &*self.lock.value.get() }
+    }
+}
+
+impl<T> DerefMut for SpinLockGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as in `deref`, and `&mut self` makes this the only access through the guard.
+        unsafe { &mut *self.lock.value.get() }
+    }
+}
+
+impl<T> Drop for SpinLockGuard<'_, T> {
+    fn drop(&mut self) {
+        self.lock.locked.store(0, Ordering::Release);
+        cpu::restore_irq(self.irq_was_masked);
+    }
 }

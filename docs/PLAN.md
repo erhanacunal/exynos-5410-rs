@@ -376,6 +376,12 @@ GPUs took teams years). Phases, each a stopping point:
   governor from a timer interrupt, the body bias: the kernel sets `BB_CON0` (PMU + 0x780) to
   `ABB_X080` for group 3 (`arm_asv_abb_info`); what SBOOT leaves there is not read yet.
 
+- Heap, Embassy, RTC, standby (done, README): next for them, async drivers (the UART's
+  receive, EINT pins, I2C and the eMMC awaited on their interrupts, as the 4412 crate has),
+  the RTC's alarm (ALARM0, the PMIC's interrupt line) to wake from standby, standby on the
+  A7s (`switcher`) with the A15 cluster off, and the touch screen, WiFi and other cores put
+  to sleep by the caller around it.
+
 ## Done
 
 - UART boot, console with key forwarding (`uart_boot`, `tools/uartboot.py`).
@@ -394,3 +400,6 @@ GPUs took teams years). Phases, each a stopping point:
   MAX77803 charger's status, cable in and out (`battery_test`).
 - eMMC read, polled, through DW MMC channel 0 as SBOOT leaves it; the GPT; partitions compared
   with the dumps (`emmc_test`).
+- Heap (`heap`, TLSF), Embassy (`embassy`: executors on every core, time on the MCT), the
+  S2MPS11's RTC (`drivers::rtc`), standby on the power key (`standby`) (`async_test`,
+  `standby_test`).

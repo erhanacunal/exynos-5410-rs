@@ -9,7 +9,16 @@ license = "MIT"
 default = ["panic-handler"]
 # Print file:line and the message on the console, then halt.
 panic-handler = []
+# The global allocator, TLSF over the region link.x reserves: the `heap` module.
+heap = ["dep:rlsf"]
+# Async tasks with Embassy, time on the MCT: the `embassy` module.
+embassy = ["dep:embassy-executor", "dep:embassy-time-driver", "dep:embassy-time-queue-utils", "dep:critical-section"]
 
 [dependencies]
 exynos_5410_usse = { path = "../exynos_5410_usse" }
 smoltcp = { version = "0.14", default-features = false, features = ["medium-ethernet", "proto-ipv4", "proto-dhcpv4", "socket-dhcpv4", "socket-icmp", "socket-tcp", "auto-icmp-echo-reply"] }
+embassy-executor = { version = "0.10", optional = true }
+embassy-time-driver = { version = "0.2", features = ["tick-hz-1_000_000"], optional = true }
+embassy-time-queue-utils = { version = "0.3", optional = true }
+critical-section = { version = "1.2", features = ["restore-state-u8"], optional = true }
+rlsf = { version = "0.2", default-features = false, optional = true }

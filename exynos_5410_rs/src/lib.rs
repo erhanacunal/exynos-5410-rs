@@ -51,8 +51,12 @@ pub mod cpufreq;
 pub mod crypto;
 pub mod crc32;
 pub mod drivers;
+#[cfg(feature = "embassy")]
+pub mod embassy;
 pub mod exceptions;
 pub mod gpt;
+#[cfg(feature = "heap")]
+pub mod heap;
 pub mod input;
 pub mod irq;
 pub mod kfc;
@@ -63,10 +67,12 @@ pub mod nvram;
 mod panic;
 pub mod smc;
 pub mod smp;
+pub mod standby;
 pub mod switcher;
 pub mod wpa;
 pub mod soc;
 pub mod thermal;
+pub mod time;
 
 mod mmio;
 

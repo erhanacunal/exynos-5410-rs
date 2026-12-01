@@ -194,6 +194,21 @@ impl Gic {
         }
     }
 
+    /// The enable bits of IDs `32 * bank` to `32 * bank + 31`, one bit each.
+    pub fn enables(&self, bank: usize) -> u32 {
+        mmio::read(dist(GICD_ISENABLER + 4 * bank))
+    }
+
+    /// Enables the IDs of `bank` whose bits `mask` sets, leaving the others.
+    pub fn enable_mask(&self, bank: usize, mask: u32) {
+        mmio::write(dist(GICD_ISENABLER + 4 * bank), mask);
+    }
+
+    /// Disables the IDs of `bank` whose bits `mask` sets, leaving the others.
+    pub fn disable_mask(&self, bank: usize, mask: u32) {
+        mmio::write(dist(GICD_ICENABLER + 4 * bank), mask);
+    }
+
     /// Whether an interrupt is enabled.
     pub fn is_enabled(&self, id: u16) -> bool {
         let index = id as usize;

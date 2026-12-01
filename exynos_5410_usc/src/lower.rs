@@ -1919,11 +1919,19 @@ fn lower_with(b: &Builder, odd: bool, hoist: Hoists, found: &mut Hoists) -> Resu
         count += kept[j] as usize;
     }
     at[l.n] = count;
+    // A sample takes its level of detail from the 2 × 2 pixels around: all four instances must
+    // run it, and the instructions before it, which give the coordinates (with `.skipinv`, a
+    // mipmapped texture hangs the render, measured).
+    let last_sample = l.insts[..l.n].iter().enumerate().filter(|(j, m)| kept[*j] && m.inst.op == Op::Smp2d).last();
+    let every_instance = last_sample.map_or(0, |(j, _)| j + 1);
     for (j, m) in l.insts[..l.n].iter().enumerate() {
         if !kept[j] {
             continue;
         }
         let mut i = l.realize(m, true);
+        if j < every_instance {
+            i.mods = Mods(i.mods.0 & !Mods::SKIPINV.0);
+        }
         if let Some(&(_, to)) = l.branches[..l.nbranch].iter().find(|b| b.0 == j) {
             i.args[0] = Operand::imm((at[to] as i32 - at[j] as i32) as u32);
         }

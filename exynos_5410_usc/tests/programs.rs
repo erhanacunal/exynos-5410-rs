@@ -44,7 +44,8 @@ fn colour_affine() {
     assert_eq!(p.temps(), 4);
 }
 
-/// `TEXTURE_PIXEL_CORE`: the texel over the coordinates.
+/// `TEXTURE_PIXEL_CORE`: the texel over the coordinates; the sample without `.skipinv` (every
+/// instance runs it: the level of detail comes from the 2 × 2 pixels around).
 #[test]
 fn texture() {
     let mut b = Builder::new();
@@ -55,7 +56,7 @@ fn texture() {
     same(
         &p,
         "
-    smp2d.skipinv pa0, pa0, sa0, drc0
+    smp2d pa0, pa0, sa0, drc0
     wdf drc0
 ",
     );
@@ -103,7 +104,7 @@ fn modulate() {
     listing(
         &p,
         "\
-smp2d.skipinv r0, pa4, sa0, drc0
+smp2d r0, pa4, sa0, drc0
 wdf drc0
 vpckf32u8.skipinv.scale r2, r0, xyzw
 vpckf32u8.skipinv.scale r4, r0, zwzw

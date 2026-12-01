@@ -63,6 +63,7 @@ use exynos_5410_rs::drivers::sgx_render::Mesh;
 use exynos_5410_rs::{BootArgs, console, irq, mmu, print, println, soc};
 
 mod blend;
+mod texture;
 mod cube;
 mod probes;
 mod scenes;
@@ -181,6 +182,10 @@ struct Gpu {
     cubes: [Scene; cube::TESTS.len()],
     /// The blended layers over the cube ([`blend::LAYERS`]).
     blend: Scene,
+    /// The textures' scenes: formats, layouts, filters and wrap modes ([`texture::TESTS`]);
+    /// mipmaps ([`texture::MIP_TESTS`]).
+    textures: Scene,
+    mips: Scene,
     /// The depth buffer and the two scenes rendered with it.
     depth: DepthBuffer,
     near: Scene,
@@ -331,6 +336,12 @@ fn main(_args: BootArgs) -> ! {
     println!("
 blending, {} layers over the cube:", blend::LAYERS.len());
     render(&gpu, &gpu.blend, None, compare_blend);
+    println!("
+textures:");
+    render(&gpu, &gpu.textures, None, |gpu| compare_textures(gpu, &texture::TESTS));
+    println!("
+mipmaps:");
+    render(&gpu, &gpu.mips, None, |gpu| compare_textures(gpu, &texture::MIP_TESTS));
     run_probes(&gpu);
     depth_across(&gpu);
     animate(&gpu, &mut memory);
@@ -397,6 +408,11 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
         cube::Programs { plain: cube_vertex, lit: lit_vertex, varying: varying_vertex, pixel: varying_pixel };
     let layers = blend::layer_shaders(memory, &probes::BLEND_PIXEL_CORE, probes::BLEND_PIXEL_TEMPS).map_err(|_| "blend pixel")?;
     let blend_programs = blend::Programs { cube: cube_programs, layers };
+    let tex_vertex =
+        VertexProgram::new(memory, &probes::TEX_VERTEX_CORE, probes::TEX_VERTEX_TEMPS).map_err(|_| "tex vertex")?;
+    let tex_pixel = PixelShader::new(memory, &probes::TEX_PIXEL_CORE, probes::TEX_PIXEL_TEMPS, &texture::VARYINGS)
+        .map_err(|_| "tex pixel")?;
+    let texture_set = texture::build(memory, tex_vertex, tex_pixel).map_err(|_| "textures")?;
     // Every scene of the tests, packed: they stay for the keys to render again.
     let packed = &mut Packed::new(memory);
     let output = Output::new(packed, &programs, &target, &source_surface, &surface, PIXEL_EVENT).map_err(|_| "output")?;
@@ -420,6 +436,10 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
     let cubes = cubes.map(|scene| scene.expect("built"));
     let blend = blend::with_meshes(&blend_programs, &source_surface, |meshes| Scene::new(packed, &programs, &output, meshes))
         .map_err(|_| "blend scene")?;
+    let textures = texture::with_meshes(&texture_set, &texture::TESTS, |meshes| Scene::new(packed, &programs, &output, meshes))
+        .map_err(|_| "texture scene")?;
+    let mips = texture::with_meshes(&texture_set, &texture::MIP_TESTS, |meshes| Scene::new(packed, &programs, &output, meshes))
+        .map_err(|_| "mipmap scene")?;
     let mut probe_scenes = [const { None }; PROBE_SCENES];
     for (k, slot) in probe_scenes.iter_mut().enumerate() {
         let first = k * probes::PER_SCENE;
@@ -428,7 +448,7 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
     }
     let probes = probe_scenes.map(|scene| scene.expect("built"));
     let scene = Scene::new(packed, &programs, &output, &[]).map_err(|_| "scene")?;
-    Ok(Gpu { uk, context, target, programs, output, scene, triangles, cubes, blend, depth, near, far, probes, status, source, destination, surface, window })
+    Ok(Gpu { uk, context, target, programs, output, scene, triangles, cubes, blend, textures, mips, depth, near, far, probes, status, source, destination, surface, window })
 }
 
 /// Scenes for [`probes::PROBES`].
@@ -563,6 +583,41 @@ fn compare_blend(gpu: &Gpu) {
         "blended: {} of {} pixels right (worst channel error {}), {} exact; layers opaque: {} of {} right; {} on edges not checked",
         all[2], all[0], all[3], all[1], opaque_right, opaque_checked, unchecked
     );
+    println!("checked in {} ms", (Mct::new().micros() - begin) / 1000);
+}
+
+/// The framebuffer after a texture scene: each test's rectangle against [`texture::expected`],
+/// the sampled word (byte 0 red, as the pixel program writes it; the framebuffer's 0xAARRGGBB)
+/// in all four channels. Per test: its pixels checked, those as expected, the worst error.
+fn compare_textures(gpu: &Gpu, tests: &[texture::Test]) {
+    let s = &gpu.surface;
+    let begin = Mct::new().micros();
+    let (mut worst, mut exact, mut checked) = (0, 0, 0);
+    for test in tests {
+        let [x0, y0, x1, y1] = test.rect.pixels.map(|v| v as u32);
+        let (mut n, mut same, mut max, mut shown) = (0, 0, 0, 0);
+        for y in y0..y1.min(s.height) {
+            for x in x0..x1.min(s.width) {
+                let Some((low, high)) = texture::expected(test, x, y) else { continue };
+                let word = cached(&gpu.destination, y * s.stride + 4 * x);
+                let got = [word >> 16 & 0xFF, word >> 8 & 0xFF, word & 0xFF, word >> 24];
+                let error =
+                    (0..4).map(|k| low[k].saturating_sub(got[k]).max(got[k].saturating_sub(high[k]))).max().unwrap_or(0);
+                n += 1;
+                same += (error == 0) as u32;
+                max = max.max(error);
+                if error > 0 && shown < 4 {
+                    println!("    ({}, {}): {:#010x}, expected {:02x?} to {:02x?} (r g b a)", x, y, word, low, high);
+                    shown += 1;
+                }
+            }
+        }
+        println!("  {}: {} of {} as expected (worst channel error {})", test.name, same, n, max);
+        checked += n;
+        exact += same;
+        worst = worst.max(max);
+    }
+    println!("textures: {} of {} pixels as expected (worst channel error {})", exact, checked, worst);
     println!("checked in {} ms", (Mct::new().micros() - begin) / 1000);
 }
 

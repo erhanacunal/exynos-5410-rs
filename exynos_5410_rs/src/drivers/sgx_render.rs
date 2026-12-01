@@ -1600,7 +1600,7 @@ pub struct OwnPixelProgram<'a> {
     /// The code.
     pub shader: PixelShader,
     /// The textures it samples (`smp2d` with the state at sa4*j*).
-    pub textures: &'a [Surface],
+    pub textures: &'a [Texture],
     /// Its uniforms, from sa4 × the textures up.
     pub uniforms: &'a [u32],
 }
@@ -2168,7 +2168,7 @@ fn mesh_stream(alloc: &mut impl Allocator, programs: &Programs, mesh: &Mesh) -> 
         if n > 0 {
             let mut words = [0; MAX_UNIFORMS];
             for (slot, texture) in words.chunks_mut(4).zip(own.textures) {
-                slot.copy_from_slice(&tag_state(texture));
+                slot.copy_from_slice(&texture.tag_words());
             }
             words[4 * own.textures.len()..n].copy_from_slice(own.uniforms);
             (secondary, secondary_data) = uniforms(alloc, PDS_PIXEL_HEAP, &words[..n], programs.dummy_pixel)?;
@@ -2321,13 +2321,212 @@ fn end_of_tile_code(state: &[u32; 6], sideband: u32) -> [u32; 16] {
 /// The TAG's state words for sampling `source` (strided, XRGB8888, no rotation), as
 /// `SetupBGObject` builds them.
 fn tag_state(source: &Surface) -> [u32; 4] {
-    let s = source.stride / 4 - 1;
-    [
-        (s << 9 & 0xE00) | (0x1E_0090 & 0xF801_F1F9) | (s << 14 & 0x07FE_0000) | (s >> 12 & 6),
-        ((0x0C00_0000 | (source.height - 1) | (source.width - 1) << 12) & 0x1FFF_FFFF) | 0xC000_0000,
-        source.va & !3,
-        0x5000_0000, // XRGB8888
-    ]
+    Texture::surface(source).tag_words()
+}
+
+/// A texel format the TAG reads, as `libGLESv2` sets it up (`asSGXPixelFormat`'s TAG words,
+/// the shader patcher's `SetDefaultTextureControlWords`): the chunk format at bits 24–28 of
+/// TAG word 1, and the swizzle at bits 28–30 of word 3 that brings the channels into red,
+/// green, blue, alpha order in the sampled word (byte 0 red). A sample gives one word, four
+/// bytes, whatever the texel's size: the TAG widens 16-bit texels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TexelFormat {
+    /// 4 bytes, red, green, blue, alpha in memory (GL's `GL_RGBA`/`GL_UNSIGNED_BYTE`;
+    /// `R8G8B8A8`, `PVRSRV_PIXEL_FORMAT_ABGR8888`): chunk 0x0c, swizzle 0.
+    Rgba8888,
+    /// 4 bytes, blue, green, red, alpha in memory (a word 0xAARRGGBB; `B8G8R8A8`,
+    /// `PVRSRV_PIXEL_FORMAT_ARGB8888`): chunk 0x0c, swizzle 1.
+    Bgra8888,
+    /// A word 0x00RRGGBB, alpha 1 (`XRGB8888`) as the background object samples it
+    /// (`SetupBGObject`): chunk 0x0c, swizzle 5, word 3 without 0x2000.
+    Xrgb8888,
+    /// 2 bytes, red in bits 11–15, green 5–10, blue 0–4 (GL's `GL_UNSIGNED_SHORT_5_6_5`;
+    /// `R5G6B5`): chunk 0x05, swizzle 1.
+    Rgb565,
+    /// 2 bytes, alpha in bit 15, red 10–14, green 5–9, blue 0–4 (`A1R5G5B5`): chunk 0x04,
+    /// swizzle 1.
+    Argb1555,
+    /// 2 bytes, alpha in bits 12–15, red 8–11, green 4–7, blue 0–3 (`A4R4G4B4`): chunk 0x02,
+    /// swizzle 1.
+    Argb4444,
+}
+
+impl TexelFormat {
+    /// Bytes a texel.
+    pub const fn bytes(self) -> u32 {
+        match self {
+            TexelFormat::Rgba8888 | TexelFormat::Bgra8888 | TexelFormat::Xrgb8888 => 4,
+            _ => 2,
+        }
+    }
+
+    /// The chunk format (TAG word 1) and word 3.
+    const fn words(self) -> (u32, u32) {
+        match self {
+            TexelFormat::Rgba8888 => (0x0C00_0000, 0x2000),
+            TexelFormat::Bgra8888 => (0x0C00_0000, 0x1000_2000),
+            TexelFormat::Xrgb8888 => (0x0C00_0000, 0x5000_0000),
+            TexelFormat::Rgb565 => (0x0500_0000, 0x1000_2000),
+            TexelFormat::Argb1555 => (0x0400_0000, 0x1000_2000),
+            TexelFormat::Argb4444 => (0x0200_0000, 0x1000_2000),
+        }
+    }
+}
+
+/// How a texture's texels lie in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TexelLayout {
+    /// Twiddled (TAG type 0): both sides powers of two, each texel at [`twiddled`] of its
+    /// coordinates. With a mip filter, every level down to 1 × 1 (the TAG is not told how
+    /// many; GL's complete texture), each after the one before ([`level_offset`]).
+    Twiddled,
+    /// Lines `stride` bytes apart (a multiple of 4: the TAG takes it in words; TAG type 6,
+    /// 0xc0000000): any size, one level. The stride takes the bits of word 0 the min filter's
+    /// would (`SetupBGObject`, `SetupEGLImageArbitraryStride`), so the min filter is nearest.
+    Strided {
+        /// Bytes from one line to the next.
+        stride: u32,
+    },
+}
+
+/// A texture filter (`GL_NEAREST`, `GL_LINEAR`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    /// The texel the coordinates fall in.
+    Nearest,
+    /// The four nearest, weighted (between levels: the two nearest).
+    Linear,
+}
+
+/// A wrap mode (`glTexParameter`'s `GL_TEXTURE_WRAP_S`/`_T`), as `TexParameterfv` sets it in
+/// word 0: S at bits 6–8, T at bits 3–5.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wrap {
+    /// `GL_REPEAT`: 0.
+    Repeat = 0,
+    /// `GL_MIRRORED_REPEAT`: 1.
+    MirroredRepeat = 1,
+    /// `GL_CLAMP_TO_EDGE`: 2.
+    ClampToEdge = 2,
+}
+
+/// A texture in GPU memory and how it is sampled: the four TAG words `libGLESv2` puts in the
+/// secondary attributes for it (`SetupTextureState`, `IsTextureConsistent`, `TexParameterfv`).
+///
+/// Measured: every format, both layouts and the wrap modes texel exact; the filters exact
+/// against a model of weights in 64ths of a texel (each line blended and rounded, then the
+/// two), mip levels blended in 64ths. With a mip filter the TAG takes the level from the
+/// coordinates of the 2 × 2 pixels around, so the program must run the sample (and what
+/// gives its coordinates) for every instance: with `.skipinv` the render hangs. The shader
+/// compiler drops `.skipinv` up to its last sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Texture {
+    /// Device virtual address of level 0's first texel.
+    pub va: u32,
+    /// Texels across (level 0).
+    pub width: u32,
+    /// Texels down.
+    pub height: u32,
+    /// The texels' format.
+    pub format: TexelFormat,
+    /// Where they lie.
+    pub layout: TexelLayout,
+    /// The filter when a texel covers more than a pixel (`GL_TEXTURE_MAG_FILTER`).
+    pub mag: Filter,
+    /// When less (`GL_TEXTURE_MIN_FILTER`), within a level.
+    pub min: Filter,
+    /// Between mip levels: none (level 0 only), the nearest level, or the two nearest blended.
+    pub mip: Option<Filter>,
+    /// Across.
+    pub wrap_s: Wrap,
+    /// Down.
+    pub wrap_t: Wrap,
+}
+
+impl Texture {
+    /// `surface` as the background object samples it: XRGB8888, strided, nearest, clamped.
+    pub const fn surface(surface: &Surface) -> Texture {
+        Texture {
+            va: surface.va,
+            width: surface.width,
+            height: surface.height,
+            format: TexelFormat::Xrgb8888,
+            layout: TexelLayout::Strided { stride: surface.stride },
+            mag: Filter::Nearest,
+            min: Filter::Nearest,
+            mip: None,
+            wrap_s: Wrap::ClampToEdge,
+            wrap_t: Wrap::ClampToEdge,
+        }
+    }
+
+    /// Bytes from level 0's start to level `level`'s.
+    pub fn level_offset(&self, level: u32) -> u32 {
+        level_offset(level, self.width, self.height) * self.format.bytes()
+    }
+
+    /// The TAG words. Word 0: the wrap modes (S × 0x40, T × 8), the mag filter (0x1000), the
+    /// min filter (0x400) and the mip filter (0x200, the nearest level 0x180000, none
+    /// 0x1e0000: `TexParameterfv`'s values), 0x07e00000 (`SetupTextureState`); strided, the
+    /// stride's bits in place of 0x200..0x800 and 0x20000..0x4000000 (and 2, 4), as the
+    /// background object's. Word 1: the type (twiddled 0, strided 0xc0000000), the chunk
+    /// format, (width − 1) << 12, height − 1. Word 2: the address. Word 3: the swizzle, 0x2000.
+    pub fn tag_words(&self) -> [u32; 4] {
+        let (chunk, word3) = self.format.words();
+        let mip = match self.mip {
+            None => 0x1E_0000,
+            Some(Filter::Nearest) => 0x18_0000,
+            Some(Filter::Linear) => 0x18_0200,
+        };
+        let filters = mip | (self.min == Filter::Linear) as u32 * 0x400 | (self.mag == Filter::Linear) as u32 * 0x1000;
+        let wrap = (self.wrap_s as u32) << 6 | (self.wrap_t as u32) << 3;
+        let size = (self.width - 1) << 12 | (self.height - 1);
+        match self.layout {
+            TexelLayout::Twiddled => [wrap | filters | 0x07E0_0000, chunk | size, self.va & !3, word3],
+            TexelLayout::Strided { stride } => {
+                let s = stride / 4 - 1;
+                let word0 = (wrap | filters | 0x07E0_0000) & 0xF801_F1F9
+                    | (s << 9 & 0xE00)
+                    | (s << 14 & 0x07FE_0000)
+                    | (s >> 12 & 6);
+                [word0, 0xC000_0000 | chunk | size, self.va & !3, word3]
+            }
+        }
+    }
+}
+
+/// The twiddled index of texel (`x`, `y`) in a texture `width` × `height` (powers of two), as
+/// `getTwiddledAddress` makes it: the coordinates' bits interleaved from the lowest, y's
+/// below x's, while both sides have bits left; then the longer side's alone.
+pub fn twiddled(x: u32, y: u32, width: u32, height: u32) -> u32 {
+    let (mut wbits, mut hbits) = (width.trailing_zeros(), height.trailing_zeros());
+    let (mut index, mut shift, mut bit) = (0, 0, 0);
+    while wbits > 0 || hbits > 0 {
+        if hbits > 0 {
+            index |= (y >> bit & 1) << shift;
+            shift += 1;
+            hbits -= 1;
+        }
+        if wbits > 0 {
+            index |= (x >> bit & 1) << shift;
+            shift += 1;
+            wbits -= 1;
+        }
+        bit += 1;
+    }
+    index
+}
+
+/// Texels from level 0's start to level `level`'s (`GetMipMapOffset`): the levels before it,
+/// each half the one before on each side, at least 1.
+pub fn level_offset(level: u32, width: u32, height: u32) -> u32 {
+    let (mut w, mut h, mut offset) = (width, height, 0);
+    for _ in 0..level {
+        offset += w * h;
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+    }
+    offset
 }
 
 impl Output {

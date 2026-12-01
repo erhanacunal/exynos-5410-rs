@@ -817,6 +817,12 @@ core 1 started in 269 us
   over the cube, in nine blend modes and overlapping one another: 1 965 920 of 1 965 920
   pixels right against GL's blending (worst channel error 1, 99.92 % exact); drawn opaque,
   225 184 would be.
+- G3, textures ([gpu-render.md](docs/gpu-render.md#textures-g3)): five texel formats
+  (RGBA8888, BGRA8888, RGB565, ARGB1555, ARGB4444), the twiddled and strided layouts, repeat,
+  mirrored repeat and clamp, bilinear filtering and mipmaps (nearest level and trilinear),
+  each a rectangle whose pixel program writes the sampled word: 1 253 256 of 1 253 256 pixels
+  exact against a model of the TAG (16-bit texels widened by repeating their high bits,
+  weights in 64ths of a texel, levels blended in 64ths).
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

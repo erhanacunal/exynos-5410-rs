@@ -13,8 +13,8 @@
 //! weight over its w), or linearly on screen to show that the check tells the two apart.
 
 use exynos_5410_rs::drivers::sgx_render::{
-    Compare, Cull, Depth, Element, Layout, Mesh, OwnPixelProgram, OwnVertex, PixelShader, Shading, Surface, Vertex,
-    VertexProgram, Viewport,
+    Compare, Cull, Depth, Element, Layout, Mesh, OwnPixelProgram, OwnVertex, PixelShader, Shading, Surface, Texture,
+    Vertex, VertexProgram, Viewport,
 };
 
 use crate::scenes::{self, sin_cos};
@@ -389,7 +389,7 @@ pub fn with_mesh<R>(test: &Test, programs: &Programs, source: &Surface, f: impl 
     let (plain_uniforms, lit_uniforms) = (matrix().uniforms(), lit_uniforms());
     let (lit_words, varying_words) = (lit_words(), varying_words());
     let face_weight = FACE_WEIGHT.map(f32::to_bits);
-    let textures = [*source];
+    let textures = [Texture::surface(source)];
     let (clip_vertices, nv, clip_indices, ni, clip_matrix) = clip_geometry(test.kind);
     let clip_vertices: [Vertex; CLIP_VERTICES] = core::array::from_fn(|i| {
         let ([x, y, z], colour) = clip_vertices[i];

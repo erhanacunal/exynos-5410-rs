@@ -10,6 +10,7 @@
 //!   modulated texture's pixel programs, which replace `sgx_render`'s hand-written ones.
 //! - `CUBE_VERTEX_CORE`, `LIT_VERTEX_CORE`: the perspective cube's vertex programs (`cube.rs`).
 //! - `BLEND_PIXEL_CORE`: the blending layers' pixel program (`blend.rs`).
+//! - `TEX_VERTEX_CORE`, `TEX_PIXEL_CORE`: the texture tests' programs (`texture.rs`).
 
 use std::fmt::Write;
 
@@ -791,6 +792,22 @@ fn blend_pixel() -> Program {
     text("blend pixel", "pa0 = pack(pa0: vec4);")
 }
 
+/// The texture tests' vertex program (`texture.rs`): the position as it is (pa0..pa2, w 1)
+/// to o0..o3, the texture coordinates (pa4, pa5) to o4, o5, a varying of 2 floats.
+fn tex_vertex() -> Program {
+    text(
+        "tex vertex",
+        "o0 = pa0: float; o1 = pa1: float; o2 = pa2: float; o3 = 1.0;
+         o4 = pa4: float; o5 = pa5: float;",
+    )
+}
+
+/// The texture tests' pixel program: the texture (the TAG state at sa0) sampled at the
+/// coordinates (pa0, pa1), its word as it comes back to pa0.
+fn tex_pixel() -> Program {
+    text("tex pixel", "pa0 = sample(pa0: vec2, 0);")
+}
+
 /// The program `src` (the text front end's) compiles to.
 fn text(name: &str, src: &str) -> Program {
     compile(name, &parse(src))
@@ -861,5 +878,7 @@ pub fn source() -> String {
     words(&mut s, "VARYING_VERTEX", &varying_vertex());
     words(&mut s, "VARYING_PIXEL", &varying_pixel());
     words(&mut s, "BLEND_PIXEL", &blend_pixel());
+    words(&mut s, "TEX_VERTEX", &tex_vertex());
+    words(&mut s, "TEX_PIXEL", &tex_pixel());
     s
 }

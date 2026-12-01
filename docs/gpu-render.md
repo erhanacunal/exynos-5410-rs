@@ -1259,3 +1259,58 @@ multiply (destination colour, 0), subtract, reverse subtract, min, max, red over
 blending in floats, layer after layer into bytes, over the cube's model: 1 965 920 of
 1 965 920 pixels right, 1 964 435 exact, the rest off by 1 (where a product lands near a
 half); every layer in drawing order. Drawn opaque, 225 184 would be right.
+
+## Textures (G3)
+
+A texture is four TAG words in the pixel program's secondary attributes (sa0..sa3 for the
+first), which `libGLESv2` builds from the texture's format and size (`IsTextureConsistent`),
+its parameters (`TexParameterfv`) and the state at draw time (`SetupTextureState`); the
+shader patcher then sets the parts that depend on what the program wants back
+(`SetDefaultTextureControlWords`, `DecideFinalTextureFormats`). All decompiled:
+
+- Word 0: the wrap modes, S at bits 6–8 and T at bits 3–5 (repeat 0, mirrored repeat 1,
+  clamp to edge 2); the mag filter (linear 0x1000), the min filter (linear 0x400), the mip
+  filter (none 0x1e0000, the nearest level 0x180000, linear between levels 0x180200);
+  0x07e00000 (`SetupTextureState`: 0x3f << 21). A strided texture puts its stride (in words,
+  less one) where the min and mip filter bits are (0xe00, 0x07fe0000 and 6), so it is
+  sampled from level 0 by the nearest texel when minified.
+- Word 1: the layout (twiddled 0, strided 0xc0000000; not a power of two 0x80000000 or, with
+  mipmaps, 0x60000000; a cube map 0x40000000), the chunk format at bits 24–28
+  (`asSGXPixelFormat`'s TAG words: 8888 0x0c, RGB565 0x05, ARGB1555 0x04, ARGB4444 0x02,
+  L8A8 0x07, L8/A8 0), (width − 1) << 12, height − 1.
+- Word 2: the address. Every mip level follows the one before (`GetMipMapOffset`), down to
+  1 × 1; the TAG is not given a level count.
+- Word 3: 0x2000 (`SetupTextureState`) and the swizzle at bits 28–30, which orders the
+  channels of the sampled word (byte 0 red): 0 for bytes red, green, blue, alpha in memory,
+  1 for a word 0xAARRGGBB and the 16-bit formats (alpha high), 5 for XRGB8888 (alpha 1).
+
+Twiddled is Morton order with the v bit below the u bit at each level, the longer side's
+bits alone once the shorter's run out (`getTwiddledAddress`).
+
+Bare metal: `sgx_render::Texture` (address, size, `TexelFormat`, `TexelLayout`, the
+filters and wrap modes) and its `tag_words`; `twiddled`, `level_offset` to lay texels out.
+`OwnPixelProgram::textures` takes them; the background object's strided XRGB8888 source is
+`Texture::surface`.
+
+Measured (`gpu_render_test`'s `texture.rs`): rectangles whose pixel program is one sample
+written out as it comes back (`pa0 = sample(pa0: vec2, 0);`), so the check sees the TAG's
+word; textures of a hash colour a texel. A sample gives four bytes for every format: 16-bit
+texels widened by repeating each channel's high bits (5 bits `abcde` to `abcdeabc`; 1-bit
+alpha to 0 or 255). RGBA8888, BGRA8888 and RGB565 at 64 × 64, ARGB1555 and ARGB4444 at
+32 × 32, all twiddled, 64 × 16 twiddled, 50 × 30 strided (lines 256 bytes apart), and an
+8 × 8 texture under repeat, mirrored repeat and clamp from −1.25 to 2.25: texel exact.
+
+The filters, fitted to a dump and then checked everywhere: bilinear takes the weights in
+64ths of a texel, truncated; it blends each line's two texels, `(a(64 − w) + bw + 32) >> 6`,
+then the two lines the same way (8 × 8 magnified 64 times: 260 100 of 260 100 exact; GL's
+blend in floats misses by up to 4). Between mip levels the same blend by 64ths of the level
+of detail's fraction, the 64th below give or take one: the TAG takes the level from the
+coordinates' differences across the 2 × 2 pixels. A 128 × 128 texture with a colour a level,
+drawn at 128 to 8 pixels by the nearest level and at fourteen sizes trilinear: exact. In all,
+1 253 256 of 1 253 256 pixels exact.
+
+That difference across the 2 × 2 pixels needs all four: a `smp2d` with `.skipinv` (as the
+compiler emitted it) hung the render as soon as a texture had a mip filter, after some tiles
+(no BIF fault). Without it, every instance samples, outside the triangle too. The compiler
+now drops `.skipinv` from every instruction up to its last sample, as the coordinates must
+be right in those instances too.

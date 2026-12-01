@@ -183,9 +183,15 @@ GPUs took teams years). Phases, each a stopping point:
      of 1 965 920 pixels right against GL's blending, 99.92 % exact
      ([gpu-render.md](gpu-render.md#blending-g3)). Not yet: the constant colour's factors
      (`SOPWM`s), the colour mask's code, a framebuffer with alpha.
-  6. Next: textures: other formats (RGB565, RGBA8888), the twiddled layout, filtering and wrap
-     modes, mipmaps (`asSGXPixelFormat`, `SetupTextureState` in `libGLESv2`).
-  7. A small API over it (a frame of draws: program, layout, buffers, uniforms, textures,
+  6. Done: textures (`Texture`, `TexelFormat`, `TexelLayout`, `Filter`, `Wrap`: the TAG words
+     as `libGLESv2` sets them up; `twiddled`, `level_offset`). RGBA8888, BGRA8888, RGB565,
+     ARGB1555, ARGB4444, twiddled (square and not) and strided, the three wrap modes, bilinear,
+     mipmaps by the nearest level and trilinear: 1 253 256 of 1 253 256 pixels exact against
+     a model of the TAG's filtering (weights in 64ths). A sample of a mipmapped texture must
+     run for every instance (`.skipinv` hangs the render), so the compiler drops `.skipinv` up
+     to the last sample ([gpu-render.md](gpu-render.md#textures-g3)). Not yet: the compressed
+     formats (PVRTC), cube maps, float and luminance formats, the LOD bias and clamps.
+  7. Next: a small API over it (a frame of draws: program, layout, buffers, uniforms, textures,
      state) and an application of its own: a turning lit, textured cube shown at the vertical
      sync.
 

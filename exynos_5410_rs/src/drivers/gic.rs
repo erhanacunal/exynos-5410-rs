@@ -51,6 +51,12 @@ const IAR_SOURCE_SHIFT: u32 = 10;
 const SGI_COUNT: u16 = 16;
 const FIRST_SPI: u16 = 32;
 
+/// The calling core's GIC CPU interface: 4 × cluster + core (`bL_switch_to`'s
+/// `cpuid + ib_cluster * 4`).
+pub fn cpu_interface() -> usize {
+    4 * cpu::cluster() + cpu::id()
+}
+
 /// An interrupt taken from [`Gic::acknowledge`], to be finished with
 /// [`Gic::end_of_interrupt`].
 #[derive(Debug)]
@@ -125,13 +131,30 @@ impl Gic {
         mmio::write(cpui(GICC_CTLR), ENABLE);
     }
 
-    /// Enables an interrupt at the default priority. An SPI is routed to the calling core and
+    /// `GICC_HPPIR` as read: the highest pending interrupt for this core's interface.
+    pub fn highest_pending_raw(&self) -> u32 {
+        mmio::read(cpui(GICC_HPPIR))
+    }
+
+    /// `GICC_CTLR` as read.
+    pub fn cpu_control(&self) -> u32 {
+        mmio::read(cpui(GICC_CTLR))
+    }
+
+    /// Turns this core's CPU interface off, so that no interrupt reaches it or wakes it from
+    /// `wfi`.
+    pub fn disable_this_cpu(&self) {
+        mmio::write(cpui(GICC_CTLR), 0);
+    }
+
+    /// Enables an interrupt at the default priority. An SPI is routed to the calling core (its
+    /// CPU interface: 4 × cluster + core, so an A7 core's after a cluster switch) and
     /// configured as level-sensitive. An SGI or a PPI is enabled for the calling core only.
     pub fn enable(&self, id: u16) {
         let index = id as usize;
         write_byte_field(dist(GICD_IPRIORITYR + index / 4 * 4), index % 4, DEFAULT_PRIORITY);
         if id >= FIRST_SPI {
-            write_byte_field(dist(GICD_ITARGETSR + index / 4 * 4), index % 4, 1 << cpu::id());
+            write_byte_field(dist(GICD_ITARGETSR + index / 4 * 4), index % 4, 1 << cpu_interface());
             let edge_bit = 1 << (index % 16 * 2 + 1);
             mmio::modify(dist(GICD_ICFGR + index / 16 * 4), edge_bit, 0);
         }
@@ -149,6 +172,26 @@ impl Gic {
         assert!(id >= FIRST_SPI && target < soc::CPU_COUNT);
         let index = id as usize;
         write_byte_field(dist(GICD_ITARGETSR + index / 4 * 4), index % 4, 1 << target);
+    }
+
+    /// Moves every SPI routed to CPU interface `from` to interface `to` instead
+    /// (`gic_migrate_target`). Interfaces are 4 × cluster + core.
+    pub fn migrate_targets(&self, from: usize, to: usize) {
+        assert!(from < 8 && to < 8);
+        for word in FIRST_SPI as usize / 4..self.lines() / 4 {
+            let address = dist(GICD_ITARGETSR + 4 * word);
+            let value = mmio::read(address);
+            let mut moved = value;
+            for byte in 0..4 {
+                let shift = 8 * byte;
+                if value >> shift & (1 << from) != 0 {
+                    moved = (moved & !(1 << (shift + from))) | (1 << (shift + to));
+                }
+            }
+            if moved != value {
+                mmio::write(address, moved);
+            }
+        }
     }
 
     /// Whether an interrupt is enabled.

@@ -78,11 +78,6 @@ const CLKSRC_KFC: usize = soc::CMU_BASE + 0x2_8200;
 const CLKMUX_STAT_KFC: usize = soc::CMU_BASE + 0x2_8400;
 const CLKDIV_KFC0: usize = soc::CMU_BASE + 0x2_8500;
 
-/// The CCI-400's slave interfaces of the A7s (3) and the A15s (4), `bL_check_status`; bits 0-1
-/// of their snoop control enable snoops and DVM messages.
-const CCI_SNOOP_A7: usize = soc::CCI_BASE + 0x4000;
-const CCI_SNOOP_A15: usize = soc::CCI_BASE + 0x5000;
-
 const CLUSTER_TIMEOUT_US: u64 = 10_000;
 const CORE_TIMEOUT_US: u64 = 10_000;
 const SPARE2_TIMEOUT_US: u64 = 10_000;
@@ -141,8 +136,6 @@ pub struct State {
     pub gic_state: [u32; 4],
     /// SYSRAM + 0x18 and + 0x1C.
     pub switch_and_pen: (u32, u32),
-    /// The CCI snoop control of the A7 and A15 interfaces.
-    pub cci: (u32, u32),
     /// `PMU_SPARE2`, which the firmware sets once a core of cluster 1 may be reset.
     pub spare2: u32,
 }
@@ -150,14 +143,17 @@ pub struct State {
 /// The index of the A7 cluster's common block: MPIDR cluster 1, but the PMU swaps them before
 /// chip revision 1.0 (`exynos_cluster_power_control`).
 fn common_index() -> usize {
-    if chipid::revision() >= chipid::REV_1_0 { 1 } else { 0 }
+    common_index_of(1)
 }
 
 fn read_common(index: usize) -> (u32, u32, u32) {
     (mmio::read(common_config(index)), mmio::read(common_config(index) + 4), mmio::read(l2_status(index)))
 }
 
-/// Reads [`State`]. Reading the CCI needs nothing set up.
+/// Reads [`State`]. Not the CCI's snoop controls (`bL_check_status` reads them at CCI + 0x4000
+/// and + 0x5000): the Non-secure side cannot. From an A7 core the read takes an external
+/// abort; from an A15 it returns 0 and leaves an asynchronous abort pending, which then wakes
+/// the core from every `wfi` (so it can neither idle nor be powered off).
 pub fn state() -> State {
     let kfc = common_index();
     let revision = chipid::revision();
@@ -172,7 +168,6 @@ pub fn state() -> State {
         cpu_state: core::array::from_fn(|core| mmio::read(CPU_STATE + 4 * core)),
         gic_state: core::array::from_fn(|core| mmio::read(GIC_STATE + 4 * core)),
         switch_and_pen: (mmio::read(SWITCH_ADDRESS), mmio::read(PEN_ADDRESS)),
-        cci: (mmio::read(CCI_SNOOP_A7), mmio::read(CCI_SNOOP_A15)),
         spare2: pmu::spare2(),
     }
 }
@@ -196,7 +191,23 @@ pub fn kfc_hz() -> u32 {
 /// Powers the A7 cluster's common block and L2 (`exynos_cluster_power_control(cluster, 1)`).
 /// Returns whether it was off.
 pub fn power_cluster() -> Result<bool, Error> {
-    let index = common_index();
+    power_cluster_of(1)
+}
+
+/// The common block's PMU index of MPIDR cluster `cluster`: swapped before revision 1.0.
+fn common_index_of(cluster: usize) -> usize {
+    if chipid::revision() >= chipid::REV_1_0 { cluster } else { 1 - cluster }
+}
+
+/// Whether MPIDR cluster `cluster`'s common block is powered.
+pub fn cluster_powered(cluster: usize) -> bool {
+    mmio::read(common_config(common_index_of(cluster)) + 4) & LOCAL_PWR_EN == LOCAL_PWR_EN
+}
+
+/// Powers MPIDR cluster `cluster`'s common block and L2, waiting up to 10 ms. Returns whether
+/// it was off.
+pub fn power_cluster_of(cluster: usize) -> Result<bool, Error> {
+    let index = common_index_of(cluster);
     if mmio::read(common_config(index) + 4) & LOCAL_PWR_EN == LOCAL_PWR_EN {
         return Ok(false);
     }

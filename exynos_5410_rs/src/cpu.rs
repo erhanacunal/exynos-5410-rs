@@ -101,6 +101,10 @@ cp15_read!(
     read_sctlr, "c1", "0", "c0", "0"
 );
 cp15_read!(
+    /// Interrupt status register: bit 8 an asynchronous abort pending, 7 an IRQ, 6 an FIQ.
+    read_isr, "c12", "0", "c1", "0"
+);
+cp15_read!(
     /// Auxiliary control register. Bit 6 is `SMP` on both cores of this SoC.
     read_actlr, "c1", "0", "c0", "1"
 );

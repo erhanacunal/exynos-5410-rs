@@ -15,6 +15,9 @@ cite its files.
   - `smp`: starting cores 1-3 of the boot cluster through the secure firmware's pen
   - `kfc`: the Cortex-A7 cluster: its power and clock state, and starting its cores 1-3 beside
     the A15s (MMU and data cache off, the clusters not being coherent), with uncached mailboxes
+  - `switcher`: moving the running core 0 to the other cluster and back, as the kernel's
+    big.LITTLE switcher does: the firmware's save and shutdown calls, the context handed over,
+    the old core powered off; on the A7s with MMU and caches on
   - `kfcfreq`: the A7 cluster's clock (KPLL) from 200 MHz up, and with voltage scaling its
     `vdd_kfc` (BUCK6) from the kernel's A7 table for this chip's group, up to the kernel's
     1200 MHz
@@ -81,7 +84,7 @@ cite its files.
   with voltage scaling, the temperature under load with scaling off and on, and the governor
   with trips just above the temperature it starts at
 - `kfc_test/`: the Cortex-A7 cluster as SBOOT left it (power, KPLL, `vdd_kfc`, the SYSRAM boot
-  words, the CCI), then its cores started from the keyboard, each reporting its ID registers,
+  words), then its cores started from the keyboard, each reporting its ID registers,
   cache sizes and its clock every 10 ms; `a` starts cores 1-3, turns voltage scaling on and
   sweeps every A7 rate up and down, each confirmed by the running cores' cycle counters; `e`
   measures the A7s' cost at each rate by the battery's voltage sag and the temperature sensors
@@ -453,8 +456,11 @@ core 1 started in 269 us
 - SBOOT leaves the A7 cluster's common block and L2 powered (`COMMON_STATUS` 0x60003,
   `L2_STATUS` 0x3, as the A15s'), its four cores off (PMU status 0x90000), KPLL locked at
   600 MHz (`KPLL_CON0` 0xa0960301, `CLK_SRC_KFC` 0x8001, `CLK_DIV_KFC0` 0x03400720), `vdd_kfc`
-  (BUCK6) at 1.000 V, the CPU_STATE words 1, 2, 2, 2, and the CCI's snoops off for both
-  clusters.
+  (BUCK6) at 1.000 V, and the CPU_STATE words 1, 2, 2, 2.
+- The CCI's snoop controls (CCI + 0x4000, + 0x5000) cannot be read from the Non-secure side:
+  from an A7 core the read takes an external abort; from an A15 it returns 0 (taken earlier
+  for "snoops off") and leaves an asynchronous abort pending (`ISR` 0x100), which wakes the
+  core from every `wfi` afterwards, the firmware's own included.
 - Powered by its PMU core register, an A7 core's firmware raises `PMU_SPARE2` and waits for
   `SWRESET` (`exynos_power_up_cpu`'s cluster 1 step). After it, cores 1, 2 and 3 reach the pen
   in 0.2-0.5 ms, in any order: MIDR 0x410fc072 (Cortex-A7 r0p2), MPIDR 0x8000010n, 32 KiB L1 D
@@ -472,6 +478,16 @@ core 1 started in 269 us
   word after 50 µs, but the core does not arrive within a second, and about a second later
   the phone restarts into SBOOT by itself: the firmware waits for the outbound cluster's L2
   flush (`SMC_CMD_SHUTDOWN`) and gives up.
+- The cluster switch (`switcher`, key `X`), core 0 alone, every other core off: ten switches
+  in a row, A15 to A7 and back, each ending with the old core off (PMU status 0x90000, 5-9 µs
+  after the new one returns) and a 256 KiB pattern, written just before the switch and dirty
+  in the old core's caches, intact on the new one. A15 to A7 takes 3.0-3.1 ms, A7 to A15
+  8.3-8.7 ms (the A7 flushes at 600 MHz, the A15 invalidates its 2 MiB L2). The firmware sets
+  the inbound GIC word after 60 µs (A7) or 70 µs (A15). On the A7: MPIDR 0x80000100, SCTLR
+  0x00c5187f (MMU, caches), GIC interface 4, 600 MHz; a dependent chain of a million
+  multiply-adds takes 5.0 ms there, 3.75 ms on the A15 at 800 MHz (3 cycles each on both).
+- `SMC_CMD_SHUTDOWN` returns (with its own command, -7) while an asynchronous abort is
+  pending: the CCI read above left one, and the A15 then stayed powered in `wfi`.
 - The A7 table for group 3 (no offsets fused for the A7, `CHIP_ID4` 0x2b): 950 mV up to
   600 MHz, then 962.5, 1012.5, 1062.5, 1125, 1187.5 and 1250 mV for 700 to 1200 MHz.
   Scaling on at SBOOT's 600 MHz lowers `vdd_kfc` from 1.000 V to 950 mV (buck 6 ramps at

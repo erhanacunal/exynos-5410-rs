@@ -1,7 +1,6 @@
 //! The Cortex-A7 cluster, started beside the Cortex-A15s ([`kfc`]).
 //!
-//! At start: the A7 cluster's power, clock, the SYSRAM boot words, the CCI's snoop controls and
-//! `vdd_kfc` (S2MPS11 BUCK6) as SBOOT left them.
+//! At start: the A7 cluster's power, clock, the SYSRAM boot words and `vdd_kfc` (S2MPS11 BUCK6) as SBOOT left them.
 //!
 //! Measured: SBOOT leaves the A7 cluster's common block and L2 powered, its cores off, KPLL at
 //! 600 MHz and BUCK6 at 1.0 V. Cores 1-3 start by the pen in 0.2-0.4 ms each and report
@@ -23,6 +22,9 @@
 //! `8` probes the kernel's switch handshake for A7 core 0 ([`kfc::probe_switch`]), `9` the
 //! same with `WAIT_FOR_OB_L2FLUSH`; A15 core 0 stays up in both.
 //!
+//! `X` moves core 0 to the other cluster and reports there ([`switcher`]); again, back. A
+//! 256 KiB pattern written just before each switch is checked after it.
+//!
 //! `e` measures what the A7s cost at each rate ([`energy`]).
 
 #![no_std]
@@ -34,7 +36,7 @@ use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::s2mps11::{BUCK_KFC, REG_B6CTRL1, S2mps11};
 use exynos_5410_rs::kfc::{self, Route};
-use exynos_5410_rs::{BootArgs, console, cpu, kfcfreq, mmu, print, println};
+use exynos_5410_rs::{BootArgs, console, cpu, kfcfreq, mmu, print, println, switcher};
 
 mod energy;
 
@@ -48,7 +50,13 @@ fn main(_args: BootArgs) -> ! {
     mct.start();
     println!("\n=== kfc_test ===");
     mmu::enable();
-    println!("running on {:?}, MPIDR {:#010x}", cpu::core_type(), cpu::read_mpidr());
+    println!(
+        "running on {:?}, MPIDR {:#010x}, ISR {:#x}, CPSR {:#x}",
+        cpu::core_type(),
+        cpu::read_mpidr(),
+        cpu::read_isr(),
+        cpu::read_cpsr()
+    );
 
     let pmic = S2mps11::new();
     pmic.bus().init(hsi2c::DEFAULT_SPEED_HZ);
@@ -117,6 +125,7 @@ fn main(_args: BootArgs) -> ! {
                 print_state("after probe_switch");
                 println!("kfc_test probe done");
             }
+            b'X' => switch(mct),
             b'e' => {
                 energy::run(mct, &asv);
                 println!("kfc_test energy done");
@@ -145,6 +154,62 @@ fn main(_args: BootArgs) -> ! {
             _ => {}
         }
     }
+}
+
+/// Words written just before a switch and checked after it: 256 KiB, dirty in the outbound
+/// core's caches when it leaves.
+const PATTERN_WORDS: usize = 64 * 1024;
+
+struct Pattern(core::cell::UnsafeCell<[u32; PATTERN_WORDS]>);
+// SAFETY: only core 0 uses it, on whichever cluster it is.
+unsafe impl Sync for Pattern {}
+static PATTERN: Pattern = Pattern(core::cell::UnsafeCell::new([0; PATTERN_WORDS]));
+static SWITCHES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+fn pattern_word(round: u32, index: usize) -> u32 {
+    (index as u32).wrapping_mul(0x9E37_79B9) ^ round.wrapping_mul(0x85EB_CA6B)
+}
+
+/// Moves core 0 to the other cluster ([`switcher`]) and reports where it runs now: its type,
+/// caches, clock by its cycle counter, and the time of a block of [`energy::spin`].
+fn switch(mct: Mct) {
+    println!(
+        "switching core 0 from cluster {} ({:?}), ISR {:#x} ...",
+        cpu::cluster(),
+        cpu::core_type(),
+        cpu::read_isr()
+    );
+    let round = SWITCHES.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+    // SAFETY: core 0 alone uses the pattern.
+    let pattern = unsafe { &mut *PATTERN.0.get() };
+    for (index, word) in pattern.iter_mut().enumerate() {
+        *word = pattern_word(round, index);
+    }
+    let result = switcher::switch_cluster();
+    let wrong = pattern.iter().enumerate().filter(|&(index, &word)| word != pattern_word(round, index)).count();
+    println!("switch_cluster: {:x?}", result);
+    println!("pattern of {} KiB written before the switch: {} words wrong after it", PATTERN_WORDS / 256, wrong);
+    cpu::start_cycle_counter();
+    let cycles = cpu::read_cycle_counter();
+    let begin = mct.micros();
+    mct.delay_ms(10);
+    let mhz = cpu::read_cycle_counter().wrapping_sub(cycles) / (mct.micros() - begin).max(1) as u32;
+    let begin = mct.micros();
+    energy::spin(energy::SPIN_ITERATIONS);
+    let spin_us = mct.micros() - begin;
+    println!(
+        "now cluster {} core {} {:?}, MPIDR {:#010x}, SCTLR {:#010x}, GIC interface {}, {} MHz, spin block {} us",
+        cpu::cluster(),
+        cpu::id(),
+        cpu::core_type(),
+        cpu::read_mpidr(),
+        cpu::read_sctlr(),
+        switcher::gic_interface(),
+        mhz,
+        spin_us
+    );
+    print_state("after switch");
+    println!("kfc_test switch done");
 }
 
 fn toggle_scaling(asv: &Asv) {
@@ -226,6 +291,18 @@ fn print_state(label: &str) {
             kfc::is_online(core)
         );
     }
+    for index in 0..8 {
+        print!(
+            "PMU core {}: cfg {:#x} status {:#x} option {:#x}; ",
+            index,
+            pmu::core_power_config(index),
+            pmu::core_power_status(index),
+            pmu::core_power_option(index)
+        );
+        if index % 2 == 1 {
+            println!();
+        }
+    }
     println!(
         "KPLL_CON0 {:#010x} CLK_SRC_KFC {:#010x} CLK_MUX_STAT_KFC {:#010x} CLK_DIV_KFC0 {:#010x}: kfcclk {} Hz",
         s.clock[0],
@@ -235,8 +312,8 @@ fn print_state(label: &str) {
         kfc::kfc_hz()
     );
     println!(
-        "SYSRAM +0x18 {:#010x} +0x1C {:#010x}; CCI snoop A7 {:#x} A15 {:#x}; PMU_SPARE2 {:#x}",
-        s.switch_and_pen.0, s.switch_and_pen.1, s.cci.0, s.cci.1, s.spare2
+        "SYSRAM +0x18 {:#010x} +0x1C {:#010x}; PMU_SPARE2 {:#x}",
+        s.switch_and_pen.0, s.switch_and_pen.1, s.spare2
     );
 }
 

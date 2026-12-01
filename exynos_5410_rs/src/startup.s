@@ -502,6 +502,112 @@ __exynos_mmu_on:
     bx      lr
 .size __exynos_mmu_on, . - __exynos_mmu_on
 
+@ The cluster switch (`switcher`). A context, 128 bytes per logical core n at
+@ __exynos_switch_contexts + 128 n: sp, lr, r4-r11, d8-d15, FPSCR, then the ready word.
+.equ SWITCH_CTX_SP, 0
+.equ SWITCH_CTX_LR, 4
+.equ SWITCH_CTX_R4, 8
+.equ SWITCH_CTX_D8, 40
+.equ SWITCH_CTX_FPSCR, 104
+.equ SWITCH_CTX_READY, 108
+.equ SWITCH_READY_MAGIC, 0x5357
+.equ SWITCH_CTX_SHIFT, 7
+
+@ u32 __exynos_switch_suspend(context r0, finish r1, stack top r2): saves the callee-saved
+@ state as a call would leave it, then calls finish(context) on the given stack; finish never
+@ returns. The inbound core comes back out of this function through __exynos_switch_resume,
+@ with r0 = 1.
+.global __exynos_switch_suspend
+.type __exynos_switch_suspend, %function
+__exynos_switch_suspend:
+    str     sp, [r0, #SWITCH_CTX_SP]
+    str     lr, [r0, #SWITCH_CTX_LR]
+    add     r3, r0, #SWITCH_CTX_R4
+    stmia   r3, {r4-r11}
+    add     r3, r0, #SWITCH_CTX_D8
+    vstmia  r3, {d8-d15}
+    vmrs    r3, fpscr
+    str     r3, [r0, #SWITCH_CTX_FPSCR]
+    mov     sp, r2
+    blx     r1
+    b       __exynos_halt
+.size __exynos_switch_suspend, . - __exynos_switch_suspend
+
+@ Where the firmware sends the inbound core of a cluster switch (SYSRAM + 0x18). MMU off, any
+@ cluster. Waits for its logical core's context to be ready (read from DRAM, the caches off),
+@ sets up what a fresh core needs (vectors, the mode stacks of block 4 * cluster + n, VFP),
+@ invalidates this cluster's caches (nothing on it uses them: its other cores are off or run
+@ uncached), turns the MMU on, and returns from __exynos_switch_suspend.
+.global __exynos_switch_entry
+.type __exynos_switch_entry, %function
+__exynos_switch_entry:
+    ENTER_SVC
+    QUIESCE_CPU
+
+    mrc     p15, 0, r0, c0, c0, 5           @ MPIDR
+    and     r10, r0, #0xff                  @ core within the cluster
+    ubfx    r9, r0, #8, #4                  @ cluster
+    BOOT_MARKER 'W'
+    cmp     r10, #4
+    bhs     __exynos_halt
+
+    movw    r8, #:lower16:__exynos_switch_contexts_addr
+    movt    r8, #:upper16:__exynos_switch_contexts_addr
+    ldr     r8, [r8]
+    add     r8, r8, r10, lsl #SWITCH_CTX_SHIFT
+    movw    r1, #SWITCH_READY_MAGIC
+1:  ldr     r0, [r8, #SWITCH_CTX_READY]
+    cmp     r0, r1
+    bne     1b
+
+    movw    r0, #:lower16:__exynos_vectors
+    movt    r0, #:upper16:__exynos_vectors
+    mcr     p15, 0, r0, c12, c0, 0          @ VBAR
+    isb
+
+    movw    r0, #:lower16:__stacks_per_cpu
+    movt    r0, #:upper16:__stacks_per_cpu
+    add     r1, r10, r9, lsl #2
+    mul     r2, r0, r1                      @ block 4 * cluster + n
+    cps     #MODE_FIQ
+    movw    sp, #:lower16:__fiq_stack_top
+    movt    sp, #:upper16:__fiq_stack_top
+    add     sp, sp, r2
+    cps     #MODE_IRQ
+    movw    sp, #:lower16:__irq_stack_top
+    movt    sp, #:upper16:__irq_stack_top
+    add     sp, sp, r2
+    cps     #MODE_ABT
+    movw    sp, #:lower16:__abt_stack_top
+    movt    sp, #:upper16:__abt_stack_top
+    add     sp, sp, r2
+    cps     #MODE_UND
+    movw    sp, #:lower16:__und_stack_top
+    movt    sp, #:upper16:__und_stack_top
+    add     sp, sp, r2
+    cps     #MODE_SVC
+
+    ENABLE_VFP __exynos_secondary_no_vfp
+
+    bl      __exynos_dcache_inv_all
+    bl      __exynos_mmu_on
+    cmp     r0, #0
+    bne     __exynos_secondary_no_smp
+    BOOT_MARKER 'M'
+
+    mov     r0, r8
+    ldr     r3, [r0, #SWITCH_CTX_FPSCR]
+    vmsr    fpscr, r3
+    add     r3, r0, #SWITCH_CTX_D8
+    vldmia  r3, {d8-d15}
+    add     r3, r0, #SWITCH_CTX_R4
+    ldmia   r3, {r4-r11}
+    ldr     sp, [r0, #SWITCH_CTX_SP]
+    ldr     lr, [r0, #SWITCH_CTX_LR]
+    mov     r0, #1
+    bx      lr
+.size __exynos_switch_entry, . - __exynos_switch_entry
+
 DCACHE_ALL_LEVELS __exynos_dcache_inv_all, 6
 DCACHE_ALL_LEVELS __exynos_dcache_clean_all, 10
 DCACHE_ALL_LEVELS __exynos_dcache_flush_all, 14

@@ -96,6 +96,14 @@ pub fn core_power_status(index: usize) -> u32 {
     mmio::read(core_config(index) + 4)
 }
 
+/// The option register of PMU core `index` (`EXYNOS_ARM_CORE_OPTION`, 8 above its
+/// configuration): bit 1 `USE_SC_FEEDBACK`, 0 `USE_SC_COUNTER`, 12
+/// `USE_DELAYED_RESET_ASSERTION`, 16 `USE_STANDBYWFI`.
+pub fn core_power_option(index: usize) -> u32 {
+    assert!(index < 8);
+    mmio::read(core_config(index) + 8)
+}
+
 /// Asks the PMU to power PMU core `index` up.
 pub(crate) fn core_power_on(index: usize) {
     mmio::write(core_config(index), CORE_LOCAL_PWR_EN);

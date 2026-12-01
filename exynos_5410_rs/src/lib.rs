@@ -63,6 +63,7 @@ pub mod nvram;
 mod panic;
 pub mod smc;
 pub mod smp;
+pub mod switcher;
 pub mod wpa;
 pub mod soc;
 pub mod thermal;

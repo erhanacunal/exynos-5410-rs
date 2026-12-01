@@ -357,13 +357,14 @@ GPUs took teams years). Phases, each a stopping point:
   Done: the A7 cluster's cores 1-3 started beside the A15s (`kfc`, `kfc_test`, README); its
   core 0 is held by the firmware for switching with A15 core 0.
   Done: A7 core 0 started by the kernel's switch hand-over (`kfc::probe_switch`): the
-  `SMC_CMD_SAVE` before power-on and the GIC word cleared; eight cores. Next for a real
-  cluster switch: the outbound core's state saved and restored on the inbound one (MMU, VBAR,
-  banked registers, VFP), its caches cleaned, the GIC's targets moved to interfaces 4-7, then
-  `SMC_CMD_SHUTDOWN` on the outbound core (`OP_TYPE_CLUSTER` for the last); the inbound
-  cluster then runs alone with its MMU and caches on, and the A15 cluster can be powered off.
-  `WAIT_FOR_OB_L2FLUSH` makes the firmware wait for that shutdown (and restart the phone if
-  it never comes).
+  `SMC_CMD_SAVE` before power-on and the GIC word cleared; eight cores.
+  Done: the cluster switch of core 0 (`switcher`, `kfc_test` `X`, README): A15 to A7 in
+  3.1 ms, back in 8.7 ms, the old core off, data intact, ten times in a row.
+  Next for the switch: interrupts across it (the SPIs are moved, untested: the MCT tick
+  before and after), all four cores switching together as the kernel does, the idle
+  cluster's common block and PLL off after a switch (`exynos_cluster_power_control(.., 0)`,
+  APLL's mux to the crystal first), `cpufreq`/`kfcfreq` following the cluster, and a
+  governor that switches by load.
   Done: the A7s' clock (KPLL) and `vdd_kfc` from `kfc_asv_volt_info` (`kfcfreq`, `kfc_test`,
   README): 200-1200 MHz, each confirmed by the running cores; 950 mV at SBOOT's 600 MHz
   against its 1.0 V. Their cost by rate (`kfc_test` `e`, README): by battery sag, energy per

@@ -23,6 +23,7 @@ pub const GIC_DIST_BASE: usize = 0x1048_1000;
 /// `exynos5_init_irq` calls `gic_init` without a per-CPU offset, unlike the Exynos 4412.
 pub const GIC_CPU_BASE: usize = 0x1048_2000;
 /// CCI-400, the interconnect that keeps the two clusters coherent. `map.h:166` `EXYNOS5_PA_CCI`.
+/// Not readable from the Non-secure side: see [`kfc::state`](crate::kfc::state).
 pub const CCI_BASE: usize = 0x10D2_0000;
 
 /// System registers ("SYSCON" in the vendor kernel, mapped at `S3C_VA_SYS`). `map.h:70`

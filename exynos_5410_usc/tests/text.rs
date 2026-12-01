@@ -245,3 +245,40 @@ fn carried_names() {
     src += "} pa0 = a0;";
     assert_eq!(parse(&src).err(), Some(Error::Full));
 }
+
+/// Constants a loop's body loads (in a block in it too) loaded once, before the loop.
+#[test]
+fn constants_before_loops() {
+    let p = parse(
+        "let z = pa0: float;
+         let s = z;
+         let i = z + 6.0;
+         while i > 0.0 {
+             s = if i > 3.0 { s + 1.0 } else (s + 10.0);
+             i = i - 1.0;
+         }
+         pa0 = s;",
+    )
+    .unwrap()
+    .compile()
+    .unwrap();
+    assert_eq!(
+        p.to_string(),
+        "limm.skipinv r0, #0x40c00000
+vadd.skipinv r0.x, pa0.xxxx, r0.xxxx
+limm.skipinv r1, #0x41200000
+limm.skipinv r2, #0xc0400000
+vadd.skipinv.tgt _, p0, r0, c0.xxxx
+!p0 br #10
+vadd.skipinv r2.y, pa0.xxxx, r0.yyyy
+vadd.skipinv.tgt _, p0, r0, r2.xxxx
+!p0 br #3
+vadd.skipinv r4.x, pa0.xxxx, c1.yyyy
+mov.skipinv r3, r4
+vadd.skipinv r0.x, -c1.yyyy, r0.xxxx
+vadd.skipinv.tgt _, p0, r0, c0.xxxx
+mov.skipinv pa0, r3
+p0 br #-8
+"
+    );
+}

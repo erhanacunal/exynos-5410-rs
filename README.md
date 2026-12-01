@@ -775,6 +775,10 @@ core 1 started in 269 us
   142 of 142 probes (the loops with four carried values in 5 and 7 temporaries, not 9; the
   select probes in 4, not 7), the predicate scenes' loop programs in 3: 45 scene checks pixel
   exact.
+- The compiler's constants loaded before loops: what a loop's body (or a block or loop in it)
+  loads by `limm` is loaded once before the outermost loop, the same instructions but fewer
+  run (a block in a loop: 10.0 and −3.0 no longer loaded each turn). 142 of 142 probes, 45
+  scene checks pixel exact.
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

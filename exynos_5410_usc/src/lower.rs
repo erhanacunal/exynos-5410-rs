@@ -17,6 +17,10 @@
 //! instructions is written in place by them, when they take the output's bank and nothing in
 //! between reads or writes those registers.
 //!
+//! **Constants in loops.** A constant a loop's body loads (`limm`) is loaded before the
+//! outermost loop instead, once: the program is lowered once to find them, then again with
+//! them loaded there (unless that runs out of temporaries).
+//!
 //! **Single floats** are made in a pair's first register, at an even number. Where every
 //! instruction that reads or writes one encodes with it at an odd number (a pair's second
 //! register: a vector instruction writes lane y and reads its sources' lane y there, a source
@@ -190,6 +194,25 @@ struct VReg {
     phys: u32,
 }
 
+/// Constants loaded in loops: the outermost loop's `Loop` node, the lanes and how many (0:
+/// an integer, the first lane).
+#[derive(Clone, Copy, Debug)]
+struct Hoists {
+    items: [(u16, [u32; 4], u8); 16],
+    len: usize,
+}
+
+const NO_HOISTS: Hoists = Hoists { items: [(0, [0; 4], 0); 16], len: 0 };
+
+impl Hoists {
+    fn push(&mut self, item: (u16, [u32; 4], u8)) {
+        if self.len < self.items.len() {
+            self.items[self.len] = item;
+            self.len += 1;
+        }
+    }
+}
+
 /// A value carried round a loop, as lowered.
 #[derive(Clone, Copy, Debug)]
 struct Carried {
@@ -307,6 +330,11 @@ struct Lower<'b> {
     fused: [bool; MAX_VALUES],
     /// The integer virtual registers.
     int: [bool; MAX_VREGS],
+    /// The outermost loop being lowered (its `Loop` node).
+    outermost: u16,
+    /// The constants to load before each outermost loop, and those found loaded in loops.
+    hoist: Hoists,
+    found: Hoists,
 }
 
 /// An operand as tried: the encoder's operand and its virtual register.
@@ -647,6 +675,9 @@ impl<'b> Lower<'b> {
                 return Ok(Src::at(Base::V(r), 1));
             }
             self.select(Op::Limm, Mods::SKIPINV, &[dest(d, 0), Spec::Fixed(Operand::imm(v), 0)], &[])?;
+            if self.nloop > 0 {
+                self.found.push((self.outermost, [v, 0, 0, 0], 0));
+            }
             if self.nimm < self.imms.len() {
                 self.imms[self.nimm] = (v, d);
                 self.nimm += 1;
@@ -687,6 +718,9 @@ impl<'b> Lower<'b> {
         let d = self.vreg(Ty::Float(s.n))?;
         for i in 0..s.n {
             self.select(Op::Limm, Mods::SKIPINV, &[dest(d, i), Spec::Fixed(Operand::imm(lanes[i as usize]), 0)], &[])?;
+        }
+        if self.nloop > 0 {
+            self.found.push((self.outermost, lanes, s.n));
         }
         if self.nfloat < self.floats.len() {
             self.floats[self.nfloat] = (lanes, s.n, d);
@@ -990,6 +1024,18 @@ impl<'b> Lower<'b> {
             return Err(Error::Full);
         }
         let (phis, n) = self.phis(k);
+        // The constants its body (and the loops in it) loads, loaded here.
+        if self.nloop == 0 {
+            self.outermost = k as u16;
+            let hoist = self.hoist;
+            for &(_, lanes, n) in hoist.items[..hoist.len].iter().filter(|h| h.0 as usize == k) {
+                if n == 0 {
+                    self.copy(Src::at(Base::Imm(lanes[0]), 1), true)?;
+                } else {
+                    self.load(lanes, Src::at(Base::Float(lanes), n))?;
+                }
+            }
+        }
         // A constant the end's test compares with, loaded here once rather than on each turn
         // (where the test reads it from the hardware's, dropped as dead code).
         let end = (k + 1..self.b.len).find_map(|e| match self.b.nodes[e].0 {
@@ -1569,15 +1615,32 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
     if let Some(e) = b.error {
         return Err(e);
     }
-    let even = compile_with(b, false);
-    match (even, compile_with(b, true)) {
+    let better = |e: Result<Program, Error>, o: Result<Program, Error>| match (e, o) {
         (Ok(e), Ok(o)) if (o.len, o.temps) < (e.len, e.temps) => Ok(o),
         (Err(_), o @ Ok(_)) => o,
         (e, _) => e,
+    };
+    let (even, found) = compile_with(b, false, NO_HOISTS);
+    let plain = better(even, compile_with(b, true, NO_HOISTS).0);
+    if found.len == 0 {
+        return plain;
+    }
+    // The constants loaded before the loops: as many instructions, fewer run.
+    match better(compile_with(b, false, found).0, compile_with(b, true, found).0) {
+        p @ Ok(_) => p,
+        Err(_) => plain,
     }
 }
 
-fn compile_with(b: &Builder, odd: bool) -> Result<Program, Error> {
+/// The program, single floats at odd registers too if `odd`, the constants `hoist` loaded
+/// before their loops; and the constants it loaded in loops.
+fn compile_with(b: &Builder, odd: bool, hoist: Hoists) -> (Result<Program, Error>, Hoists) {
+    let mut found = NO_HOISTS;
+    let p = lower_with(b, odd, hoist, &mut found);
+    (p, found)
+}
+
+fn lower_with(b: &Builder, odd: bool, hoist: Hoists, found: &mut Hoists) -> Result<Program, Error> {
     let blank = Inst::new(Op::Mov, &[]);
     let mut l = Lower {
         b,
@@ -1597,6 +1660,9 @@ fn compile_with(b: &Builder, odd: bool) -> Result<Program, Error> {
         needed: [false; MAX_VALUES],
         fused: [false; MAX_VALUES],
         int: [false; MAX_VREGS],
+        outermost: 0,
+        hoist,
+        found: NO_HOISTS,
         n: 0,
         vregs: [VReg { n: 0, size: 0, align: 1, fixed: None, phys: 0 }; MAX_VREGS],
         nv: 0,
@@ -1677,6 +1743,7 @@ fn compile_with(b: &Builder, odd: bool) -> Result<Program, Error> {
             l.value(k)?;
         }
     }
+    *found = l.found;
     for k in 0..l.ncarried {
         let c = l.carried[k];
         l.carry_in_place(c);

@@ -256,8 +256,10 @@ GPUs took teams years). Phases, each a stopping point:
       temporaries. Measured: 142 of 142 probes (18 with 1 to 3 fewer temporaries, the
       four-carried-value loops that needed 9 now in 5 and 7), the branch cores in 3 not 5,
       45 scene checks pixel exact.
-   8. Next: constants loaded in a loop moved before it (only the end test's are); `vdp`
-      where its next registers are known finite.
+   8. Done: constants a loop loads (in blocks and loops in it too) loaded once before the
+      outermost loop, found by lowering once and lowering again (the plain program kept if
+      that runs out of temporaries). Measured: 142 of 142 probes, 45 scene checks.
+   9. Next: `vdp` where its next registers are known finite.
 
 ## Open items, smaller
 

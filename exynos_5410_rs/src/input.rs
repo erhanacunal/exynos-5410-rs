@@ -150,6 +150,15 @@ const BUTTONS: [(Button, Eint, Pull); 4] = [
     (Button::Power, Eint::of(keys::POWER), Pull::None),
 ];
 
+/// What [`Input::suspend`] turned off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Suspended {
+    /// The touch screen.
+    pub touch: bool,
+    /// The touch keys.
+    pub touch_keys: bool,
+}
+
 /// Events held at most; more are dropped and counted.
 pub const QUEUE: usize = 64;
 const RING: usize = 64;
@@ -290,33 +299,10 @@ impl Input {
         };
 
         if config.touch {
-            input.started.touch = match input.touch.power_on().map_err(|_| "power on").and_then(|()| f01_and_f12(&input.touch)) {
-                Ok(state) => {
-                    input.touch_state = Some(state);
-                    let line = synaptics::ATTENTION_LINE;
-                    line.configure(Trigger::LevelLow, Pull::Up);
-                    TOUCH_ON.store(true, Ordering::Release);
-                    irq::register(line.gic_irq(), on_eint);
-                    line.unmask();
-                    SourceState::On
-                }
-                Err(step) => SourceState::Failed(step),
-            };
+            input.started.touch = input.start_touch();
         }
-
         if config.touch_keys {
-            input.started.touch_keys = match input.touch_keys.power_on() {
-                Ok(_) => {
-                    let _ = input.touch_keys.set_led(true);
-                    input.touch_keys_on = true;
-                    let line = touchkey::INTERRUPT_LINE;
-                    line.configure(Trigger::FallingEdge, Pull::None);
-                    irq::register(line.gic_irq(), on_touchkey);
-                    line.unmask();
-                    SourceState::On
-                }
-                Err(_) => SourceState::Failed("power on"),
-            };
+            input.started.touch_keys = input.start_touch_keys();
         }
 
         if config.buttons {
@@ -336,6 +322,93 @@ impl Input {
             input.started.console = SourceState::On;
         }
         input
+    }
+
+    fn start_touch(&mut self) -> SourceState {
+        match self.touch.power_on().map_err(|_| "power on").and_then(|()| f01_and_f12(&self.touch)) {
+            Ok(state) => {
+                self.touch_state = Some(state);
+                let line = synaptics::ATTENTION_LINE;
+                line.configure(Trigger::LevelLow, Pull::Up);
+                TOUCH_ON.store(true, Ordering::Release);
+                irq::register(line.gic_irq(), on_eint);
+                line.unmask();
+                SourceState::On
+            }
+            Err(step) => SourceState::Failed(step),
+        }
+    }
+
+    fn start_touch_keys(&mut self) -> SourceState {
+        match self.touch_keys.power_on() {
+            Ok(_) => {
+                let _ = self.touch_keys.set_led(true);
+                self.touch_keys_on = true;
+                let line = touchkey::INTERRUPT_LINE;
+                line.configure(Trigger::FallingEdge, Pull::None);
+                irq::register(line.gic_irq(), on_touchkey);
+                line.unmask();
+                SourceState::On
+            }
+            Err(_) => SourceState::Failed("power on"),
+        }
+    }
+
+    /// Turns the touch screen and the touch keys off with their supplies (LDO32 and LDO17;
+    /// LDO30 and the LEDs' LDO38), their interrupts masked, for [`standby`](crate::standby).
+    /// Fingers still down are let go: a [`Phase::Up`] each, queued. The keys and the console
+    /// stay as they are. Returns whether each was on, for [`resume`](Self::resume).
+    pub fn suspend(&mut self) -> Suspended {
+        let suspended = Suspended { touch: self.touch_state.is_some(), touch_keys: self.touch_keys_on };
+        if suspended.touch {
+            let line = synaptics::ATTENTION_LINE;
+            line.mask();
+            TOUCH_ON.store(false, Ordering::Release);
+            TOUCH_PENDING.store(false, Ordering::Release);
+            line.clear();
+            if self.touch.power_off().is_err() {
+                self.errors.touch += 1;
+            }
+            self.touch_state = None;
+            for slot in 0..MAX_FINGERS {
+                if self.fingers[slot].is_down() {
+                    let Finger { x, y, .. } = self.fingers[slot];
+                    self.fingers[slot] = Finger::default();
+                    self.push(EventKind::Touch { slot: slot as u8, phase: Phase::Up, x, y });
+                }
+            }
+        }
+        if suspended.touch_keys {
+            let line = touchkey::INTERRUPT_LINE;
+            line.mask();
+            TOUCHKEY_PENDING.store(false, Ordering::Release);
+            line.clear();
+            if self.touch_keys.power_off().is_err() {
+                self.errors.touch_keys += 1;
+            }
+            self.touch_keys_on = false;
+            self.touch_keys_down = [false; 2];
+        }
+        suspended
+    }
+
+    /// Powers and sets up again what [`suspend`](Self::suspend) turned off, as
+    /// [`start`](Self::start) does (about 0.3 s for the touch screen, mostly its start-up
+    /// delay), and reads the keys' levels again. The touch screen needs LDO25, the display's
+    /// 1.8 V, on first. Returns how each came back, also kept in [`started`](Self::started).
+    pub fn resume(&mut self, suspended: Suspended) -> Started {
+        if suspended.touch {
+            self.started.touch = self.start_touch();
+        }
+        if suspended.touch_keys {
+            self.started.touch_keys = self.start_touch_keys();
+        }
+        if self.started.buttons == SourceState::On {
+            for (i, (_, line, _)) in BUTTONS.iter().enumerate() {
+                self.buttons_down[i] = !line.pin().read();
+            }
+        }
+        self.started
     }
 
     /// How each source came up.

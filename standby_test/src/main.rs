@@ -5,8 +5,14 @@
 //! buffer at 10% brightness, the A15 clock gets voltage scaling, and the program waits for the
 //! power key and the console.
 //!
-//! - A short press of the power key: standby ([`standby::enter`]) until the next press; the
-//!   report and the clock read again, against the MCT's time.
+//! Cores 1-3 run a worker that counts and records the longest gap between two of its rounds:
+//! parked through standby ([`standby::allow_parking`]), that gap is the standby's length. The
+//! touch screen and touch keys run through [`Input`]; touches and key presses are printed.
+//!
+//! - A short press of the power key: standby ([`standby::enter`]) until the next press, with
+//!   the display, the touch screen and keys, WiFi (left off: `r` restarts into `uart_boot`,
+//!   which starts it again) and cores 1-3; the report, the workers' gaps, and the clock read
+//!   again, against the MCT's time.
 //! - A long press (2 s): power off.
 //! - Console: `set YYYY-MM-DD HH:MM:SS` sets the clock (UTC) and reads it back; `read` or an
 //!   empty line reads it; `r` restart, `d` download mode.
@@ -16,19 +22,24 @@
 #![no_std]
 #![no_main]
 
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
 use exynos_5410_rs::asv::Asv;
+use exynos_5410_rs::drivers::bcm4335;
 use exynos_5410_rs::drivers::display;
 use exynos_5410_rs::drivers::dsim::Dsim;
 use exynos_5410_rs::drivers::fimd::Framebuffer;
+use exynos_5410_rs::drivers::gic::Gic;
 use exynos_5410_rs::drivers::hsi2c;
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::rtc::Rtc;
 use exynos_5410_rs::drivers::s2mps11::{REG_OFFSRC, REG_PWRONSRC, S2mps11};
 use exynos_5410_rs::drivers::s6e8fa0::{self, aid};
-use exynos_5410_rs::standby::{self, PowerButton, Press, Screen};
+use exynos_5410_rs::input::{Config, EventKind, Input, Phase};
+use exynos_5410_rs::standby::{self, Options, PowerButton, Press, Screen};
 use exynos_5410_rs::time::DateTime;
-use exynos_5410_rs::{BootArgs, console, cpufreq, irq, mmu, print, println};
+use exynos_5410_rs::{BootArgs, console, cpufreq, irq, mmu, print, println, smp, soc};
 
 exynos_5410_rs::entry!(main);
 
@@ -40,6 +51,30 @@ const BRIGHTNESS_NIT: u8 = 25;
 const UTC_OFFSET_SECONDS: i64 = 3 * 3600;
 const LINE_MAX: usize = 40;
 const POLL_MS: u64 = 5;
+
+/// Rounds of each worker, and the longest gap between two of its rounds, in MCT counts.
+static ROUNDS: [AtomicU32; soc::CPU_COUNT] = [const { AtomicU32::new(0) }; soc::CPU_COUNT];
+static GAP: [AtomicU64; soc::CPU_COUNT] = [const { AtomicU64::new(0) }; soc::CPU_COUNT];
+
+fn worker(core: usize) -> ! {
+    Gic::new().init_this_cpu();
+    standby::allow_parking();
+    let mct = Mct::new();
+    let mut last = mct.count();
+    loop {
+        for _ in 0..1000 {
+            core::hint::spin_loop();
+        }
+        let now = mct.count();
+        GAP[core].fetch_max(now - last, Ordering::Relaxed);
+        last = now;
+        ROUNDS[core].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn workers() -> [(u32, u64); soc::CPU_COUNT] {
+    core::array::from_fn(|n| (ROUNDS[n].load(Ordering::Relaxed), GAP[n].swap(0, Ordering::Relaxed) / 24_000))
+}
 
 fn show(rtc: Rtc, mct: Mct) -> Option<DateTime> {
     match rtc.read(mct) {
@@ -130,12 +165,15 @@ fn command(rtc: Rtc, mct: Mct, line: &[u8]) {
     }
 }
 
-fn standby_once(rtc: Rtc, mct: Mct, button: &mut PowerButton, screen: Screen) {
+fn standby_once(rtc: Rtc, mct: Mct, button: &mut PowerButton, screen: Screen, input: &mut Input) {
     let rtc_before = show(rtc, mct);
+    println!("Workers before (rounds, longest gap in ms): {:?}", workers());
+    println!("WiFi pins before: {:?}", bcm4335::pin_state());
     let mct_before = mct.micros();
     println!("Standby: press the power key to come back");
     console::flush();
-    let result = standby::enter(mct, button, Some(screen));
+    let options = Options { screen: Some(screen), input: Some(input), wifi_off: true, park_cores: true };
+    let result = standby::enter(mct, button, options);
     let elapsed_us = mct.micros() - mct_before;
     println!("{:?}", result);
     if let Ok(report) = result {
@@ -150,7 +188,13 @@ fn standby_once(rtc: Rtc, mct: Mct, button: &mut PowerButton, screen: Screen) {
             report.after_hz / 1_000_000,
             report.display_on_us / 1000
         );
+        println!(
+            "Cores parked {:#06b}, not parked {:#06b}, stuck {:#06b}; input back {:?}; WiFi off {}",
+            report.parked, report.not_parked, report.stuck, report.input_on, report.wifi_off
+        );
     }
+    println!("Workers after (rounds, longest gap in ms): {:?}", workers());
+    println!("WiFi pins after: {:?}", bcm4335::pin_state());
     let rtc_after = show(rtc, mct);
     if let (Some(before), Some(after)) = (rtc_before, rtc_after) {
         let rtc_s = after.to_unix() - before.to_unix();
@@ -199,6 +243,15 @@ fn main(_args: BootArgs) -> ! {
     println!("display::init at {} nit: {:?} in {} ms", aid::nit(level), result, (mct.micros() - begin) / 1000);
     let screen = Screen { fb: &FB, calibration: calibration.as_ref(), level };
 
+    let mut input = Input::start(Config { touch: true, touch_keys: true, buttons: false, console: false });
+    println!("input: {:?}", input.started());
+    irq::enable();
+    for core in 1..soc::CPU_COUNT {
+        if let Err(error) = smp::start_cpu(core, worker) {
+            println!("core {} FAILED to start: {:?}", core, error);
+        }
+    }
+
     match cpufreq::init() {
         Some(ceiling) => {
             println!("A15 ceiling {} MHz", ceiling);
@@ -219,7 +272,7 @@ fn main(_args: BootArgs) -> ! {
         match button.poll(mct) {
             Some(Press::Short) => {
                 println!();
-                standby_once(rtc, mct, &mut button, screen);
+                standby_once(rtc, mct, &mut button, screen, &mut input);
                 print!("> ");
             }
             Some(Press::Long) => {
@@ -231,6 +284,24 @@ fn main(_args: BootArgs) -> ! {
                 pmu::power_off();
             }
             None => {}
+        }
+        while let Some(event) = input.poll() {
+            match event.kind {
+                EventKind::Touch { slot, phase: phase @ (Phase::Down | Phase::Up), x, y } => {
+                    println!(
+                        "
+touch {} {:?} at {}, {}",
+                        slot, phase, x, y
+                    )
+                }
+                EventKind::Button { button, pressed } => println!(
+                    "
+{:?} {}",
+                    button,
+                    if pressed { "down" } else { "up" }
+                ),
+                _ => {}
+            }
         }
         while let Some(byte) = uart.try_read_byte() {
             match byte {

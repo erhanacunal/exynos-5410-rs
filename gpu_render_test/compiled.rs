@@ -295,6 +295,39 @@ const PROBES: &[Probe] = &[
         },
     },
     Probe {
+        name: "usc: two blocks, one run (9 + 3), one skipped (0.5); 5.0 loaded in the skipped one, used after",
+        build: |b| {
+            let (x, y) = (f(b, &[3.0]), f(b, &[2.0]));
+            let (e1, e2) = (b.float(&[0.25]), b.float(&[0.5]));
+            b.begin_if(Cond::Gt, x, y);
+            let m = b.mad(x, x, x);
+            let v1 = b.end_if(m, e1);
+            b.begin_if(Cond::Gt, y, x);
+            let five = b.float(&[5.0]);
+            let m = b.mul(y, five);
+            let v2 = b.end_if(m, e2);
+            let s = b.add(v1, v2);
+            let five = b.float(&[5.0]);
+            let s = b.add(s, five);
+            out(b, s);
+            (12.0f32 + 0.5 + 5.0).to_bits()
+        },
+    },
+    Probe {
+        name: "usc: select on a − 0 (c0 in the test): −0.5 > 0 no (8.0), 0.25 > 0 yes (1.0)",
+        build: |b| {
+            let (x, y) = (f(b, &[-0.5]), f(b, &[0.25]));
+            let zero = b.float(&[0.0]);
+            let (one, eight) = (f(b, &[1.0]), f(b, &[8.0]));
+            let s = b.select(Cond::Gt, x, zero, one, eight);
+            let t = b.select(Cond::Gt, y, zero, one, eight);
+            let t2 = b.add(t, t);
+            let a = b.add(s, t2);
+            out(b, a);
+            (8.0f32 + 2.0).to_bits()
+        },
+    },
+    Probe {
         name: "usc: less than a constant (0.375 < 0.5: 1.0, 0.75 < 0.5: 0.0), summed",
         build: |b| {
             let (x, y) = (f(b, &[0.375]), f(b, &[0.75]));
@@ -324,6 +357,19 @@ fn colour() -> Program {
 
 /// The modulated texture: the texel at pa4, pa5 (state sa0..sa3) as floats, times the colour
 /// (pa0..pa3), packed over pa0.
+/// The predicate scene's program, by a block: white (0xffffffff) where red − blue meets `cond`,
+/// else black (`sgx_render`'s `PREDICATE_BRANCH_CORE` after its test).
+fn branch(cond: Cond) -> Program {
+    let mut b = Builder::new();
+    let (r, bl) = (b.primary(0, Ty::Float(1)), b.primary(2, Ty::Float(1)));
+    let black = b.int(0);
+    b.begin_if(cond, r, bl);
+    let white = b.int(0xffff_ffff);
+    let v = b.end_if(white, black);
+    b.output(Loc::pa(0), v);
+    compile("branch", &b)
+}
+
 fn modulate() -> Program {
     let mut b = Builder::new();
     let colour = b.primary(0, Ty::Float(4));
@@ -356,6 +402,18 @@ pub fn source() -> String {
     }
     s.push_str("];\n\n");
     words(&mut s, "COLOUR", &colour());
+    // The predicate scenes' branch programs: white where red − blue meets the condition.
+    writeln!(s, "/// The predicate scenes' branch programs, compiled, in `Cond::ALL`'s order.").unwrap();
+    writeln!(s, "pub const BRANCH_CORES: [(&[u32], u32); {}] = [", Cond::ALL.len()).unwrap();
+    for cond in Cond::ALL {
+        let p = branch(cond);
+        writeln!(s, "    // {cond:?}:
+{}    (&{:#010x?}, {}),", p.to_string().lines().map(|l| format!("    //     {l}
+")).collect::<String>(), p.words(), p.temps()).unwrap();
+    }
+    s.push_str("];
+
+");
     words(&mut s, "MODULATE", &modulate());
     s
 }

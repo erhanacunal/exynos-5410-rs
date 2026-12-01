@@ -232,9 +232,10 @@ GPUs took teams years). Phases, each a stopping point:
       fewest to copy; dead code dropped; z and w read in place where the instruction reads
       four registers. Measured: 105 of 105 probes, every scene pixel exact.
    4. Partly done: `select(cond, a, b, then, else)` and `less`, by a test into p0 and
-      predicated moves; constants compared fold. Measured: 113 of 113 probes. Next: `if` over
-      a block (a branch over expensive work, a sample), then a text front end over the same
-      builder. Smaller: `vdp` (measure what it sums), the
+      predicated moves; constants compared fold. Blocks: `begin_if`/`end_if`, a branch over
+      the block where the test fails; the predicate scenes' branch programs compiled.
+      Measured: 115 of 115 probes, every scene pixel exact. Next: the text front end over the
+      same builder; blocks in blocks, `else` blocks, loops. Smaller: `vdp` (measure what it sums), the
       two-source instructions' second source width for temporaries, folding `mad` if the GPU
       rounds it twice.
 

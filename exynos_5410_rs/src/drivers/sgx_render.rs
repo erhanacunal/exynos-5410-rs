@@ -1376,6 +1376,9 @@ pub enum Core {
     Colour,
     /// The modulated texture's ([`MODULATE_PIXEL_CORE`]).
     Modulate,
+    /// A predicate scene's by a branch ([`PREDICATE_BRANCH_CORE`] and its test), flat and
+    /// Gouraud.
+    Branch(usse::Cond),
 }
 
 /// The most instructions a core of [`Programs::replace_core`] has.
@@ -1495,6 +1498,11 @@ impl Programs {
                 self.pixel[3] = pixel_program(a, code, &[gouraud | FLOAT_ITERATION], temps, 4)?;
             }
             Core::Modulate => self.pixel[5] = pixel_program(a, code, &MODULATE_ITERATORS, temps, 6)?,
+            Core::Branch(cond) => {
+                let k = usse::Cond::ALL.iter().position(|&c| c == cond).unwrap_or(0);
+                self.pixel[6 + 4 * k + 2] = pixel_program(a, code, &[flat | FLOAT_ITERATION], temps, 4)?;
+                self.pixel[6 + 4 * k + 3] = pixel_program(a, code, &[gouraud | FLOAT_ITERATION], temps, 4)?;
+            }
         }
         Ok(())
     }

@@ -741,6 +741,12 @@ core 1 started in 269 us
   allocator reads it too). Each of the six conditions with a − b = −1, 0 and 1, a pair
   selected, a constant compared: 8 compiled probes, 113 of 113 right, 45 scene checks
   pixel exact.
+- The compiler's blocks (`begin_if`, `end_if`): the test, the else value, `!p0 br` over the
+  block, its then value; the offset set once the program is laid out. A block's values stay
+  in it (shared values and copied constants too). Two blocks in a probe (one run, one
+  skipped, a constant loaded in the skipped one used after), `c0` in a test, and the six
+  predicate scenes' branch programs compiled: 115 of 115 probes, 45 scene checks pixel exact.
+  The animation's rate moved with where the programs sit (197.9 to 205.9 frames a second).
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

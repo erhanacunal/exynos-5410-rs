@@ -366,6 +366,13 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
     programs.replace_core(memory, Core::Modulate, &probes::MODULATE_CORE, probes::MODULATE_TEMPS).map_err(|_| "modulate core")?;
     let codes = probes::PROBES.map(|p| p.code);
     programs.add_probes(memory, &codes).map_err(|_| "probes")?;
+    // The predicate scenes' branch programs as compiled. The animation uses none of them, but
+    // its rate moves with where programs sit (as `Programs::new`'s note on the predicate
+    // programs): allocated before the probes, 197.9 frames a second; after, 205.9 (and 201.5
+    // with one more probe).
+    for (cond, (core, temps)) in exynos_5410_rs::drivers::usse::Cond::ALL.into_iter().zip(probes::BRANCH_CORES) {
+        programs.replace_core(memory, Core::Branch(cond), core, temps).map_err(|_| "branch core")?;
+    }
     // Every scene of the tests, packed: they stay for the keys to render again.
     let packed = &mut Packed::new(memory);
     let output = Output::new(packed, &programs, &target, &source_surface, &surface, PIXEL_EVENT).map_err(|_| "output")?;

@@ -229,6 +229,12 @@ struct Lower<'b> {
     /// The predicate and the test of the instruction [`Lower::select`] makes (not of its
     /// copies).
     ctl: (Pred, Option<Test>),
+    /// The block being lowered: its result, its branch (instruction), the constants copied
+    /// before it (which alone stay copied after it).
+    block: Option<(u16, usize, usize, usize)>,
+    /// The blocks' branches and the instructions they go to.
+    branches: [(usize, usize); 8],
+    nbranch: usize,
 }
 
 /// An operand as tried: the encoder's operand and its virtual register.
@@ -589,6 +595,11 @@ impl<'b> Lower<'b> {
                 s @ Src { base: Base::Float(c), .. } => Src { base: Base::Float(c.map(|x| x & 0x7fff_ffff)), ..s },
                 s => Src { abs: true, neg: false, ..s },
             },
+            Node::If(cond, a, b) => {
+                self.begin_if(k, cond, a, b)?;
+                Src::at(Base::Imm(0), 1)
+            }
+            Node::EndIf(_, t, _) => Src::at(Base::V(self.end_if(t, n)?), n),
             Node::Select(cond, a, b, t, e) if self.fold_test(cond, a, b).is_some() => {
                 self.src(if self.fold_test(cond, a, b) == Some(true) { t } else { e })
             }
@@ -660,6 +671,71 @@ impl<'b> Lower<'b> {
             _ => return None,
         }
         Some(out)
+    }
+
+    /// p0 = `a` − `b` meets `cond` (channel x).
+    fn test(&mut self, cond: Cond, a: Src, b: Src) -> Result<(), Error> {
+        let one = |x: Src| Spec::Vec(x, [Some(0), None]);
+        let nb = match b.base {
+            // −0.0 as 0.0 (a − 0 the same either way), which the hardware has.
+            Base::Float(c) => Src { base: Base::Float(c.map(|x| if x << 1 == 0 { 0 } else { x ^ 0x8000_0000 })), ..b },
+            _ => Src { neg: !b.neg, ..b },
+        };
+        self.ctl = (Pred::None, Some(Test { cond, chan: Chan::C0 }));
+        let test = [Spec::Fixed(Operand::discard(), 0), Spec::Fixed(Operand::p(0), 0), one(a), one(nb)];
+        let r = self.select(Op::Vadd, Mods::SKIPINV, &test, &[]);
+        self.ctl = (Pred::None, None);
+        r
+    }
+
+    /// `src` plain (copied if not), `int` the type's.
+    fn plain(&mut self, src: Src, int: bool) -> Result<Src, Error> {
+        if src.plain() { Ok(src) } else { self.copy(src, int) }
+    }
+
+    /// A block's start: the test, the result's `else` value, and a branch over the block where
+    /// the test fails (its target set when it is emitted).
+    fn begin_if(&mut self, k: usize, cond: Cond, a: Value, b: Value) -> Result<(), Error> {
+        let Some(e) =
+            (k + 1..self.b.len).find(|&e| matches!(self.b.nodes[e].0, Node::EndIf(s, ..) if s.0 as usize == k))
+        else {
+            return Err(Error::Block);
+        };
+        let (Node::EndIf(_, _, otherwise), ty) = self.b.nodes[e] else { unreachable!() };
+        let int = ty == Ty::Int;
+        let (a, b) = (self.src(a), self.src(b));
+        let other = self.src(otherwise);
+        let other = self.plain(other, int)?;
+        let d = self.vreg(ty)?;
+        self.test(cond, a, b)?;
+        for j in 0..ty.regs() {
+            self.put(Mods::SKIPINV, d, j, other, j)?;
+        }
+        if self.nbranch == self.branches.len() {
+            return Err(Error::Full);
+        }
+        self.ctl = (Pred::NotP0, None);
+        let r = self.select(Op::Br, Mods(0), &[Spec::Fixed(Operand::imm(0), 0)], &[]);
+        self.ctl = (Pred::None, None);
+        r?;
+        self.block = Some((d, self.n - 1, self.nimm, self.nfloat));
+        Ok(())
+    }
+
+    /// A block's end: its `then` value into the result, and the branch's target after it.
+    fn end_if(&mut self, then: Value, n: u8) -> Result<u16, Error> {
+        let (d, br, nimm, nfloat) = self.block.take().ok_or(Error::Block)?;
+        let int = self.b.ty(then) == Some(Ty::Int);
+        let t = self.src(then);
+        let t = self.plain(t, int)?;
+        for j in 0..n {
+            self.put(Mods::SKIPINV, d, j, t, j)?;
+        }
+        self.branches[self.nbranch] = (br, self.n);
+        self.nbranch += 1;
+        // What the block copied is not there where it did not run.
+        (self.nimm, self.nfloat) = (nimm, nfloat);
+        Ok(d)
     }
 
     /// Component `j` of `src` (plain) into component `k` of `d`: a `mov`, or a constant the
@@ -744,17 +820,8 @@ impl<'b> Lower<'b> {
                         *x = self.copy(*x, int)?;
                     }
                 }
-                // p0 = a − b meets the condition (channel x), then else, and where p0 holds, then.
-                let one = |x: Src| Spec::Vec(x, [Some(0), None]);
-                let nb = match b.base {
-                    Base::Float(c) => Src { base: Base::Float(c.map(|x| x ^ 0x8000_0000)), ..b },
-                    _ => Src { neg: !b.neg, ..b },
-                };
-                self.ctl = (Pred::None, Some(Test { cond, chan: Chan::C0 }));
-                let test = [Spec::Fixed(Operand::discard(), 0), Spec::Fixed(Operand::p(0), 0), one(a), one(nb)];
-                let r = self.select(Op::Vadd, s, &test, &[]);
-                self.ctl = (Pred::None, None);
-                r?;
+                // p0 = a − b meets the condition, then else, and where p0 holds, then.
+                self.test(cond, a, b)?;
                 for j in 0..n {
                     self.put(s, d, j, e, j)?;
                 }
@@ -792,7 +859,14 @@ impl<'b> Lower<'b> {
                 let swaps: &[(usize, usize)] = if commutes { &[(1, 2)] } else { &[] };
                 self.select(op, s, &[dest(d, 0), Spec::Word(a, 0), Spec::Word(b, 0)], swaps)?;
             }
-            Node::Input(_) | Node::ConstI(_) | Node::ConstF(_) | Node::Swizzle(..) | Node::Neg(_) | Node::Abs(_) => {
+            Node::Input(_)
+            | Node::ConstI(_)
+            | Node::ConstF(_)
+            | Node::Swizzle(..)
+            | Node::Neg(_)
+            | Node::Abs(_)
+            | Node::If(..)
+            | Node::EndIf(..) => {
                 unreachable!()
             }
         }
@@ -1010,6 +1084,9 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
         insts: [MInst { inst: blank, refs: [NOREF; MAX_ARGS], width: [0; MAX_ARGS], dead: false, keeps: NOREF };
             MAX_INSTS],
         ctl: (Pred::None, None),
+        block: None,
+        branches: [(0, 0); 8],
+        nbranch: 0,
         n: 0,
         vregs: [VReg { n: 0, size: 0, align: 1, fixed: None, phys: 0 }; MAX_VREGS],
         nv: 0,
@@ -1030,23 +1107,13 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
         if !needed[k] {
             continue;
         }
-        let mut need = |v: Value| needed[v.0 as usize] = true;
-        match b.nodes[k].0 {
-            Node::Input(_) | Node::ConstF(_) | Node::ConstI(_) => {}
-            Node::Swizzle(a, _) | Node::Neg(a) | Node::Abs(a) | Node::Frac(a) | Node::Complex(_, a) => need(a),
-            Node::Unpack(a) | Node::Pack(a) | Node::Sample2d(a, _) => need(a),
-            Node::Float(_, a, c) | Node::Int(_, a, c) => {
-                need(a);
-                need(c);
-            }
-            Node::Mad(a, c, d) => {
-                need(a);
-                need(c);
-                need(d);
-            }
-            Node::Vec(p, n) => p[..n as usize].iter().for_each(|&v| need(v)),
-            Node::Select(_, a, c, t, e) => [a, c, t, e].into_iter().for_each(need),
+        let (args, n) = b.nodes[k].0.args();
+        for v in &args[..n] {
+            needed[v.0 as usize] = true;
         }
+    }
+    if b.open != 0 {
+        return Err(Error::Block);
     }
     for k in 0..b.len {
         if needed[k] {
@@ -1073,21 +1140,34 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
     l.dead_code();
     let temps = l.allocate()?;
     let mut p = Program::empty(temps);
-    for m in l.insts[..l.n].iter().filter(|m| !m.dead) {
-        let i = l.realize(m, true);
-        // A copy onto itself (copies coalesced by the allocation) goes.
-        let (d, s) = (i.args[0], i.args[1]);
-        if i.op == Op::Mov
-            && i.pred == exynos_5410_usse::Pred::None
-            && d.bank == s.bank
-            && d.num == s.num
-            && !s.neg
-            && !s.abs
-        {
+    // Each instruction's place in the program (the dead and the copies onto themselves gone).
+    let mut at = [0usize; MAX_INSTS + 1];
+    let mut kept = [false; MAX_INSTS];
+    let mut count = 0;
+    for (j, m) in l.insts[..l.n].iter().enumerate() {
+        at[j] = count;
+        kept[j] = !m.dead && !l.self_copy(&l.realize(m, true));
+        count += kept[j] as usize;
+    }
+    at[l.n] = count;
+    for (j, m) in l.insts[..l.n].iter().enumerate() {
+        if !kept[j] {
             continue;
+        }
+        let mut i = l.realize(m, true);
+        if let Some(&(_, to)) = l.branches[..l.nbranch].iter().find(|b| b.0 == j) {
+            i.args[0] = Operand::imm((at[to] - at[j]) as u32);
         }
         let w = encode(&i).map_err(|_| Error::Encode(i.op))?;
         p.push(i, w);
     }
     Ok(p)
+}
+
+impl Lower<'_> {
+    /// A copy onto itself (copies coalesced by the allocation).
+    fn self_copy(&self, i: &Inst) -> bool {
+        let (d, s) = (i.args[0], i.args[1]);
+        i.op == Op::Mov && i.pred == Pred::None && d.bank == s.bank && d.num == s.num && !s.neg && !s.abs
+    }
 }

@@ -321,3 +321,39 @@ p0 mov.skipinv o0, c2
 ",
     );
 }
+
+/// A block: the test, the else value, a branch over the block where the test fails (`!p0`),
+/// the block, its value; the branch goes past it.
+#[test]
+fn if_block() {
+    let mut b = Builder::new();
+    let x = b.primary(0, Ty::Float(1));
+    let y = b.primary(1, Ty::Float(1));
+    let zero = b.float(&[0.0]);
+    b.begin_if(Cond::Gt, x, zero);
+    let r = b.rcp(x);
+    let l = b.log2(x);
+    let v = b.add(r, l);
+    let v = b.end_if(v, y);
+    b.output(Loc::o(0), v);
+    listing(
+        &compile(&b),
+        "vadd.skipinv.tgt _, p0, pa0, c0.xxxx
+mov.skipinv o0, pa1
+!p0 br #5
+vrcp.skipinv r0, pa0
+vlog.skipinv r2, pa0
+vadd.skipinv r0.x, r0.xxxx, r2.xxxx
+mov.skipinv o0, r0
+",
+    );
+    // A value of the block outside it.
+    let mut b = Builder::new();
+    let x = b.primary(0, Ty::Float(1));
+    b.begin_if(Cond::Gt, x, x);
+    let r = b.rcp(x);
+    let v = b.end_if(r, x);
+    let w = b.add(v, r);
+    b.output(Loc::o(0), w);
+    assert_eq!(b.compile().err(), Some(Error::Block));
+}

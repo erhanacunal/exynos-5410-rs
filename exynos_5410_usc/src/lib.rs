@@ -62,6 +62,9 @@ pub enum Error {
     Encode(Op),
     /// More temporaries than there are.
     Registers,
+    /// A block's value used outside it (but through [`Builder::end_if`]), a block in a block,
+    /// or an `end_if` without a `begin_if`.
+    Block,
 }
 
 impl fmt::Display for Error {
@@ -73,6 +76,7 @@ impl fmt::Display for Error {
             Error::Overlap => f.write_str("two outputs on the same registers"),
             Error::Encode(op) => write!(f, "no form of `{}` encodes", op.name()),
             Error::Registers => f.write_str("out of temporaries"),
+            Error::Block => f.write_str("a value of a block used outside it, or blocks not paired"),
         }
     }
 }

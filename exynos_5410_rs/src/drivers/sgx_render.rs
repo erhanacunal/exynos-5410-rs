@@ -67,7 +67,8 @@ pub enum Error {
     Vertex,
     /// A pixel program of our own longer than [`PIXEL_INSTRUCTIONS`], with no varyings or
     /// more than [`MAX_VARYINGS`], one not of 2 to 4 dimensions; drawn without a vertex
-    /// program of our own, or with more uniforms and texture states than [`MAX_UNIFORMS`].
+    /// program of our own, or with more uniforms and texture states than [`MAX_UNIFORMS`]; or
+    /// blended with [`Factor::SrcAlphaSaturate`] as a destination factor (GL refuses it too).
     Pixel,
 }
 
@@ -652,6 +653,205 @@ impl Depth {
     }
 }
 
+/// A blend factor (`glBlendFunc`'s), numbered as `BlendFuncSeparate` numbers them. The
+/// constant colour's (`GL_CONSTANT_COLOR` and the like, 11 to 14) are not here: `libGLESv2`
+/// blends with them by a longer program (`SOPWM`s, the constant in the secondaries).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Factor {
+    /// 0.
+    Zero = 0,
+    /// 1.
+    One = 1,
+    /// The source's colour (its alpha, for alpha).
+    SrcColour = 2,
+    /// 1 − the source's colour.
+    OneMinusSrcColour = 3,
+    /// The source's alpha.
+    SrcAlpha = 4,
+    /// 1 − the source's alpha.
+    OneMinusSrcAlpha = 5,
+    /// The framebuffer is XRGB8888 (no alpha bits), so 1, as `ReplaceDestinationAlpha` makes it.
+    DstAlpha = 6,
+    /// 0, as [`Factor::DstAlpha`] is 1.
+    OneMinusDstAlpha = 7,
+    /// The destination's colour.
+    DstColour = 8,
+    /// 1 − the destination's colour.
+    OneMinusDstColour = 9,
+    /// min(source alpha, 1 − destination alpha) for the colour, 1 for alpha; a source factor
+    /// only.
+    SrcAlphaSaturate = 10,
+}
+
+/// A blend equation (`glBlendEquation`'s), numbered as `glBlendEquationSeparate` numbers them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Equation {
+    /// source × its factor + destination × its factor
+    Add = 1,
+    /// source × its factor − destination × its factor
+    Subtract = 2,
+    /// destination × its factor − source × its factor
+    ReverseSubtract = 3,
+    /// The smaller of source and destination (the factors not used).
+    Min = 4,
+    /// The larger.
+    Max = 5,
+}
+
+/// Blending as `glBlendFuncSeparate` and `glBlendEquationSeparate` set it, with `GL_BLEND` on:
+/// the colour channels by one equation and pair of factors, alpha by another. The SGX has no
+/// blending of its own: `libGLESv2` (`CreateFBBlendUSECode`, `SetupUSEFragmentShader`) puts the
+/// pixel program's result in a primary attribute rather than o0 and adds one `sop2` that
+/// blends it with o0, the colour already in the tile, into o0; and ISP A marks the
+/// triangles translucent ([`Blend::translucent`]), so the ISP neither hides what is under them
+/// nor what they cover, and runs the pixel programs in the order drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Blend {
+    /// The colour channels' equation.
+    pub colour: Equation,
+    /// Alpha's.
+    pub alpha: Equation,
+    /// The colour channels' factor for the source (the pixel program's result).
+    pub src_colour: Factor,
+    /// Theirs for the destination (what the tile has).
+    pub dst_colour: Factor,
+    /// Alpha's for the source.
+    pub src_alpha: Factor,
+    /// Alpha's for the destination.
+    pub dst_alpha: Factor,
+}
+
+/// `libGLESv2`'s tables for `sop2` (`aui32SOP2*`), by factor (by equation, for the operations).
+/// A factor selects at w1[8:6] (the source's colour), w1[5:3] (the destination's colour),
+/// w1[21:20] and w1[10:9] (their alpha): zero, the source's colour, the destination's, the
+/// source's alpha, the destination's, the saturated alpha; one minus it with w1[24], w1[15],
+/// w1[11] and w1[2]. Index 15 is the saturated alpha seen from the other side (flipped).
+const SOP2_FLIP: [u8; 16] = [0, 1, 8, 9, 6, 7, 4, 5, 2, 3, 15, 11, 12, 13, 14, 10];
+const SOP2_ALPHA_OP: [u32; 6] = [0, 0, 0x1_0000, 0x1_0000, 0x2_0000, 0x3_0000];
+const SOP2_COLOUR_OP: [u32; 6] = [0, 0, 0x4_0000, 0x4_0000, 0x8_0000, 0xC_0000];
+const SOP2_COLOUR_SRC1: [u32; 16] = [
+    0,
+    0x0100_0000,
+    0x40,
+    0x0100_0040,
+    0xC0,
+    0x0100_00C0,
+    0x100,
+    0x0100_0100,
+    0x80,
+    0x0100_0080,
+    0x140,
+    0,
+    0,
+    0,
+    0,
+    0x0100_0140,
+];
+const SOP2_COLOUR_SRC2: [u32; 16] =
+    [0, 0x8000, 0x8, 0x8008, 0x18, 0x8018, 0x20, 0x8020, 0x10, 0x8010, 0x28, 0, 0, 0, 0, 0x8028];
+const SOP2_ALPHA_SRC1: [u32; 16] = [
+    0, 0x800, 0x10_0000, 0x10_0800, 0x10_0000, 0x10_0800, 0x20_0000, 0x20_0800, 0x20_0000, 0x20_0800, 0x800, 0, 0, 0,
+    0, 0x800,
+];
+const SOP2_ALPHA_SRC2: [u32; 16] =
+    [0, 0x4, 0x200, 0x204, 0x200, 0x204, 0x400, 0x404, 0x400, 0x404, 0x4, 0, 0, 0, 0, 0x4];
+
+impl Blend {
+    /// `glBlendFunc(src, dst)`: both the colour's and alpha's factors, added.
+    pub const fn func(src: Factor, dst: Factor) -> Blend {
+        Blend {
+            colour: Equation::Add,
+            alpha: Equation::Add,
+            src_colour: src,
+            dst_colour: dst,
+            src_alpha: src,
+            dst_alpha: dst,
+        }
+    }
+
+    /// GL's usual "over": the source by its alpha over what is there.
+    pub const OVER: Blend = Blend::func(Factor::SrcAlpha, Factor::OneMinusSrcAlpha);
+
+    /// `self` with `glBlendEquation(equation)`: for the colour and alpha both.
+    pub const fn equation(self, equation: Equation) -> Blend {
+        Blend { colour: equation, alpha: equation, ..self }
+    }
+
+    /// The factors as `CreateFBBlendUSECode` takes them: 1 and 1 under min and max, the
+    /// destination's alpha replaced (the framebuffer has none).
+    fn factors(&self) -> [usize; 4] {
+        let replace = |f: Factor| match f {
+            Factor::DstAlpha => 1,
+            Factor::OneMinusDstAlpha => 0,
+            f => f as usize,
+        };
+        let colour_min_max = matches!(self.colour, Equation::Min | Equation::Max);
+        let alpha_min_max = matches!(self.alpha, Equation::Min | Equation::Max);
+        let pick = |f: Factor, min_max: bool| if min_max { 1 } else { replace(f) };
+        [
+            pick(self.src_colour, colour_min_max),
+            pick(self.dst_colour, colour_min_max),
+            pick(self.src_alpha, alpha_min_max),
+            pick(self.dst_alpha, alpha_min_max),
+        ]
+    }
+
+    /// Whether the triangles are translucent to the ISP (`GetFBBlendType`): some destination
+    /// factor not zero, or a source factor reading the destination.
+    pub fn translucent(&self) -> bool {
+        let [cs, cd, a_s, ad] = self.factors();
+        let reads_destination = |f: usize| (6..=10).contains(&f);
+        cd != 0 || ad != 0 || reads_destination(cs) || reads_destination(a_s)
+    }
+
+    /// Whether blending leaves the colour as it is (`GetFBBlendType`'s "none": source × 0 and
+    /// destination × 1, not subtracted), so nothing needs drawing: ISP A then writes no colour.
+    /// (`GetFBBlendType` lets min and max through too, where the factors do not count; not here.)
+    fn keeps_destination(&self) -> bool {
+        let keeps = |e: Equation| matches!(e, Equation::Add | Equation::ReverseSubtract);
+        keeps(self.colour)
+            && keeps(self.alpha)
+            && (self.src_colour, self.dst_colour, self.src_alpha, self.dst_alpha)
+                == (Factor::Zero, Factor::One, Factor::Zero, Factor::One)
+    }
+
+    /// The pass type and colour write bits of ISP A (`ValidateState`): 0x200000 (no colour)
+    /// where blending keeps the destination, else pass type 1 (translucent) at bits 25–27
+    /// where [`Blend::translucent`]; `depth`, ISP A's depth bits, settles a pass type with
+    /// neither depth nor colour written back to 0, as `ValidateState` does.
+    fn isp_a(blend: Option<&Blend>, depth: u32) -> u32 {
+        let bits = match blend {
+            Some(b) if b.keeps_destination() => 0x20_0000,
+            Some(b) if b.translucent() => 0x200_0000,
+            _ => 0,
+        };
+        if (depth | bits) & 0x30_0000 == 0x30_0000 { bits & !0x0E00_0000 } else { bits }
+    }
+
+    /// The `sop2` that blends the pixel program's result in pa`source` with o0 into o0, as
+    /// `CreateFBBlendUSECode` makes it (no colour mask): w0 the operations (the colour's at
+    /// w0[19:18], alpha's at w0[17:16], w0[14] alpha's sources the other way round from the
+    /// colour's), the sources (slot 1 the source in the primaries, slot 2 o0; swapped for a
+    /// reverse subtract, the factors flipped to match); w1 the opcode (0x80000000), skip
+    /// invalid (0x800000), the factors, the destination o0 (bank 1). Without the end flag.
+    fn sop2(&self, source: u32) -> [u32; 2] {
+        let [mut cs, mut cd, mut a_s, mut ad] = self.factors();
+        let (colour, alpha) = (self.colour as u32, self.alpha as u32);
+        let (slots, reversed) = if self.colour == Equation::ReverseSubtract {
+            (cs, cd, a_s, ad) =
+                (SOP2_FLIP[cd] as usize, SOP2_FLIP[cs] as usize, SOP2_FLIP[ad] as usize, SOP2_FLIP[a_s] as usize);
+            // Slot 1 o0 (bank 1), slot 2 the primary attribute (bank 2 at w0[29:28]).
+            (0x4000_0000 | 0x2000_0000 | source, alpha == 2)
+        } else {
+            // Slot 1 the primary attribute (bank 2 at w0[31:30]), slot 2 o0 (bank 1).
+            (0x8000_0000 | source << 7 | 0x1000_0000, alpha == 3)
+        };
+        let w0 = SOP2_ALPHA_OP[alpha as usize] | SOP2_COLOUR_OP[colour as usize] | slots | (reversed as u32) << 14;
+        let w1 = 0x8080_0001 | SOP2_COLOUR_SRC1[cs] | SOP2_COLOUR_SRC2[cd] | SOP2_ALPHA_SRC1[a_s] | SOP2_ALPHA_SRC2[ad];
+        [w0, w1]
+    }
+}
+
 /// One triangle, drawn as `libGLESv2` draws: an MTE state block (ISP and TSP control words,
 /// the pixel program, the viewport), the vertex program that writes position and colour,
 /// and a VDM primitive block of three indices. Without a viewport it is the clear's
@@ -1188,8 +1388,10 @@ fn mte_state(mesh: &Mesh, pds: &[u32; 3]) -> ([u32; 16], u32) {
     let mut header = 0xD443;
     let mut body = [0; 15];
     let mut n = 0;
-    // ISP A: the depth test, an opaque triangle (pass type 0, primitive type 0), ISP B follows.
-    body[n] = mesh.depth.isp_a() | 0x200;
+    // ISP A: the depth test, the pass type (0 opaque, 1 translucent where the pixel program
+    // blends), primitive type 0 (triangles), ISP B follows.
+    let depth = mesh.depth.isp_a();
+    body[n] = depth | Blend::isp_a(mesh.pixel.as_ref().and_then(|p| p.shader.blend()), depth) | 0x200;
     body[n + 1] = 0xF << 12; // ISP B: colour mask
     n += 2;
     body[n..n + 3].copy_from_slice(pds);
@@ -1296,12 +1498,14 @@ pub const PIXEL_INSTRUCTIONS: usize = 64;
 ///
 /// The code: `phas`, a core (from `exynos_5410_usc`, say) that reads the varyings, the
 /// textures' states and the uniforms in the secondary attributes ([`OwnPixelProgram`]) and
-/// leaves the colour packed (four bytes, red first) in pa0, then the clear's `mov o0, pa0`.
+/// leaves the colour packed (four bytes, red first) in pa0, then the clear's `mov o0, pa0`,
+/// or a [`Blend`]'s `sop2` ([`PixelShader::blended`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PixelShader {
     program: PixelProgram,
     varyings: [u8; MAX_VARYINGS],
     count: usize,
+    blend: Option<Blend>,
 }
 
 impl PixelShader {
@@ -1309,11 +1513,26 @@ impl PixelShader {
     /// scene drawing it), with the PDS program that iterates `varyings` (their dimensions)
     /// for it.
     pub fn new(memory: &mut Memory, core: &[u32], temps: u32, varyings: &[u8]) -> Result<PixelShader, Error> {
+        PixelShader::blended(memory, core, temps, varyings, None)
+    }
+
+    /// As [`PixelShader::new`], the result blended into the tile by `blend` (see [`Blend`]): the
+    /// last instruction its `sop2` (pa0 with o0 into o0, the end flag at w1[18] as
+    /// `SetupUSEFragmentShader` sets it) in the place of `mov o0, pa0`.
+    pub fn blended(
+        memory: &mut Memory,
+        core: &[u32],
+        temps: u32,
+        varyings: &[u8],
+        blend: Option<Blend>,
+    ) -> Result<PixelShader, Error> {
         if core.len() > 2 * PIXEL_INSTRUCTIONS
             || core.len() % 2 != 0
             || varyings.is_empty()
             || varyings.len() > MAX_VARYINGS
             || varyings.iter().any(|d| !(2..=4).contains(d))
+            || blend
+                .is_some_and(|b| b.dst_colour == Factor::SrcAlphaSaturate || b.dst_alpha == Factor::SrcAlphaSaturate)
         {
             return Err(Error::Pixel);
         }
@@ -1321,7 +1540,14 @@ impl PixelShader {
         let n = core.len();
         code[..2].copy_from_slice(&PHAS);
         code[2..2 + n].copy_from_slice(core);
-        code[2 + n..4 + n].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
+        let last = match &blend {
+            Some(b) => {
+                let [w0, w1] = b.sop2(0);
+                [w0, w1 | 0x4_0000]
+            }
+            None => [CLEAR_PIXEL_CODE[2], CLEAR_PIXEL_CODE[3]],
+        };
+        code[2 + n..4 + n].copy_from_slice(&last);
         let a = &mut Packed::new(memory);
         let pixel_use = a.alloc_words(PIXEL_USSE_HEAP, &code[..4 + n], 16, sgx_mem::PLAIN)?;
         let (words, len, data) = iteration_pds(pixel_code(&pixel_use) | (temps + 3) >> 2 << 24, varyings);
@@ -1329,7 +1555,17 @@ impl PixelShader {
         let primaries = varyings.iter().map(|&d| registers(d)).sum();
         let mut v = [0; MAX_VARYINGS];
         v[..varyings.len()].copy_from_slice(varyings);
-        Ok(PixelShader { program: PixelProgram { pds, data, primaries, temps }, varyings: v, count: varyings.len() })
+        Ok(PixelShader {
+            program: PixelProgram { pds, data, primaries, temps },
+            varyings: v,
+            count: varyings.len(),
+            blend,
+        })
+    }
+
+    /// How it blends, if it does.
+    pub fn blend(&self) -> Option<&Blend> {
+        self.blend.as_ref()
     }
 
     /// The varyings' dimensions.

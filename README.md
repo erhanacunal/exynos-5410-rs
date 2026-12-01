@@ -811,6 +811,12 @@ core 1 started in 269 us
   eye), a cube cut open by the near plane and a triangle reaching thousands of pixels past
   the screen all match a GL clip-space clipping model pixel for pixel (worst channel error
   1 to 2); unclipped models miss by 80 227 and 50 551 pixels.
+- G3, blending ([gpu-render.md](docs/gpu-render.md#blending-g3)): the blend is the pixel
+  program's last instruction, a `sop2` of its result with the tile's colour, built as
+  `libGLESv2` builds it, and the triangles translucent in ISP A. Eleven see-through layers
+  over the cube, in nine blend modes and overlapping one another: 1 965 920 of 1 965 920
+  pixels right against GL's blending (worst channel error 1, 99.92 % exact); drawn opaque,
+  225 184 would be.
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

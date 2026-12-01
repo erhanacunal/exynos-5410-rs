@@ -176,9 +176,14 @@ GPUs took teams years). Phases, each a stopping point:
      triangles thousands of pixels off screen exact with the MTE state as set; three meshes
      match a GL clipping model pixel for pixel ([gpu-render.md](gpu-render.md#clipping-g3)).
      Not explored: user clip planes, the guard band registers.
-  5. Next: blending (`glBlendFunc`: the TSP's or the pixel program's), as GLES2 sets it; alpha over a
-     3D scene for the UI.
-  6. Textures: other formats (RGB565, RGBA8888), the twiddled layout, filtering and wrap
+  5. Done: blending. No blending unit: `libGLESv2` ends the pixel program with one `sop2`
+     that blends its result with o0, the tile's colour, and marks the triangles translucent
+     in ISP A (`Blend`, `PixelShader::blended`). Eleven layers over the cube (over, an alpha
+     gradient, screen, add, multiply, subtract both ways, min, max, separate factors): 1 965 920
+     of 1 965 920 pixels right against GL's blending, 99.92 % exact
+     ([gpu-render.md](gpu-render.md#blending-g3)). Not yet: the constant colour's factors
+     (`SOPWM`s), the colour mask's code, a framebuffer with alpha.
+  6. Next: textures: other formats (RGB565, RGBA8888), the twiddled layout, filtering and wrap
      modes, mipmaps (`asSGXPixelFormat`, `SetupTextureState` in `libGLESv2`).
   7. A small API over it (a frame of draws: program, layout, buffers, uniforms, textures,
      state) and an application of its own: a turning lit, textured cube shown at the vertical

@@ -1213,3 +1213,49 @@ attribute linear in clip space, each polygon left a fan), and against one that d
 
 What GLES2 sets beyond that (`ui32MTEControl`'s clip plane enables for user planes, the
 guard band registers) is not needed for these and not explored.
+
+## Blending (G3)
+
+The SGX has no blending unit. `libGLESv2` (`SetupUSEFragmentShader`, decompiled) has the
+shader patcher leave the result in a primary attribute rather than o0
+(`PVRUniPatchSetOutputLocation`), then adds the blend's code (`CreateFBBlendUSECode`). o0 holds
+the tile's colour as the program starts: what the background object or the pixels drawn
+before left there. The code is one `sop2` (opcode 0x10) for every factor but the constant
+colour's (those take four `sopwm`s and the constant in the secondaries), the end flag
+(w1[18]) set on it. Its words:
+
+- w0: the colour's operation at w0[19:18] and alpha's at w0[17:16] (`aui32SOP2ColBlendOp`,
+  `AlphaBlendOp` by equation: add 0, subtract 1, min 2, max 3); source slot 1 the result
+  (bank 2, primary, w0[31:30], its number at w0[13:7]), slot 2 o0 (bank 1 at w0[29:28]);
+  w0[14] when alpha's subtraction goes the other way from the colour's. A reverse subtract
+  swaps the slots (o0 first) and flips the factors (`aui32SOP2FlipSel`: source and
+  destination traded).
+- w1: 0x80800000 (the opcode, skip invalid), the destination o0 (bank 1 at w1[1:0]), the
+  factors (`aui32SOP2ColSrc1Sel` and so on): the source's colour factor at w1[8:6], the
+  destination's at w1[5:3], alpha's at w1[21:20] and w1[10:9] (zero, the source's colour, the
+  destination's, the source's alpha, the destination's, the saturated alpha), one minus
+  each with w1[24], w1[15], w1[11], w1[2].
+
+Over (`GL_SRC_ALPHA`, `GL_ONE_MINUS_SRC_ALPHA`) from pa0 is `0x90000000 0x809482dd`. The
+GL state as `libGLESv2` numbers it: factors 0 zero, 1 one, 2/3 (one minus) the source's
+colour, 4/5 its alpha, 6/7 the destination's alpha, 8/9 its colour, 10 the saturated alpha,
+11–14 the constant's; equations 1 add, 2 subtract, 3 reverse subtract, 4 min, 5 max (min and
+max make every factor 1). Without alpha bits in the framebuffer (XRGB8888 here) the
+destination's alpha is 1: `ReplaceDestinationAlpha` turns 6 into 1 and 7 into 0.
+
+ISP A (`ValidateState`, `GetFBBlendType`): pass type 1 (translucent, 0x02000000 at bits
+25–27) where a destination factor is not zero or a source factor reads the destination;
+0x00200000 (no colour) where the blend keeps the destination (0 and 1, added).
+
+Bare metal: `sgx_render::Blend` (the equations and factors; `Blend::OVER`, `Blend::func`,
+`equation`) and `PixelShader::blended`, whose last instruction is the blend's `sop2` in
+place of `mov o0, pa0`; a mesh with it gets the pass type. Measured (`gpu_render_test`'s
+`blend.rs`): the perspective cube (opaque, depth tested), then eleven rectangles without the
+depth test, a varying colour packed into pa0 by a one-instruction program, each blended its
+way, overlapping the cube, the source and one another: a black scrim over everything
+(alpha 96), an alpha going 0 to 255 across, screen (1 − destination colour, 1), add,
+multiply (destination colour, 0), subtract, reverse subtract, min, max, red over the cube
+(alpha 192) and separate factors (the source colour, 1 − it; alpha 1, 0). Against GL's
+blending in floats, layer after layer into bytes, over the cube's model: 1 965 920 of
+1 965 920 pixels right, 1 964 435 exact, the rest off by 1 (where a product lands near a
+half); every layer in drawing order. Drawn opaque, 225 184 would be right.

@@ -62,6 +62,7 @@ use exynos_5410_rs::drivers::sgx_uk::{self, Blobs, Microkernel};
 use exynos_5410_rs::drivers::sgx_render::Mesh;
 use exynos_5410_rs::{BootArgs, console, irq, mmu, print, println, soc};
 
+mod blend;
 mod cube;
 mod probes;
 mod scenes;
@@ -178,6 +179,8 @@ struct Gpu {
     triangles: [Scene; scenes::TESTS.len()],
     /// The perspective cube's scenes ([`cube::TESTS`]).
     cubes: [Scene; cube::TESTS.len()],
+    /// The blended layers over the cube ([`blend::LAYERS`]).
+    blend: Scene,
     /// The depth buffer and the two scenes rendered with it.
     depth: DepthBuffer,
     near: Scene,
@@ -325,6 +328,9 @@ fn main(_args: BootArgs) -> ! {
     render(&gpu, &gpu.scene, None, compare);
     triangles(&gpu);
     cubes(&gpu);
+    println!("
+blending, {} layers over the cube:", blend::LAYERS.len());
+    render(&gpu, &gpu.blend, None, compare_blend);
     run_probes(&gpu);
     depth_across(&gpu);
     animate(&gpu, &mut memory);
@@ -389,6 +395,8 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
             .map_err(|_| "varying pixel")?;
     let cube_programs =
         cube::Programs { plain: cube_vertex, lit: lit_vertex, varying: varying_vertex, pixel: varying_pixel };
+    let layers = blend::layer_shaders(memory, &probes::BLEND_PIXEL_CORE, probes::BLEND_PIXEL_TEMPS).map_err(|_| "blend pixel")?;
+    let blend_programs = blend::Programs { cube: cube_programs, layers };
     // Every scene of the tests, packed: they stay for the keys to render again.
     let packed = &mut Packed::new(memory);
     let output = Output::new(packed, &programs, &target, &source_surface, &surface, PIXEL_EVENT).map_err(|_| "output")?;
@@ -410,6 +418,8 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
         );
     }
     let cubes = cubes.map(|scene| scene.expect("built"));
+    let blend = blend::with_meshes(&blend_programs, &source_surface, |meshes| Scene::new(packed, &programs, &output, meshes))
+        .map_err(|_| "blend scene")?;
     let mut probe_scenes = [const { None }; PROBE_SCENES];
     for (k, slot) in probe_scenes.iter_mut().enumerate() {
         let first = k * probes::PER_SCENE;
@@ -418,7 +428,7 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
     }
     let probes = probe_scenes.map(|scene| scene.expect("built"));
     let scene = Scene::new(packed, &programs, &output, &[]).map_err(|_| "scene")?;
-    Ok(Gpu { uk, context, target, programs, output, scene, triangles, cubes, depth, near, far, probes, status, source, destination, surface, window })
+    Ok(Gpu { uk, context, target, programs, output, scene, triangles, cubes, blend, depth, near, far, probes, status, source, destination, surface, window })
 }
 
 /// Scenes for [`probes::PROBES`].
@@ -494,6 +504,65 @@ fn compare_cube(gpu: &Gpu, test: &cube::Test) {
             model.name, t[1], t[0], t[2], t[4], t[3], t[5]
         );
     }
+    println!("checked in {} ms", (Mct::new().micros() - begin) / 1000);
+}
+
+/// The framebuffer after the blending scene, against [`blend::expected`] over the cube's
+/// model (the source's colour where the cube is not): blended, then with the layers opaque.
+/// Per layer on top: its pixels, those exact, those within 2 in each channel, the worst error.
+fn compare_blend(gpu: &Gpu) {
+    let s = &gpu.surface;
+    let begin = Mct::new().micros();
+    let test = &cube::TESTS[0];
+    let model = cube::models(test)[0];
+    let (placed, n) = cube::placed(test, &model);
+    let mut tally = [[0u32; 4]; blend::LAYERS.len() + 1];
+    let (mut opaque_right, mut opaque_checked, mut unchecked, mut shown) = (0, 0, 0, 0);
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let offset = y * s.stride + 4 * x;
+            let got = cached(&gpu.destination, offset) & 0x00FF_FFFF;
+            let base = match cube::expected(&placed[..n], test, model, (s.width, s.height), x as f32 + 0.5, y as f32 + 0.5) {
+                None => {
+                    unchecked += 1;
+                    continue;
+                }
+                Some(Some(colour)) => colour,
+                Some(None) => cached(&gpu.source, offset) & 0x00FF_FFFF,
+            };
+            let Some((want, top)) = blend::expected(base, x, y, false) else {
+                unchecked += 1;
+                continue;
+            };
+            let error = channel_error(got, want);
+            let t = &mut tally[top];
+            t[0] += 1;
+            t[1] += (error == 0) as u32;
+            t[2] += (error <= 2) as u32;
+            t[3] = t[3].max(error);
+            if error > 2 && shown < 8 {
+                println!("  ({}, {}): {:#08x}, expected {:#08x} over {:#08x}", x, y, got, want, base);
+                shown += 1;
+            }
+            if let Some((opaque, _)) = blend::expected(base, x, y, true) {
+                opaque_checked += 1;
+                opaque_right += (channel_error(got, opaque) <= 2) as u32;
+            }
+        }
+    }
+    let mut all = [0u32; 4];
+    for (k, t) in tally.iter().enumerate() {
+        let name = blend::LAYERS.get(k).map_or("no layer", |l| l.name);
+        println!("  {}: {} of {} right (worst channel error {}), {} exact", name, t[2], t[0], t[3], t[1]);
+        for i in 0..3 {
+            all[i] += t[i];
+        }
+        all[3] = all[3].max(t[3]);
+    }
+    println!(
+        "blended: {} of {} pixels right (worst channel error {}), {} exact; layers opaque: {} of {} right; {} on edges not checked",
+        all[2], all[0], all[3], all[1], opaque_right, opaque_checked, unchecked
+    );
     println!("checked in {} ms", (Mct::new().micros() - begin) / 1000);
 }
 

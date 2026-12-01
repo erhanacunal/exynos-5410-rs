@@ -9,6 +9,7 @@
 //! - `COLOUR_CORE`, `MODULATE_CORE` (and their temporaries): the colour transform's and the
 //!   modulated texture's pixel programs, which replace `sgx_render`'s hand-written ones.
 //! - `CUBE_VERTEX_CORE`, `LIT_VERTEX_CORE`: the perspective cube's vertex programs (`cube.rs`).
+//! - `BLEND_PIXEL_CORE`: the blending layers' pixel program (`blend.rs`).
 
 use std::fmt::Write;
 
@@ -784,6 +785,12 @@ fn varying_pixel() -> Program {
     )
 }
 
+/// The blending layers' pixel program (`blend.rs`): their colour, a varying of 4 floats
+/// (pa0..pa3), packed over pa0; `sgx_render` blends it into the tile.
+fn blend_pixel() -> Program {
+    text("blend pixel", "pa0 = pack(pa0: vec4);")
+}
+
 /// The program `src` (the text front end's) compiles to.
 fn text(name: &str, src: &str) -> Program {
     compile(name, &parse(src))
@@ -853,5 +860,6 @@ pub fn source() -> String {
     words(&mut s, "LIT_VERTEX", &lit_vertex());
     words(&mut s, "VARYING_VERTEX", &varying_vertex());
     words(&mut s, "VARYING_PIXEL", &varying_pixel());
+    words(&mut s, "BLEND_PIXEL", &blend_pixel());
     s
 }

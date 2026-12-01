@@ -750,6 +750,40 @@ fn lit_vertex() -> Program {
     )
 }
 
+/// The textured cube's vertex program (`cube.rs`, its layout `VARYING_ELEMENTS`: the position
+/// and colour in pa0..pa3, the normal in pa4..pa6, u, v in pa8, pa9), as the lit cube's, with
+/// three varyings: 0 the lit colour (3 floats, o4..o6), 1 the texture coordinates (o7, o8), 2
+/// the normal as a colour, n / 2 + 1/2, and 1.0 (o9..o12).
+fn varying_vertex() -> Program {
+    text(
+        "varying vertex",
+        "let p = pa0: vec3;
+         o0 = sa12: vec4 + sa0: vec4 * p.x + sa4: vec4 * p.y + sa8: vec4 * p.z;
+         let n = pa4: vec3;
+         let m = sa16: vec3 * n.x + sa20: vec3 * n.y + sa24: vec3 * n.z;
+         let d = max(dot(m, sa28: vec3), 0.0) + sa32: float;
+         let lit = unpack(pa3: int) * d;
+         o4 = lit.x; o5 = lit.y; o6 = lit.z;
+         o7 = pa8: float; o8 = pa9: float;
+         let t = n * 0.5 + 0.5;
+         o9 = t.x; o10 = t.y; o11 = t.z; o12 = 1.0;",
+    )
+}
+
+/// The textured cube's pixel program: the varyings iterated one after another (the lit colour
+/// pa0..pa2, pa3 its 1.0: a varying of 3 floats takes 4 registers; the coordinates pa4, pa5;
+/// the normal's colour pa6..pa9), the texel (the TAG state at sa0) times the lit colour, plus
+/// the normal's colour times the uniform at sa4..sa6; the fourth varying's last float as
+/// alpha.
+fn varying_pixel() -> Program {
+    text(
+        "varying pixel",
+        "let texel = unpack(sample(pa4: vec2, 0));
+         let c = texel.xyz * pa0: vec3 + pa6: vec3 * sa4: vec3;
+         pa0 = pack(vec(c.x, c.y, c.z, pa9: float));",
+    )
+}
+
 /// The program `src` (the text front end's) compiles to.
 fn text(name: &str, src: &str) -> Program {
     compile(name, &parse(src))
@@ -817,5 +851,7 @@ pub fn source() -> String {
     words(&mut s, "MODULATE", &modulate());
     words(&mut s, "CUBE_VERTEX", &cube_vertex());
     words(&mut s, "LIT_VERTEX", &lit_vertex());
+    words(&mut s, "VARYING_VERTEX", &varying_vertex());
+    words(&mut s, "VARYING_PIXEL", &varying_pixel());
     s
 }

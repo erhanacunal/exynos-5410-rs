@@ -1158,3 +1158,37 @@ with the light at least 0 plus an ambient 0.25, times the colour. Depth test, th
 culled: 149 796 of 149 796 pixels right against the reference lighting each vertex the same
 way and interpolating perspective correct (worst channel error 1); not lit, none would be
 (error up to 152).
+
+## Varyings and pixel programs of our own (G3)
+
+How GLES2 links varyings (`LinkVertexFragmentPrograms`, decompiled): each is a texture
+coordinate, 0 up to 9. Its dimensions go in the texture coordinate selects at bit 3*n*: 1
+for 2, 3 for 3 (5 when the fragment shader swizzles S to T), 7 for 4 (no 1-dimensional
+ones); its precision bit *n* set below high precision; the vertex is 4 + their dimensions
+words (`ui32OutputSelects` = words << 24 | 0x1000, 0x1100 with a point size). The iterators
+(`SetupUSEFragmentShader`): position << 12 | 0x0100000f | (dimensions − 1) << 22, then
+0x0c000000; the layer size is the shader patcher's `uDataSize` − 1 (`WritePDSPixelShaderProgram`).
+
+`PDSGeneratePixelShaderProgram` under the emulator, with every iterator's TAG layer
+0xffffffff (no texture load; with 0 each iterator also issues a texture load): the data,
+the task control, 6, 0, then the iterators a word each from word 3, padded to 16 bytes; the
+code `0x070001b5`, a DOUTI an iterator, `0xaf000000`. DOUTI *k* is `0x07000002 | layer << 4
+| (4(3 + k) + k % 4) << 8 | 4⌊(k + 5) / 4⌋ << 16` (1 to 10 iterators checked; the one and
+two iterator programs `sgx_render` had are its *k* = 0, 1).
+
+Measured: a vertex program writing nine constants (0.1 … 0.9) as varyings of 3, 2 and 4
+floats, and pixel programs packing three of pa0..pa11 each, read back. With the layer size
+2 (3 registers) the 3-float varying gave 0.1, 0.2 and the next started at pa2 (its third
+float lost, though the vertex held it: the next ones were right); with 3, it gave 0.1, 0.2,
+0.3, 1.0 and the 2-float one followed at pa4, the 4-float one at pa6. The iterator's
+dimension field 3 or 4 made no difference. So a 3-float varying takes 4 registers, w 1.0.
+
+Bare metal: `sgx_render::PixelShader` (a compiled core between `phas` and `mov o0, pa0`,
+and its varyings' dimensions; the PDS program made once, `iteration_pds`) and per draw
+`OwnPixelProgram` (the textures' TAG states in sa0, sa4, … then the uniforms, one DMA burst
+as the other uniforms). A mesh with one gets the linked selects from it. Measured with a
+textured cube: its vertex program (31 instructions) writes the lit colour (3 floats), the
+texture coordinates (2) and the face's normal as a colour (4); its pixel program (10
+instructions) samples the source at the coordinates, times the lit colour, plus the normal's
+colour times a pixel uniform: 135 966 of 135 966 pixels right (worst channel error 1), the
+texture perspective correct; without the texel, 353 would be.

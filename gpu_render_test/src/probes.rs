@@ -1052,6 +1052,7 @@ pub fn with_meshes<R>(first: usize, n: usize, f: impl FnOnce(&[Mesh]) -> R) -> R
         vertex: None,
         cull: Cull::None,
         layout: None,
+        pixel: None,
     };
     let mut meshes = [mesh(0); PER_SCENE];
     for (k, slot) in meshes.iter_mut().enumerate().take(n) {

@@ -166,12 +166,13 @@ GPUs took teams years). Phases, each a stopping point:
      makes them, under the emulator). A lit cube (normals, the light in the uniforms) pixel
      exact (README, [gpu-render.md](gpu-render.md#vertex-layouts-of-our-own-g3)). Several
      streams (the code is known) when something needs them.
-  3. Next: varyings and pixel programs of our own: a pair of compiled programs linked as GLES2's
-     `LinkVertexFragmentPrograms` does (the output selects, the texture coordinate selects and
-     their precision, the FPU iterators from a list of varyings: dimensions, float or packed),
-     pixel uniforms and textures (TAG states in the secondaries) given per draw, instead of
-     the fixed kinds of `Programs`.
-  4. Clipping: triangles through the near plane (w ≤ 0) and past the guard band, what the MTE
+  3. Done: varyings and pixel programs of our own (`PixelShader`, `OwnPixelProgram`: a
+     compiled core, varyings of 2 to 4 floats linked as GLES2 links them, textures and
+     uniforms a draw). A 3-float varying takes 4 registers (measured). A textured, lit cube
+     pixel exact (README, [gpu-render.md](gpu-render.md#varyings-and-pixel-programs-of-our-own-g3)).
+     Not yet: F16 varyings (the precision bit), several textures in one program on the GPU
+     (the secondaries are laid out for them), the fixed kinds of `Programs` rewritten on top.
+  4. Next: clipping: triangles through the near plane (w ≤ 0) and past the guard band, what the MTE
      does with them (GLES's clip planes, the microkernel's clipper workaround programs).
   5. Blending (`glBlendFunc`: the TSP's or the pixel program's), as GLES2 sets it; alpha over a
      3D scene for the UI.

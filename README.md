@@ -799,6 +799,13 @@ core 1 started in 269 us
   element takes, normal, colour; the normal and colour to pa0, the position to pa4), lit in
   its vertex program (20 instructions): 149 796 of 149 796 pixels right (worst channel error
   1), none if it were unlit.
+- G3, varyings and pixel programs of our own ([gpu-render.md](docs/gpu-render.md#varyings-and-pixel-programs-of-our-own-g3)):
+  `PixelShader` (a compiled core, its varyings of 2 to 4 floats) and `OwnPixelProgram`
+  (textures and uniforms a draw), linked as GLES2 links (texture coordinate selects 1, 3, 7;
+  the PDS iteration program as `libGLESv2` makes it for 1 to 10 varyings). Measured: a
+  varying of 3 floats is iterated into 4 registers, the fourth 1.0 (with 3 registers its third
+  float is lost). A textured, lit cube with varyings of 3, 2 and 4 floats: 135 966 of 135 966
+  pixels right (worst channel error 1).
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

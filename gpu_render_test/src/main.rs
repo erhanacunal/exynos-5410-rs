@@ -57,7 +57,7 @@ use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::sgx::{self, BifFault};
 use exynos_5410_rs::drivers::sgx_mem::{self, Arena, Buffer, Memory, Packed};
 use exynos_5410_rs::drivers::sgx_mmu::{self, GENERAL_HEAP, Mmu, PDS_PIXEL_HEAP, PDS_VERTEX_HEAP};
-use exynos_5410_rs::drivers::sgx_render::{self, Core, DepthBuffer, DepthPass, Output, Programs, RenderContext, RenderTarget, Scene, Status, Surface, VertexProgram};
+use exynos_5410_rs::drivers::sgx_render::{self, Core, DepthBuffer, DepthPass, Output, Programs, RenderContext, RenderTarget, Scene, PixelShader, Status, Surface, VertexProgram};
 use exynos_5410_rs::drivers::sgx_uk::{self, Blobs, Microkernel};
 use exynos_5410_rs::drivers::sgx_render::Mesh;
 use exynos_5410_rs::{BootArgs, console, irq, mmu, print, println, soc};
@@ -382,6 +382,13 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
         VertexProgram::new(memory, &probes::CUBE_VERTEX_CORE, probes::CUBE_VERTEX_TEMPS).map_err(|_| "cube vertex")?;
     let lit_vertex =
         VertexProgram::new(memory, &probes::LIT_VERTEX_CORE, probes::LIT_VERTEX_TEMPS).map_err(|_| "lit vertex")?;
+    let varying_vertex = VertexProgram::new(memory, &probes::VARYING_VERTEX_CORE, probes::VARYING_VERTEX_TEMPS)
+        .map_err(|_| "varying vertex")?;
+    let varying_pixel =
+        PixelShader::new(memory, &probes::VARYING_PIXEL_CORE, probes::VARYING_PIXEL_TEMPS, &cube::VARYINGS)
+            .map_err(|_| "varying pixel")?;
+    let cube_programs =
+        cube::Programs { plain: cube_vertex, lit: lit_vertex, varying: varying_vertex, pixel: varying_pixel };
     // Every scene of the tests, packed: they stay for the keys to render again.
     let packed = &mut Packed::new(memory);
     let output = Output::new(packed, &programs, &target, &source_surface, &surface, PIXEL_EVENT).map_err(|_| "output")?;
@@ -398,7 +405,7 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
     let mut cubes = [const { None }; cube::TESTS.len()];
     for (slot, test) in cubes.iter_mut().zip(cube::TESTS.iter()) {
         *slot = Some(
-            cube::with_mesh(test, cube_vertex, lit_vertex, |meshes| Scene::new(packed, &programs, &output, meshes))
+            cube::with_mesh(test, &cube_programs, &source_surface, |meshes| Scene::new(packed, &programs, &output, meshes))
                 .map_err(|_| "cube scene")?,
         );
     }
@@ -454,7 +461,7 @@ fn compare_cube(gpu: &Gpu, test: &cube::Test) {
             let got = cached(&gpu.destination, offset) & 0x00FF_FFFF;
             let want = cached(&gpu.source, offset) & 0x00FF_FFFF;
             for (m, (model, t)) in models.iter().zip(tally.iter_mut()).enumerate() {
-                match cube::expected(&placed[m], test.depth, *model, x as f32 + 0.5, y as f32 + 0.5) {
+                match cube::expected(&placed[m], test, *model, (s.width, s.height), x as f32 + 0.5, y as f32 + 0.5) {
                     None => t[5] += 1,
                     Some(Some(colour)) => {
                         t[0] += 1;

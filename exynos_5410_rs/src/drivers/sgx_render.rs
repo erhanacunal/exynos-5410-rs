@@ -65,6 +65,10 @@ pub enum Error {
     /// uniforms than [`MAX_UNIFORMS`], or on a mesh that also has a [`Mesh::transform`]; a
     /// [`Layout`] without a vertex program of our own, or one [`Layout::check`] refuses.
     Vertex,
+    /// A pixel program of our own longer than [`PIXEL_INSTRUCTIONS`], with no varyings or
+    /// more than [`MAX_VARYINGS`], one not of 2 to 4 dimensions; drawn without a vertex
+    /// program of our own, or with more uniforms and texture states than [`MAX_UNIFORMS`].
+    Pixel,
 }
 
 impl From<sgx_mem::Error> for Error {
@@ -1164,6 +1168,9 @@ const CLEAR_PIXEL_CODE: [u32; 4] = [PHAS[0], PHAS[1], 0xA000_0000, 0x50A5_0009];
 /// clear for high (F32). Modulated: 10 words, the colour as texture coordinate 0 in four
 /// dimensions (7) and the coordinates as texture coordinate 1 (1 << 3).
 fn selects(mesh: &Mesh) -> (u32, u32) {
+    if let Some(own) = &mesh.pixel {
+        return own.shader.selects();
+    }
     match (mesh.texture.is_some(), mesh.modulate) {
         (true, false) => (0x0600_1000, 1),
         (true, true) => (0x0A00_1000, 0xF),
@@ -1226,6 +1233,7 @@ impl Triangle {
             vertex: None,
             cull: Cull::None,
             layout: None,
+            pixel: None,
         }
     }
 }
@@ -1268,6 +1276,134 @@ pub struct Mesh<'a> {
     /// Vertices of a layout of our own in the place of `vertices` (which is then not read),
     /// for a vertex program of our own (`vertex`) that reads them where the layout puts them.
     pub layout: Option<Layout<'a>>,
+    /// A pixel program of our own, with its uniforms and textures, in the place of every
+    /// other pixel side (`shading`, `colour`, `texture`, `modulate`, `own`); with a vertex
+    /// program of our own (`vertex`) that writes its varyings ([`PixelShader`]).
+    pub pixel: Option<OwnPixelProgram<'a>>,
+}
+
+/// The most varyings a [`PixelShader`] has (GLES2's ten texture coordinates).
+pub const MAX_VARYINGS: usize = 10;
+/// The most instructions the core of a [`PixelShader`] has.
+pub const PIXEL_INSTRUCTIONS: usize = 64;
+
+/// A pixel program of our own, in GPU memory, and the varyings it takes, each of 2 to 4
+/// floats, linked as GLES2 links its varyings (texture coordinates 0 up, F32,
+/// `LinkVertexFragmentPrograms`): the vertex program writes them after the position (o4 up,
+/// one after another: o4 + the dimensions before), and the FPU iterators interpolate them
+/// (perspective correct) into the pixel's primary attributes ([`PixelShader::input`]: one
+/// after another too, but a varying of 3 floats takes 4 registers, the fourth 1.0).
+///
+/// The code: `phas`, a core (from `exynos_5410_usc`, say) that reads the varyings, the
+/// textures' states and the uniforms in the secondary attributes ([`OwnPixelProgram`]) and
+/// leaves the colour packed (four bytes, red first) in pa0, then the clear's `mov o0, pa0`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PixelShader {
+    program: PixelProgram,
+    varyings: [u8; MAX_VARYINGS],
+    count: usize,
+}
+
+impl PixelShader {
+    /// Puts `core` (USSE words, `temps` temporaries) in `memory` (pages that must outlive every
+    /// scene drawing it), with the PDS program that iterates `varyings` (their dimensions)
+    /// for it.
+    pub fn new(memory: &mut Memory, core: &[u32], temps: u32, varyings: &[u8]) -> Result<PixelShader, Error> {
+        if core.len() > 2 * PIXEL_INSTRUCTIONS
+            || core.len() % 2 != 0
+            || varyings.is_empty()
+            || varyings.len() > MAX_VARYINGS
+            || varyings.iter().any(|d| !(2..=4).contains(d))
+        {
+            return Err(Error::Pixel);
+        }
+        let mut code = [0; 2 * PIXEL_INSTRUCTIONS + 4];
+        let n = core.len();
+        code[..2].copy_from_slice(&PHAS);
+        code[2..2 + n].copy_from_slice(core);
+        code[2 + n..4 + n].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
+        let a = &mut Packed::new(memory);
+        let pixel_use = a.alloc_words(PIXEL_USSE_HEAP, &code[..4 + n], 16, sgx_mem::PLAIN)?;
+        let (words, len, data) = iteration_pds(pixel_code(&pixel_use) | (temps + 3) >> 2 << 24, varyings);
+        let pds = a.alloc_words(PDS_PIXEL_HEAP, &words[..len], 16, sgx_mem::PLAIN)?;
+        let primaries = varyings.iter().map(|&d| registers(d)).sum();
+        let mut v = [0; MAX_VARYINGS];
+        v[..varyings.len()].copy_from_slice(varyings);
+        Ok(PixelShader { program: PixelProgram { pds, data, primaries, temps }, varyings: v, count: varyings.len() })
+    }
+
+    /// The varyings' dimensions.
+    pub fn varyings(&self) -> &[u8] {
+        &self.varyings[..self.count]
+    }
+
+    /// The primary attribute varying `k` starts at: the registers of those before it
+    /// ([`registers`]: a varying of 3 floats takes 4).
+    pub fn input(&self, k: usize) -> u32 {
+        self.varyings[..k].iter().map(|&d| registers(d)).sum()
+    }
+
+    /// The output selects and the texture coordinate selects (`LinkVertexFragmentPrograms`):
+    /// the vertex's words (4 + the varyings' dimensions) << 24 | 0x1000 (the position), and
+    /// for varying *n* at bit 3*n* 1, 3 or 7 for 2, 3 or 4 dimensions.
+    fn selects(&self) -> (u32, u32) {
+        let mut texcoords = 0;
+        for (n, &d) in self.varyings().iter().enumerate() {
+            texcoords |= [0, 0, 1, 3, 7][d as usize] << (3 * n);
+        }
+        let words: u32 = self.varyings().iter().map(|&d| d as u32).sum();
+        ((4 + words) << 24 | 0x1000, texcoords)
+    }
+}
+
+/// [`Mesh::pixel`]: a [`PixelShader`], and what it reads in the secondary attributes: each
+/// texture's TAG state (sa0..sa3 the first's, sa4..sa7 the second's, and so on; XRGB8888
+/// surfaces as [`Triangle::texture`]'s), then the uniforms.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnPixelProgram<'a> {
+    /// The code.
+    pub shader: PixelShader,
+    /// The textures it samples (`smp2d` with the state at sa4*j*).
+    pub textures: &'a [Surface],
+    /// Its uniforms, from sa4 × the textures up.
+    pub uniforms: &'a [u32],
+}
+
+/// The pixel's primary attributes a varying of `dimensions` floats is iterated into: 2, 4 or 4.
+/// Measured: iterated with a layer size of 2 (3 registers), a varying of 3 floats gave only
+/// its first 2; with 3, all three and 1.0 after them (as w), the next varying after that.
+pub const fn registers(dimensions: u8) -> u32 {
+    if dimensions == 3 { 4 } else { dimensions as u32 }
+}
+
+/// The words of [`iteration_pds`]'s program at most.
+const ITERATION_PDS_WORDS: usize = 16 + MAX_VARYINGS + 2;
+
+/// The PDS program that iterates varyings of `dimensions` (F32, texture coordinates 0 up) into
+/// the primary attributes and starts the pixel program `task`, as `PDSGeneratePixelShaderProgram`
+/// makes it with no texture loads (under an emulator, for 1 to 10 iterators): the data, the task
+/// control, 6, 0, then an FPU iterator a word (`SetupIteratorsAndTextureLookups`: its position
+/// << 12, (dimensions − 1) << 22, 0x0d00000f, the last's 0x02000000), padded to 16 bytes; the
+/// code, a DOUTI a varying (its layer size, its [`registers`] − 1, at bit 4; its data word's
+/// address), the start, the end. Returns the words, how many, and the data size in bytes.
+fn iteration_pds(task: u32, dimensions: &[u8]) -> ([u32; ITERATION_PDS_WORDS], usize, u32) {
+    let mut words = [0; ITERATION_PDS_WORDS];
+    let n = dimensions.len();
+    words[..3].copy_from_slice(&[task, 6, 0]);
+    for (k, &d) in dimensions.iter().enumerate() {
+        let last = if k == n - 1 { 0x0200_0000 } else { 0 };
+        words[3 + k] = (k as u32) << 12 | (d as u32 - 1) << 22 | 0x0D00_000F | last;
+    }
+    let data = (3 + n).div_ceil(4) * 4;
+    words[data] = 0x0700_01B5;
+    for (k, &d) in dimensions.iter().enumerate() {
+        let k = k as u32;
+        let address = 4 * (3 + k) + k % 4;
+        let layer = registers(d) - 1;
+        words[data + 1 + k as usize] = 0x0700_0002 | layer << 4 | address << 8 | (k + 5) / 4 * 4 << 16;
+    }
+    words[data + 1 + n] = 0xAF00_0000;
+    (words, data + 2 + n, 4 * data as u32)
 }
 
 /// Vertices as words, a vertex every `stride` words (one stream, interleaved), each DMAed
@@ -1468,7 +1604,7 @@ impl VertexKind {
 
 /// A pixel program as [`Programs`] keeps it: its PDS program (the task control word and the FPU
 /// iterators, in front of the USSE code), the PDS data size, and what its DMS info needs.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct PixelProgram {
     pds: Buffer,
     data: u32,
@@ -1787,7 +1923,22 @@ fn mesh_stream(alloc: &mut impl Allocator, programs: &Programs, mesh: &Mesh) -> 
     // or with a texture one of the mesh's own that puts the TAG state in, or with a colour
     // transform one that loads its values as uniforms.
     let (mut secondary, mut secondary_data, mut secondaries) = (programs.secondary, 16, 0);
-    if let Some(texture) = &mesh.texture {
+    if let Some(own) = &mesh.pixel {
+        // The textures' states, then the uniforms, by one DMA burst.
+        let n = 4 * own.textures.len() + own.uniforms.len();
+        if mesh.vertex.is_none() || n > MAX_UNIFORMS {
+            return Err(Error::Pixel);
+        }
+        if n > 0 {
+            let mut words = [0; MAX_UNIFORMS];
+            for (slot, texture) in words.chunks_mut(4).zip(own.textures) {
+                slot.copy_from_slice(&tag_state(texture));
+            }
+            words[4 * own.textures.len()..n].copy_from_slice(own.uniforms);
+            (secondary, secondary_data) = uniforms(alloc, PDS_PIXEL_HEAP, &words[..n], programs.dummy_pixel)?;
+            secondaries = n as u32;
+        }
+    } else if let Some(texture) = &mesh.texture {
         let (program, size) = texture_secondary_program(programs.dummy_pixel, &tag_state(texture));
         secondary = alloc.alloc_words(PDS_PIXEL_HEAP, &program, 16, code)?;
         (secondary_data, secondaries) = (size, 4);
@@ -1796,6 +1947,7 @@ fn mesh_stream(alloc: &mut impl Allocator, programs: &Programs, mesh: &Mesh) -> 
         secondaries = COLOUR_SECONDARIES;
     }
     let pixel = match mesh.own {
+        _ if mesh.pixel.is_some() => &mesh.pixel.as_ref().expect("checked").shader.program,
         Some(OwnPixel::Probe(k)) => programs.probes.get(k as usize).filter(|_| (k as usize) < programs.probe_count).ok_or(Error::Probe)?,
         _ => &programs.pixel[pixel_kind(mesh)],
     };

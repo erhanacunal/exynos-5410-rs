@@ -13,7 +13,8 @@
 //! weight over its w), or linearly on screen to show that the check tells the two apart.
 
 use exynos_5410_rs::drivers::sgx_render::{
-    Compare, Cull, Depth, Element, Layout, Mesh, OwnVertex, Shading, Vertex, VertexProgram, Viewport,
+    Compare, Cull, Depth, Element, Layout, Mesh, OwnPixelProgram, OwnVertex, PixelShader, Shading, Surface, Vertex,
+    VertexProgram, Viewport,
 };
 
 use crate::scenes::{self, sin_cos};
@@ -214,52 +215,131 @@ pub struct Test {
     pub name: &'static str,
     pub depth: Depth,
     pub cull: Cull,
-    /// The lit cube: 24 vertices (4 a face) with a normal each, in a layout of our own
-    /// ([`LIT_ELEMENTS`]), lit by the vertex program (`compiled.rs`'s `lit_vertex`).
-    pub lit: bool,
+    pub kind: Kind,
 }
 
-pub const TESTS: [Test; 4] = [
-    Test { name: "the cube in perspective, depth test, no culling", depth: Depth::LESS, cull: Cull::None, lit: false },
+/// Which cube.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// 8 vertices, coloured corners.
+    Plain,
+    /// 24 vertices (4 a face) with a normal each, in a layout of our own ([`LIT_ELEMENTS`]),
+    /// lit by the vertex program (`compiled.rs`'s `lit_vertex`).
+    Lit,
+    /// The same with texture coordinates ([`VARYING_ELEMENTS`]), and a pixel program of our
+    /// own (`compiled.rs`'s `varying_pixel`) that takes three varyings of 3, 2 and 4 floats
+    /// and samples the source.
+    Textured,
+}
+
+/// The vertex and pixel programs the cubes are drawn with.
+#[derive(Clone, Copy)]
+pub struct Programs {
+    pub plain: VertexProgram,
+    pub lit: VertexProgram,
+    pub varying: VertexProgram,
+    pub pixel: PixelShader,
+}
+
+/// The textured cube's pixel program's varyings: the lit colour, the texture coordinates, the
+/// normal's colour and 1.0.
+pub const VARYINGS: [u8; 3] = [3, 2, 4];
+
+/// The textured cube's pixel uniforms: the normal's colour's weight, a channel each.
+const FACE_WEIGHT: [f32; 3] = [0.25, 0.25, 0.25];
+
+/// The words a textured vertex has: x, y, z, colour, the normal, a word no element takes, u,
+/// v.
+const VARYING_STRIDE: u32 = 10;
+
+/// The textured cube's layout: the position and colour to pa0..pa3, the normal to pa4..pa6,
+/// u, v to pa8, pa9.
+const VARYING_ELEMENTS: [Element; 3] = [
+    Element { offset: 0, size: 4, register: 0 },
+    Element { offset: 4, size: 3, register: 4 },
+    Element { offset: 8, size: 2, register: 8 },
+];
+
+/// The texture coordinates of each face's four corners: most of the source, not its edges.
+const FACE_UV: [[f32; 2]; 4] = [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]];
+
+/// The textured cube's vertices, in its layout.
+fn varying_words() -> [u32; 24 * VARYING_STRIDE as usize] {
+    let mut words = [0; 24 * VARYING_STRIDE as usize];
+    for (v, slot) in words.chunks_mut(VARYING_STRIDE as usize).enumerate() {
+        let ([x, y, z], [nx, ny, nz], colour) = lit_vertex(v);
+        let [u, w] = FACE_UV[v % 4];
+        let f = f32::to_bits;
+        slot.copy_from_slice(&[f(x), f(y), f(z), colour, f(nx), f(ny), f(nz), 0x7FC0_0000, f(u), f(w)]);
+    }
+    words
+}
+
+pub const TESTS: [Test; 5] = [
+    Test {
+        name: "the cube in perspective, depth test, no culling",
+        depth: Depth::LESS,
+        cull: Cull::None,
+        kind: Kind::Plain,
+    },
     Test {
         name: "the cube, the clockwise culled, no depth test",
         depth: Depth::OFF,
         cull: Cull::Clockwise,
-        lit: false,
+        kind: Kind::Plain,
     },
     Test {
         name: "the cube, the counterclockwise culled, no depth test",
         depth: Depth::OFF,
         cull: Cull::Counterclockwise,
-        lit: false,
+        kind: Kind::Plain,
     },
     Test {
         name: "the lit cube, a layout of our own, depth test, the clockwise culled",
         depth: Depth::LESS,
         cull: Cull::Clockwise,
-        lit: true,
+        kind: Kind::Lit,
+    },
+    Test {
+        name: "the textured cube, varyings of 3, 2 and 4 floats, a pixel program of our own",
+        depth: Depth::LESS,
+        cull: Cull::Clockwise,
+        kind: Kind::Textured,
     },
 ];
 
-/// Calls `f` with `test`'s mesh: the cube's 8 vertices and 36 indices, drawn by `program`
-/// with [`matrix`] as its uniforms; lit, its 24 vertices in their layout, drawn by `lit` with
-/// [`lit_uniforms`].
-pub fn with_mesh<R>(test: &Test, program: VertexProgram, lit: VertexProgram, f: impl FnOnce(&[Mesh]) -> R) -> R {
+/// Calls `f` with `test`'s mesh: the cube's 8 vertices and 36 indices, drawn by
+/// `programs.plain` with [`matrix`] as its uniforms; lit, its 24 vertices in their layout,
+/// drawn by `programs.lit` with [`lit_uniforms`]; textured, by `programs.varying` and
+/// `programs.pixel`, sampling `source`.
+pub fn with_mesh<R>(test: &Test, programs: &Programs, source: &Surface, f: impl FnOnce(&[Mesh]) -> R) -> R {
     let vertices: [Vertex; 8] = core::array::from_fn(|i| {
         let ([x, y, z], colour) = corner(i);
         Vertex { x, y, z, colour, u: 0.0, v: 0.0 }
     });
     let (plain_indices, lit_indices) = (indices(), lit_indices());
     let (plain_uniforms, lit_uniforms) = (matrix().uniforms(), lit_uniforms());
-    let words = lit_words();
-    let (program, uniforms, indices, layout): (_, &[u32], _, _) = if test.lit {
-        let layout = Layout { words: &words, stride: LIT_STRIDE, elements: &LIT_ELEMENTS };
-        (lit, &lit_uniforms, &lit_indices, Some(layout))
-    } else {
-        (program, &plain_uniforms, &plain_indices, None)
+    let (lit_words, varying_words) = (lit_words(), varying_words());
+    let face_weight = FACE_WEIGHT.map(f32::to_bits);
+    let textures = [*source];
+    let (program, uniforms, indices, layout): (_, &[u32], _, _) = match test.kind {
+        Kind::Plain => (programs.plain, &plain_uniforms, &plain_indices, None),
+        Kind::Lit => {
+            let layout = Layout { words: &lit_words, stride: LIT_STRIDE, elements: &LIT_ELEMENTS };
+            (programs.lit, &lit_uniforms, &lit_indices, Some(layout))
+        }
+        Kind::Textured => {
+            let layout = Layout { words: &varying_words, stride: VARYING_STRIDE, elements: &VARYING_ELEMENTS };
+            (programs.varying, &lit_uniforms, &lit_indices, Some(layout))
+        }
     };
+    let pixel = (test.kind == Kind::Textured).then_some(OwnPixelProgram {
+        shader: programs.pixel,
+        textures: &textures,
+        uniforms: &face_weight,
+    });
     let mesh = Mesh {
-        vertices: if test.lit { &[] } else { &vertices },
+        vertices: if test.kind == Kind::Plain { &vertices } else { &[] },
         indices,
         shading: Shading::Gouraud,
         viewport: Some(VIEWPORT),
@@ -272,17 +352,21 @@ pub fn with_mesh<R>(test: &Test, program: VertexProgram, lit: VertexProgram, f: 
         vertex: Some(OwnVertex { program, uniforms }),
         cull: test.cull,
         layout,
+        pixel,
     };
     f(&[mesh])
 }
 
 /// A triangle where it lands: each corner's x, y in pixels and window depth, 1 / w, and its
-/// colour (0.0 to 255.0 a channel, red first).
+/// colour (0.0 to 255.0 a channel, red first); textured, its texture coordinates and its
+/// normal's colour (0.0 to 1.0).
 #[derive(Clone, Copy)]
 pub struct Placed {
     pub corners: [(f32, f32, f32, u32); 3],
     pub rw: [f32; 3],
     pub rgb: [[f32; 3]; 3],
+    pub uv: [[f32; 2]; 3],
+    pub face: [[f32; 3]; 3],
 }
 
 /// The cube's 12 triangles as [`matrix`] places them, in drawing order: the plain cube's, or
@@ -292,11 +376,20 @@ pub fn placed(test: &Test, lit: bool) -> [Placed; 12] {
     let m = matrix();
     let (plain, lit_indices) = (indices(), lit_indices());
     core::array::from_fn(|t| {
-        let mut p = Placed { corners: [(0.0, 0.0, 0.0, 0); 3], rw: [0.0; 3], rgb: [[0.0; 3]; 3] };
+        let mut p = Placed {
+            corners: [(0.0, 0.0, 0.0, 0); 3],
+            rw: [0.0; 3],
+            rgb: [[0.0; 3]; 3],
+            uv: [[0.0; 2]; 3],
+            face: [[0.0; 3]; 3],
+        };
         for k in 0..3 {
-            let ([x, y, z], rgb) = if test.lit {
-                let (position, normal, colour) = lit_vertex(lit_indices[3 * t + k] as usize);
+            let ([x, y, z], rgb) = if test.kind != Kind::Plain {
+                let v = lit_indices[3 * t + k] as usize;
+                let (position, normal, colour) = lit_vertex(v);
                 let rgb = if lit { lit_colour(normal, colour) } else { bytes(colour) };
+                p.uv[k] = FACE_UV[v % 4];
+                p.face[k] = normal.map(|n| n * 0.5 + 0.5);
                 (position, rgb)
             } else {
                 let (position, colour) = corner(plain[3 * t + k] as usize);
@@ -332,18 +425,30 @@ pub struct Model {
     pub perspective: bool,
     /// The lit cube's colours lit (else as they are).
     pub lit: bool,
+    /// The textured cube's texel taken (else 1.0 for it).
+    pub textured: bool,
 }
 
 /// The models each of [`TESTS`] is checked against, the one it should match first (the
 /// check prints the first's wrong pixels).
 pub fn models(test: &Test) -> [Model; 2] {
-    let model = |name, keep, perspective| Model { name, keep, perspective, lit: true };
+    let model = |name, keep, perspective| Model { name, keep, perspective, lit: true, textured: true };
     let (front, back) = (
         model("keeps the counterclockwise (the front faces)", Keep::Counterclockwise, true),
         model("keeps the clockwise (the back faces)", Keep::Clockwise, true),
     );
-    if test.lit {
-        return [model("lit", Keep::Counterclockwise, true), Model { lit: false, ..model("not lit", Keep::Counterclockwise, true) }];
+    match test.kind {
+        Kind::Plain => {}
+        Kind::Lit => {
+            return [
+                model("lit", Keep::Counterclockwise, true),
+                Model { lit: false, ..model("not lit", Keep::Counterclockwise, true) },
+            ];
+        }
+        Kind::Textured => {
+            let without = Model { textured: false, ..model("without the texture", Keep::Counterclockwise, true) };
+            return [model("textured, lit, the normal's colour added", Keep::Counterclockwise, true), without];
+        }
     }
     match test.cull {
         Cull::None => [model("perspective correct", Keep::All, true), model("linear on screen", Keep::All, false)],
@@ -359,7 +464,15 @@ fn area(c: &[(f32, f32, f32, u32); 3]) -> f32 {
 /// What pixel (`x`, `y`) (its centre) should be after `placed` drawn with `depth` under
 /// `model`: `Some(Some(colour))` a triangle's (0xRRGGBB), `Some(None)` the source's, `None`
 /// not checked (within 2 pixels of an edge, or two depths within 0.002).
-pub fn expected(placed: &[Placed], depth: Depth, model: Model, x: f32, y: f32) -> Option<Option<u32>> {
+pub fn expected(
+    placed: &[Placed],
+    test: &Test,
+    model: Model,
+    texture: (u32, u32),
+    x: f32,
+    y: f32,
+) -> Option<Option<u32>> {
+    let depth = test.depth;
     let mut there = 1.0;
     let mut shown = None;
     for p in placed {
@@ -396,6 +509,27 @@ pub fn expected(placed: &[Placed], depth: Depth, model: Model, x: f32, y: f32) -
             for (rgb, w) in p.rgb.iter().zip(w) {
                 for (o, c) in out.iter_mut().zip(rgb) {
                     *o += w * c;
+                }
+            }
+            if test.kind == Kind::Textured {
+                // The texel where the coordinates point (`None` near a blue square's edge,
+                // where the filter decides), times the lit colour, plus the normal's colour
+                // times its weight.
+                let at = |i: usize| (0..3).map(|k| w[k] * p.uv[k][i]).sum::<f32>();
+                let (u, v) = (at(0) * texture.0 as f32, at(1) * texture.1 as f32);
+                let edge = |t: f32| {
+                    let m = t % 64.0;
+                    m < 1.5 || m > 62.5
+                };
+                if edge(u) || edge(v) {
+                    return None;
+                }
+                let texel =
+                    scenes::pattern((u as u32).min(texture.0 - 1), (v as u32).min(texture.1 - 1), texture.0, texture.1);
+                for (i, o) in out.iter_mut().enumerate() {
+                    let t = if model.textured { ((texel >> (16 - 8 * i)) & 0xFF) as f32 / 255.0 } else { 1.0 };
+                    let face: f32 = (0..3).map(|k| w[k] * p.face[k][i]).sum();
+                    *o = (t * *o / 255.0 + face * FACE_WEIGHT[i]).clamp(0.0, 1.0) * 255.0;
                 }
             }
             let [r, g, b] = out.map(|v| (v + 0.5).clamp(0.0, 255.0) as u32);

@@ -74,7 +74,10 @@ bootloader left it first, then after our own setup) and has keys for each action
      `wm5102_reva_patch`, later ones `wm5102_revb_patch`; the `case 0` has no `break`, so
      every revision gets rev B's, as ours, rev 2, would anyway), the crystal out on `CLKOUT`
      (`PMU_DEBUG`), FLL1 from MCLK1 to `rate × 512` for SYSCLK, AIF1 as master, I2S, 16 bits;
-   - I2S0 as slave, polled: a sine to the speaker (SPKOUTL, the codec's own class-D);
+   - done: I2S0 as slave, polled: a 1 kHz sine to the speaker (SPKOUTL, the codec's own
+     class-D), heard (`drivers::{audss, i2s, wdt}`, `Wm5102::{route_aif1_to_speaker,
+     set_speaker}`, README); I2S0 needs `CON_RSTCLR` before its FIFO works. Open: why
+     `UNDERCLOCKED_STS` stays set;
    - DMA (I2S0's own IDMA or `pdma`), volume and mute, the headphones (HPOUT1);
    - later: headset detection and its buttons, the microphones (AIF1 transmit), the Audience
      ES325 on I2C.

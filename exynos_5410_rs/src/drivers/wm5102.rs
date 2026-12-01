@@ -90,6 +90,8 @@ pub enum Error {
     },
     /// No FLL, SYSCLK or AIF setting gives this rate.
     UnsupportedRate(u32),
+    /// The speaker's thermal shutdown is set (raw status 3 as read).
+    SpeakerShutdown(u16),
 }
 
 impl From<spi::Error> for Error {
@@ -327,6 +329,11 @@ impl Wm5102 {
         )?;
         self.update(REG_SAMPLE_RATE_1, SAMPLE_RATE_MASK, sample_rate_index(rate)?)?;
         self.update(REG_SYSTEM_CLOCK_1, SYSCLK_ENA, SYSCLK_ENA)?;
+        // `wm5102_sysclk_ev` after SYSCLK powers up: the rev B patch, then `wm5102t_sysclk_pwr`
+        // for a board with `wm5102t_output_pwr`.
+        for &(reg, value) in PATCH_SYSCLK_REV_B.iter().chain(PATCH_SYSCLK_OUTPUT_POWER.iter()) {
+            self.write(reg, value)?;
+        }
         Ok((config, polls))
     }
 
@@ -381,6 +388,59 @@ impl Wm5102 {
         self.update(REG_AIF1_BCLK_CTRL, AIF1_BCLK_FRC, bit(AIF1_BCLK_FRC))?;
         self.update(REG_AIF1_TX_PIN_CTRL, AIF1_LRCLK_FRC, bit(AIF1_LRCLK_FRC))?;
         self.update(REG_AIF1_RX_PIN_CTRL, AIF1_LRCLK_FRC, bit(AIF1_LRCLK_FRC))
+    }
+
+    /// AIF1's receive channels 1 and 2 into the speaker's mixer (`SPKOUTL Input 1` = AIF1RX1,
+    /// `Input 2` = AIF1RX2, each at `mix_db` dB, -32 to +12), the channels on. The speaker is
+    /// mono: left and right are summed.
+    pub fn route_aif1_to_speaker(&self, mix_db: i8) -> Result<(), Error> {
+        let volume = mixer_volume(mix_db);
+        self.write(REG_OUT4LMIX_INPUT_1_SOURCE, MIXER_SOURCE_AIF1RX1)?;
+        self.write(REG_OUT4LMIX_INPUT_1_SOURCE + 1, volume)?;
+        self.write(REG_OUT4LMIX_INPUT_1_SOURCE + 2, MIXER_SOURCE_AIF1RX1 + 1)?;
+        self.write(REG_OUT4LMIX_INPUT_1_SOURCE + 3, volume)?;
+        self.update(REG_AIF1_RX_ENABLES, AIF1RX1_ENA | AIF1RX2_ENA, AIF1RX1_ENA | AIF1RX2_ENA)
+    }
+
+    /// The speaker output, OUT4L (SPKOUTL), on or off: `arizona_spk_ev`, which refuses while
+    /// the thermal shutdown status is set. On, its digital volume is set to `volume` and
+    /// unmuted; off, it is muted first.
+    pub fn set_speaker(&self, on: bool, volume: DigitalVolume) -> Result<(), Error> {
+        if on {
+            let status = self.read(REG_INTERRUPT_RAW_STATUS_3)?;
+            if status & SPK_SHUTDOWN != 0 {
+                return Err(Error::SpeakerShutdown(status));
+            }
+            self.update(REG_OUTPUT_ENABLES_1, OUT4L_ENA, OUT4L_ENA)?;
+            self.set_speaker_volume(volume)
+        } else {
+            self.write(REG_DAC_DIGITAL_VOLUME_4L, DIGITAL_VU | OUT_MUTE | volume.code())?;
+            self.update(REG_OUTPUT_ENABLES_1, OUT4L_ENA, 0)
+        }
+    }
+
+    /// The speaker's digital volume, unmuted (`Speaker Digital Volume`, latched by the update
+    /// bit).
+    pub fn set_speaker_volume(&self, volume: DigitalVolume) -> Result<(), Error> {
+        self.write(REG_DAC_DIGITAL_VOLUME_4L, DIGITAL_VU | volume.code())
+    }
+
+    /// The speaker path's registers, as read: output enables (0x400), OUT4L's path and volume
+    /// (0x428, 0x429), its mixer (0x6B0-0x6B3), AIF1's receive enables (0x51A), raw status 3.
+    pub fn speaker(&self) -> Result<[u16; 9], Error> {
+        let mut mixer = [0; 4];
+        self.read_many(REG_OUT4LMIX_INPUT_1_SOURCE, &mut mixer)?;
+        Ok([
+            self.read(REG_OUTPUT_ENABLES_1)?,
+            self.read(REG_DAC_DIGITAL_VOLUME_4L - 1)?,
+            self.read(REG_DAC_DIGITAL_VOLUME_4L)?,
+            mixer[0],
+            mixer[1],
+            mixer[2],
+            mixer[3],
+            self.read(REG_AIF1_RX_ENABLES)?,
+            self.read(REG_INTERRUPT_RAW_STATUS_3)?,
+        ])
     }
 
     /// The clocking registers and status, as read.
@@ -636,7 +696,11 @@ const PATCH_OUTPUT_POWER_4: [(u32, u16); 15] = [
     (0x47C, 0xC00),
     (0x47E, 0xC00),
 ];
-/// `wm5102_digital_vu`: `ARIZONA_DAC_DIGITAL_VOLUME_1L`..`5R`.
+/// `wm5102_sysclk_revb_patch`, written each time SYSCLK comes on (`wm5102_sysclk_ev`).
+const PATCH_SYSCLK_REV_B: [(u32, u16); 4] = [(0x3081, 0x08FE), (0x3083, 0x00ED), (0x30C1, 0x08FE), (0x30C3, 0x00ED)];
+/// `wm5102t_sysclk_pwr`, after it.
+const PATCH_SYSCLK_OUTPUT_POWER: [(u32, u16); 3] = [(0x3125, 0x0A03), (0x3127, 0x0A03), (0x3129, 0x0A03)];
+/// `wm5102_digital_vu`:`ARIZONA_DAC_DIGITAL_VOLUME_1L`..`5R`.
 const DAC_DIGITAL_VOLUMES: [u32; 10] = [0x411, 0x415, 0x419, 0x41D, 0x421, 0x425, 0x429, 0x42D, 0x431, 0x435];
 /// `WM5102_DIG_VU`.
 const DIGITAL_VU: u16 = 0x0200;
@@ -720,3 +784,62 @@ const AIF1_SLOT_LEN_MASK: u16 = 0x00FF;
 const REG_INTERRUPT_RAW_STATUS_3: u32 = 0xD21;
 const FLL1_LOCK: u16 = 0x0004;
 const FLL1_CLOCK_OK: u16 = 0x0001;
+/// `ARIZONA_SPK_SHUTDOWN_STS` in raw status 3.
+const SPK_SHUTDOWN: u16 = 0x4000;
+const REG_OUTPUT_ENABLES_1: u32 = 0x400;
+const OUT4L_ENA: u16 = 0x0080;
+const REG_DAC_DIGITAL_VOLUME_4L: u32 = 0x429;
+/// `ARIZONA_OUT4L_MUTE`, and the other outputs' alike.
+const OUT_MUTE: u16 = 0x0100;
+/// `ARIZONA_OUT4LMIX_INPUT_1_SOURCE`; input 1's volume follows, then input 2's source and
+/// volume.
+const REG_OUT4LMIX_INPUT_1_SOURCE: u32 = 0x6B0;
+/// `arizona_mixer_values` of "AIF1RX1"; AIF1RX2 is the next.
+const MIXER_SOURCE_AIF1RX1: u16 = 0x20;
+const AIF1RX1_ENA: u16 = 0x0001;
+const AIF1RX2_ENA: u16 = 0x0002;
+
+/// A mixer input's volume register for `db` dB (`arizona_mixer_tlv`: -32 dB at field 0x20, 1 dB
+/// a step, up to +12 dB at 0x50; the field in bits 1-7).
+const fn mixer_volume(db: i8) -> u16 {
+    let db = if db < -32 {
+        -32
+    } else if db > 12 {
+        12
+    } else {
+        db
+    };
+    ((0x40 + db as i16) as u16) << 1
+}
+
+/// An output's digital volume: -64 dB plus 0.5 dB a step, 0 to 0xBF (+31.5 dB); 0x80 is 0 dB
+/// (`digital_tlv` in `wm5102.c`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DigitalVolume(u8);
+
+impl DigitalVolume {
+    /// 0 dB.
+    pub const UNITY: Self = Self(0x80);
+
+    /// The volume nearest `half_db` half-decibels, from -128 (-64 dB) to +63 (+31.5 dB).
+    pub const fn from_half_db(half_db: i16) -> Self {
+        let code = 0x80 + half_db;
+        Self(if code < 0 {
+            0
+        } else if code > 0xBF {
+            0xBF
+        } else {
+            code as u8
+        })
+    }
+
+    /// Its register code.
+    pub const fn code(self) -> u16 {
+        self.0 as u16
+    }
+
+    /// Its level in half-decibels.
+    pub const fn half_db(self) -> i16 {
+        self.0 as i16 - 0x80
+    }
+}

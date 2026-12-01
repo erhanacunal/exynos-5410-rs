@@ -4,9 +4,13 @@
 //! left them, then the codec from reset to AIF1 clocking out 48 kHz I2S: [`Wm5102::power_up`],
 //! [`Wm5102::boot`], MCLK1 on ([`wm5102::enable_mclk`]), [`Wm5102::start_sysclk`] and
 //! [`Wm5102::set_aif1`]. Then the clocks are forced out and I2S0's pins (GPZ, in the audio
-//! power domain, switched on for it) are sampled to count BCLK's and LRCLK's edges.
+//! power domain, switched on for it) are sampled to count BCLK's and LRCLK's edges. Then the
+//! speaker path ([`Wm5102::route_aif1_to_speaker`], [`Wm5102::set_speaker`]), the audio
+//! subsystem's clocks and I2S0 as slave, and a 1 kHz tone for 2 s, the CPU keeping I2S0's FIFO
+//! full.
 //!
-//! Keys: `p` all of that again, `o` power down, `c` MCLK1 off or on and SYSCLK restarted (FLL1
+//! Keys: `t` the tone again, `+` `-` the speaker's volume by 3 dB, `a` halves the tone's
+//! amplitude (back to -6 dBFS below 1000), `p` all of that again, `o` power down, `c` MCLK1 off or on and SYSCLK restarted (FLL1
 //! should only lock with it on), `k` the clocking registers, `f` the forced AIF1 clocks off or
 //! on, `g` samples the pins, `i` ID and revision, `m` dumps registers 0x00-0x1F, `s` the state,
 //! `q REG` reads a register and `x REG VALUE` writes one (hex, ended by Enter), `r` restarts,
@@ -18,10 +22,12 @@
 use exynos_5410_rs::drivers::audss;
 use exynos_5410_rs::drivers::gpio::{self, Pull};
 use exynos_5410_rs::drivers::hsi2c;
+use exynos_5410_rs::drivers::i2s::{I2S0, SINE_48, frame};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::s2mps11::S2mps11;
-use exynos_5410_rs::drivers::wm5102::{self, FllConfig, Wm5102};
+use exynos_5410_rs::drivers::wdt;
+use exynos_5410_rs::drivers::wm5102::{self, DigitalVolume, FllConfig, Wm5102};
 use exynos_5410_rs::{BootArgs, console, mmu, println};
 
 exynos_5410_rs::entry!(main);
@@ -32,6 +38,16 @@ const RATE: u32 = 48_000;
 const BITS: u16 = 16;
 /// How long the pins are sampled, ms.
 const SAMPLE_MS: u64 = 20;
+/// The speaker's digital volume at start: -6 dB.
+const START_VOLUME_HALF_DB: i16 = -12;
+/// The tone's amplitude at start, of 32767: -6 dBFS.
+const TONE_AMPLITUDE: i32 = 16384;
+/// How long a tone plays, ms.
+const TONE_MS: u64 = 2000;
+/// At most this many frames written without the FIFO filling.
+const FILL_LIMIT: u32 = 256;
+/// The watchdog's timeout, ms: a hang restarts the phone.
+const WATCHDOG_MS: u32 = 8000;
 
 fn print_state(label: &str, codec: &Wm5102) {
     println!("{}:", label);
@@ -141,6 +157,7 @@ fn sample_pins(mct: &Mct) {
         }
         samples += 64;
         now = mct.micros();
+        wdt::feed();
     }
     let us = now - begin;
     println!("GPZ over {} us, {} samples ({} per ms):", us, samples, samples as u64 * 1000 / us);
@@ -178,11 +195,81 @@ fn read_hex<const N: usize>(uart: &exynos_5410_rs::drivers::uart::Uart) -> ([u32
     }
 }
 
+/// The speaker path set up: AIF1's channels into the speaker mixer at -6 dB each (left and
+/// right summed), the speaker on at `volume`; the audio subsystem's clocks and I2S0 as slave.
+fn speaker_setup(codec: &Wm5102, volume: DigitalVolume) {
+    println!("route_aif1_to_speaker: {:?}", codec.route_aif1_to_speaker(-6));
+    println!("set_speaker(on, {} dB/2): {:?}", volume.half_db(), codec.set_speaker(true, volume));
+    println!("  speaker regs 0x400,0x428,0x429,0x6B0-0x6B3,0x51A,raw3: {:04x?}", codec.speaker());
+    if !audss::power().is_on() {
+        println!("audio power domain on: {:x?}", audss::set_power(true));
+    }
+    println!("AUDSS clocks before (src, div, gate): {:#x?}", audss::clocks());
+    audss::set_clocks();
+    println!("AUDSS clocks after: {:#x?}", audss::clocks());
+    I2S0.init_slave_tx();
+    println!("I2S0 CON, MOD, FIC: {:#010x?}", I2S0.registers());
+}
+
+/// Plays a 1 kHz sine at `amplitude` (of 32767) for `ms` milliseconds, polling the FIFO.
+fn play_tone(mct: &Mct, amplitude: i32, ms: u64) {
+    I2S0.flush_tx();
+    let mut index = 0usize;
+    let mut next = || {
+        let sample = (i32::from(SINE_48[index]) * amplitude / 32767) as i16;
+        index = (index + 1) % SINE_48.len();
+        frame(sample, sample)
+    };
+    // The FIFO's depth: filled before the start.
+    let mut depth = 0u32;
+    while depth < FILL_LIMIT && I2S0.try_write(next()) {
+        depth += 1;
+    }
+    let level = I2S0.tx_level();
+    if depth == FILL_LIMIT {
+        println!("FIFO never full after {} writes: CON, MOD, FIC {:08x?}", depth, I2S0.registers());
+        return;
+    }
+    let _ = I2S0.take_underrun();
+    I2S0.start_tx();
+    let begin = mct.micros();
+    let end = begin + ms * 1000;
+    let mut frames = 0u64;
+    let mut underruns = 0u32;
+    let mut now = begin;
+    while now < end {
+        let mut burst = 0;
+        while burst < FILL_LIMIT && I2S0.try_write(next()) {
+            burst += 1;
+        }
+        frames += u64::from(burst);
+        if I2S0.take_underrun() {
+            underruns += 1;
+        }
+        now = mct.micros();
+        wdt::feed();
+    }
+    I2S0.stop_tx();
+    let us = now - begin;
+    println!(
+        "tone {} for {} us: FIFO depth {} (level read {}), {} frames sent after it, {} frames/s, {} underruns",
+        amplitude,
+        us,
+        depth,
+        level,
+        frames,
+        frames * 1_000_000 / us,
+        underruns
+    );
+}
+
 fn main(_args: BootArgs) -> ! {
     let mct = Mct::new();
     mct.start();
     println!("\n=== audio_test ===");
     mmu::enable();
+    pmu::set_boot_mode(BootMode::Normal);
+    wdt::start(WATCHDOG_MS);
 
     let expected = FllConfig::new(wm5102::MCLK1_HZ, RATE * 512);
     println!("FLL1 for {} Hz from {} Hz: {:?}", RATE * 512, wm5102::MCLK1_HZ, expected);
@@ -194,17 +281,38 @@ fn main(_args: BootArgs) -> ! {
     println!("forced AIF1 clocks: {:?}", codec.force_aif1_clocks(true));
     sample_pins(&mct);
 
-    println!("Keys: p bring-up, o power down, c MCLK1 off/on, k clocks, f forced clocks, g pins, i id,");
-    println!("      m dump, s state, r restart, d download");
+    let mut volume = DigitalVolume::from_half_db(START_VOLUME_HALF_DB);
+    let mut amplitude = TONE_AMPLITUDE;
+    speaker_setup(&codec, volume);
+    play_tone(&mct, amplitude, TONE_MS);
+
+    println!("Keys: t tone, + - speaker volume 3 dB, a tone amplitude halved/reset, p bring-up,");
+    println!("      o power down, c MCLK1 off/on, k clocks, f forced clocks, g pins, i id, m dump, s state,");
+    println!("      q/x read/write, r restart, d download");
     let uart = console::uart();
     let mut mclk = true;
     let mut forced = true;
     loop {
+        wdt::feed();
         match uart.try_read_byte() {
+            Some(b't') => {
+                I2S0.init_slave_tx();
+                play_tone(&mct, amplitude, TONE_MS);
+            }
+            Some(key @ (b'+' | b'-')) => {
+                let step = if key == b'+' { 6 } else { -6 };
+                volume = DigitalVolume::from_half_db(volume.half_db() + step);
+                println!("speaker volume {} dB/2: {:?}", volume.half_db(), codec.set_speaker_volume(volume));
+            }
+            Some(b'a') => {
+                amplitude = if amplitude > 1000 { amplitude / 2 } else { TONE_AMPLITUDE };
+                println!("tone amplitude {}", amplitude);
+            }
             Some(b'p') => {
                 bring_up(&codec, &mct);
                 mclk = true;
                 println!("forced AIF1 clocks: {:?}", codec.force_aif1_clocks(forced));
+                speaker_setup(&codec, volume);
             }
             Some(b'o') => {
                 codec.power_down();

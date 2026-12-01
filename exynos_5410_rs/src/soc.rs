@@ -86,6 +86,11 @@ pub const GPIO_RT_BASE: usize = 0x1340_0000;
 pub const GPIO_LB_BASE: usize = 0x1400_0000;
 /// GPIO block of the C2C pins. `map.h:235` `EXYNOS5410_PA_GPIO_C2C`.
 pub const GPIO_C2C_BASE: usize = 0x10D1_0000;
+/// The audio subsystem's clock controller (`ASS_CLK_SRC`, `_DIV`, `_GATE`). `map.h`
+/// `EXYNOS_PA_AUDSS`.
+pub const AUDSS_BASE: usize = 0x0381_0000;
+/// I2S0, in the audio subsystem. `map.h` `EXYNOS5_PA_I2S0`.
+pub const I2S0_BASE: usize = 0x0383_0000;
 /// GPIO block of the audio subsystem. `map.h:236` `EXYNOS5410_PA_GPIO_AUDIO`.
 pub const GPIO_AUDIO_BASE: usize = 0x0386_0000;
 /// GPX0, the first of the four wake-up banks, 0x20 apart: `drivers/gpio/gpio-samsung.c:3865`,

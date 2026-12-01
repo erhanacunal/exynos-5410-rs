@@ -78,10 +78,16 @@ pub fn inform(n: usize) -> u32 {
 pub fn restart(mode: BootMode) -> ! {
     console::flush();
     cpu::disable_irq();
-    mmio::write(INFORM0 + 4 * 2, INFORM2_NO_LPM);
-    mmio::write(INFORM0 + 4 * 3, REBOOT_MODE_PREFIX | mode as u32);
+    set_boot_mode(mode);
     mmio::write(SWRESET, 1);
     cpu::halt()
+}
+
+/// Tells the bootloader where to go after the next reset, without the charging screen; for a
+/// reset that comes from elsewhere, the [`wdt`](crate::drivers::wdt) for one.
+pub fn set_boot_mode(mode: BootMode) {
+    mmio::write(INFORM0 + 4 * 2, INFORM2_NO_LPM);
+    mmio::write(INFORM0 + 4 * 3, REBOOT_MODE_PREFIX | mode as u32);
 }
 
 /// Powers the phone off by releasing PS_HOLD, as `sec-reboot.c:39` does. With a charger

@@ -49,8 +49,10 @@ cite its files.
   - `drivers::{spi, wm5102}`: the SPI master (polled, the chip select a GPIO, its clock from the
     crystal) and the WM5102 audio codec on SPI2: power-up through `LDOENA` and `/RESET`, its ID,
     revision and boot, the vendor kernel's patches, FLL1 from the crystal on `CLKOUT` to SYSCLK,
-    AIF1 as I2S clock master
-  - `drivers::audss`: the audio subsystem's power domain (I2S0 and its pins, GPZ)
+    AIF1 as I2S clock master, AIF1's channels to the speaker (SPKOUTL), its volume
+  - `drivers::{audss, i2s}`: the audio subsystem's power domain and clocks (I2S0 and its pins,
+    GPZ); I2S0 as clock slave sending 16-bit stereo from its FIFO, polled
+  - `drivers::wdt`: the watchdog, a safety net that restarts the phone when a test hangs
   - `heap` (feature `heap`): the global allocator, TLSF (`rlsf`) over the region `link.x`
     reserves after the stacks (`__heap_size` in `memory.x`), behind a lock all cores share
   - `embassy` (feature `embassy`): async tasks with Embassy, an executor per core, the
@@ -113,7 +115,9 @@ cite its files.
   and answers pings, then joins again after each standby
 - `audio_test/`: the WM5102 codec's bus (SPI2), clock and pins as SBOOT left them, then the
   codec from reset to AIF1 clocking out 48 kHz I2S, and I2S0's pins sampled to count BCLK's and
-  LRCLK's edges; keys to turn MCLK1 off and on, read and write registers
+  LRCLK's edges; then the speaker path and a 1 kHz tone from the CPU through I2S0 to the
+  speaker; keys to play it again, change the volume, turn MCLK1 off and on, read and write
+  registers
 - `kfc_test/`: the Cortex-A7 cluster as SBOOT left it (power, KPLL, `vdd_kfc`, the SYSRAM boot
   words), then its cores started from the keyboard, each reporting its ID registers,
   cache sizes and its clock every 10 ms; `a` starts cores 1-3, turns voltage scaling on and
@@ -620,8 +624,27 @@ core 1 started in 269 us
 - With the clocks forced out and GPZ as inputs, sampled 538 times a millisecond for 20 ms:
   GPZ(2), LRCLK, 1928 edges, 48 000 Hz; GPZ(0), BCLK, changes at 98 kHz, BCLK's 1.536 MHz
   aliased by the sampling; GPZ(1) and 3-6 still. Unforced, with no channel on, both still.
-- `SAMPLE_RATE_1_STATUS` (0x10A) and its neighbours read 0x11 throughout, whatever sample rate 1
-  and 2, SYSCLK's enable or AIF1's receive channels are set to; Linux never reads them.
+- `SAMPLE_RATE_1_STATUS` (0x10A) and its neighbours read 0x11 right after `start_sysclk`,
+  whatever sample rate 1 and 2, SYSCLK's enable or AIF1's receive channels are set to; once
+  the speaker path has played, 0x10A reads 3 (48 kHz). Linux never reads them.
+- The speaker path (`Wm5102::{route_aif1_to_speaker, set_speaker}`): OUT4L's mixer inputs 1
+  and 2 from AIF1RX1 and AIF1RX2 at -6 dB each (0x6B0-0x6B3: 0x8020, 0x74, 0x8021, 0x74; bit
+  15 reads set), AIF1's receive channels 1-2 on (0x51A 3), OUT4L on (0x400 0x80), its digital
+  volume unmuted (0x429 0x74, -6 dB). Raw status 3 goes from 0x2004 (HPDET, FLL1 lock) to
+  0x2044: `UNDERCLOCKED_STS` too, which stays set with every one of those turned back off, and
+  while the speaker plays; not understood.
+- The audio subsystem's clocks as SBOOT leaves them: `ASS_CLK_SRC` 0 (the crystal), `_DIV` 0,
+  `_GATE` 0x1FF (all open).
+- I2S0 out of reset is not: until `I2SCON`'s bit 31 (`CON_RSTCLR`, `QUIRK_NEED_RSTCLR`) is
+  set, its FIFO flags read 0 and the first write to `I2STXD` holds the bus for good, running
+  or not (the watchdog restarted the phone each time). Set, the FIFO takes 63 frames (`TXFIFO
+  _FULL` at the 64th write), and a 2 s tone, the CPU keeping the FIFO full, sends 47 998
+  frames a second, the codec's LRCLK, with no underrun.
+- Heard: a 1 kHz tone at -6 dBFS from the bottom speaker, the speaker at -6 dB, and the
+  codec's own tone generator (mixer source 4, register 0x20 bit 0) through the same output. The
+  first I2S tone, at -12 dB and without `wm5102_sysclk_ev`'s registers (0x3081-0x30C3,
+  0x3125-0x3129, written when SYSCLK comes on), went unheard; with both changed, heard. Which
+  of the two mattered was not separated; `start_sysclk` now writes them, as Linux does.
 
 `emmc_test`:
 

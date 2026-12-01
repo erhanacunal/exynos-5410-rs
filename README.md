@@ -757,6 +757,17 @@ core 1 started in 269 us
   the sum (not fused). Constant folding and a product read once by a sum turned into `vmad`
   follow that. 131 of 131 probes, 45 scene checks pixel exact (the animation 198.6 frames a
   second, as the programs' places moved).
+- The compiler's loops that branch back (`begin_loop`/`begin_while`, `end_loop`; text `while
+  x < 100.0 { … }`, `for i in 0..n`, `for` beyond 64 turns): the values carried round each
+  have a register, the next turn's computed in it where nothing reads it between, else
+  copied at the end in an order that reads before it writes (a cycle through one copy aside);
+  `p0 br #-n` back. A register live into a loop lives to its branch back. Nine probes (100
+  turns, a while that runs none, a loop in a loop, carried values in order and trading
+  places, a vec2, a computed bound, a block in a loop): 140 of 140. The predicate scenes'
+  branch programs now count with a loop whose turns differ from pixel to pixel (1 to 16,
+  16 × red taken down by 1, against ceil worked out without it, 4 off the test where wrong):
+  45 scene checks pixel exact, so a predicated branch back is taken pixel by pixel too (the
+  scene renders in 7.5 ms, not 6.5). A negated hardware constant (`-c1`) read as its negation.
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

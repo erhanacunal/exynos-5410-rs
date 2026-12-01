@@ -16,10 +16,17 @@
 //! the values in the order they start. An output written last by a single value's
 //! instructions is written in place by them, when they take the output's bank and nothing in
 //! between reads or writes those registers.
+//!
+//! **Loops.** A loop is a body and a branch back to its start while its test holds (after a
+//! test that skips it, for a `while` loop). Each value carried round it has a register: its
+//! initial value copied there before the loop, the next turn's at the end (or computed there in
+//! place, when nothing reads the register between). A register written before a loop and read
+//! in it lives to the loop's branch back, as the next turn reads it again; what a loop reads is
+//! live at its end.
 
 use exynos_5410_usse::{Bank, Chan, Cond, Inst, MAX_ARGS, Mods, Op, Operand, PackFormat, Pred, Swizzle, Test, encode};
 
-use crate::ir::{Builder, Loc, MAX_VALUES, Node, Ty, Value};
+use crate::ir::{Builder, Loc, MAX_CARRIED, MAX_VALUES, Node, Ty, Value};
 use crate::{Error, MAX_INSTS, Program};
 
 /// The most virtual registers.
@@ -177,6 +184,20 @@ struct VReg {
     phys: u32,
 }
 
+/// A value carried round a loop, as lowered.
+#[derive(Clone, Copy, Debug)]
+struct Carried {
+    /// Its register, and the next turn's value's (`NO` if it is not one whole).
+    reg: u16,
+    next: u16,
+    /// The loop's first instruction, its end's test, its branch back; the copies into the
+    /// register.
+    start: usize,
+    test: usize,
+    back: usize,
+    copies: (usize, usize),
+}
+
 /// What an instruction's operand is to be.
 #[derive(Clone, Copy, Debug)]
 enum Spec {
@@ -261,9 +282,21 @@ struct Lower<'b> {
     /// it).
     blocks: [(u16, usize, usize, usize); 8],
     nblock: usize,
-    /// The blocks' branches and the instructions they go to.
-    branches: [(usize, usize); 16],
+    /// The blocks' and loops' branches and the instructions they go to.
+    branches: [(usize, usize); 32],
     nbranch: usize,
+    /// The loops being lowered, the innermost last: each one's first instruction, its test's
+    /// branch past it (a `while` loop's), the constants copied before it.
+    loops: [(usize, Option<usize>, usize, usize); 8],
+    nloop: usize,
+    /// The loops lowered: each one's first instruction and its branch back.
+    spans: [(usize, usize); 16],
+    nspan: usize,
+    /// The values carried round them.
+    carried: [Carried; 32],
+    ncarried: usize,
+    /// The values the outputs need.
+    needed: [bool; MAX_VALUES],
     /// The products computed by the sum that reads them ([`compile`]).
     fused: [bool; MAX_VALUES],
 }
@@ -348,17 +381,22 @@ impl<'b> Lower<'b> {
                 // from its number: measured, `vadd r4, r0.zwzw, r6` reads r2, r3). A
                 // constant's z, w read 0 (measured): pairs only.
                 if let Base::Float(v) = s.base {
-                    // A hardware constant's pair holding the lanes' values.
-                    let want = lanes.map(|l| l.map(|c| v[c as usize]));
-                    for (n, pair) in HW_CONSTANTS.iter().enumerate() {
-                        let Some(pair) = pair else { continue };
-                        let sel = want.map(|w| w.and_then(|w| pair.iter().position(|&p| p == w).map(|i| i as u8)));
-                        if want.iter().zip(&sel).any(|(w, s)| w.is_some() && s.is_none()) {
-                            continue;
-                        }
-                        let op = Operand::new(Bank::Const, n as u32);
-                        if swizzles(sel, &mut |sw| f((op.swz(Swizzle::new(sw)), NOREF, 0))) {
-                            return true;
+                    // A hardware constant's pair holding the lanes' values, or their negations
+                    // (read negated, where the slot takes it).
+                    for neg in [false, true] {
+                        let sign = if neg { 0x8000_0000 } else { 0 };
+                        let want = lanes.map(|l| l.map(|c| v[c as usize] ^ sign));
+                        for (n, pair) in HW_CONSTANTS.iter().enumerate() {
+                            let Some(pair) = pair else { continue };
+                            let sel = want.map(|w| w.and_then(|w| pair.iter().position(|&p| p == w).map(|i| i as u8)));
+                            if want.iter().zip(&sel).any(|(w, s)| w.is_some() && s.is_none()) {
+                                continue;
+                            }
+                            let mut op = Operand::new(Bank::Const, n as u32);
+                            op.neg = neg;
+                            if swizzles(sel, &mut |sw| f((op.swz(Swizzle::new(sw)), NOREF, 0))) {
+                                return true;
+                            }
                         }
                     }
                     return false;
@@ -638,6 +676,18 @@ impl<'b> Lower<'b> {
                 let has_else = matches!(self.b.nodes[o.0 as usize].0, Node::Else(_));
                 Src::at(Base::V(self.end_if(if has_else { e } else { t }, n)?), n)
             }
+            Node::Loop(cond, a, b, tested) => {
+                self.begin_loop(k, tested.then_some((cond, a, b)))?;
+                Src::at(Base::Imm(0), 1)
+            }
+            // Placed by the loop's start.
+            Node::Phi(..) => self.srcs[k].ok_or(Error::Block)?,
+            Node::Carry(..) => Src::at(Base::Imm(0), 1),
+            Node::EndLoop(l, cond, a, b) => {
+                self.end_loop(l.0 as usize, cond, a, b)?;
+                Src::at(Base::Imm(0), 1)
+            }
+            Node::After(p) => self.src(p),
             Node::Select(cond, a, b, t, e) if self.fold_test(cond, a, b).is_some() => {
                 self.src(if self.fold_test(cond, a, b) == Some(true) { t } else { e })
             }
@@ -751,11 +801,7 @@ impl<'b> Lower<'b> {
     /// p0 = `a` − `b` meets `cond` (channel x).
     fn test(&mut self, cond: Cond, a: Src, b: Src) -> Result<(), Error> {
         let one = |x: Src| Spec::Vec(x, [Some(0), None]);
-        let nb = match b.base {
-            // −0.0 as 0.0 (a − 0 the same either way), which the hardware has.
-            Base::Float(c) => Src { base: Base::Float(c.map(|x| if x << 1 == 0 { 0 } else { x ^ 0x8000_0000 })), ..b },
-            _ => Src { neg: !b.neg, ..b },
-        };
+        let nb = minus(b);
         self.ctl = (Pred::None, Some(Test { cond, chan: Chan::C0 }));
         let test = [Spec::Fixed(Operand::discard(), 0), Spec::Fixed(Operand::p(0), 0), one(a), one(nb)];
         let r = self.select(Op::Vadd, Mods::SKIPINV, &test, &[]);
@@ -857,6 +903,205 @@ impl<'b> Lower<'b> {
         // What the block copied is not there where it did not run.
         (self.nimm, self.nfloat) = (nimm, nfloat);
         Ok(d)
+    }
+
+    /// The needed `Phi`s of the `Loop` `l`, each with its next turn's value (itself where it is
+    /// not changed), and how many.
+    fn phis(&self, l: usize) -> ([(usize, Value); MAX_CARRIED], usize) {
+        let mut out = [(0, Value(0)); MAX_CARRIED];
+        let mut n = 0;
+        let phis =
+            (l + 1..self.b.len).take_while(|&k| matches!(self.b.nodes[k].0, Node::Phi(m, _) if m.0 as usize == l));
+        for p in phis.filter(|&k| self.needed[k]) {
+            let next = (p + 1..self.b.len).find_map(|c| match self.b.nodes[c].0 {
+                Node::Carry(q, v) if q.0 as usize == p => Some(v),
+                _ => None,
+            });
+            out[n] = (p, next.unwrap_or(Value(p as u16)));
+            n += 1;
+        }
+        (out, n)
+    }
+
+    /// A loop's start: a `while` loop's test, the carried values' initial values into their
+    /// registers, the branch past the loop where the test fails.
+    fn begin_loop(&mut self, k: usize, test: Option<(Cond, Value, Value)>) -> Result<(), Error> {
+        if self.nloop == self.loops.len() {
+            return Err(Error::Full);
+        }
+        let (phis, n) = self.phis(k);
+        // A constant the end's test compares with, loaded here once rather than on each turn
+        // (where the test reads it from the hardware's, dropped as dead code).
+        let end = (k + 1..self.b.len).find_map(|e| match self.b.nodes[e].0 {
+            Node::EndLoop(m, _, _, b) if m.0 as usize == k => match self.b.nodes[b.0 as usize] {
+                (Node::ConstF(c), ty) => Some(Src::at(Base::Float(c), ty.regs())),
+                _ => self.srcs[b.0 as usize],
+            },
+            _ => None,
+        });
+        if let Some(s @ Src { base: Base::Float(_), .. }) = end.map(minus) {
+            let Base::Float(c) = s.base else { unreachable!() };
+            self.load(c, s)?;
+        }
+        if let Some((cond, a, b)) = test {
+            let (a, b) = (self.src(a), self.src(b));
+            self.test(cond, a, b)?;
+        }
+        for &(p, next) in &phis[..n] {
+            let (Node::Phi(_, init), ty) = self.b.nodes[p] else { unreachable!() };
+            let s = self.src(init);
+            if next.0 as usize == p {
+                // Never changed: the initial value, where it is.
+                self.srcs[p] = Some(s);
+                continue;
+            }
+            let d = self.vreg(ty)?;
+            let s = self.plain(s, ty == Ty::Int)?;
+            for j in 0..ty.regs() {
+                self.put(Mods::SKIPINV, d, j, s, j)?;
+            }
+            self.srcs[p] = Some(Src::at(Base::V(d), ty.regs()));
+        }
+        let skip = if test.is_some() { Some(self.branch(Pred::NotP0)?) } else { None };
+        self.loops[self.nloop] = (self.n, skip, self.nimm, self.nfloat);
+        self.nloop += 1;
+        Ok(())
+    }
+
+    /// A loop's end: the test, the next turn's values into the carried registers, the branch
+    /// back where the test holds.
+    fn end_loop(&mut self, l: usize, cond: Cond, a: Value, b: Value) -> Result<(), Error> {
+        if self.nloop == 0 {
+            return Err(Error::Block);
+        }
+        self.nloop -= 1;
+        let (start, skip, nimm, nfloat) = self.loops[self.nloop];
+        let (phis, n) = self.phis(l);
+        let test = self.n;
+        let (a, b) = (self.src(a), self.src(b));
+        self.test(cond, a, b)?;
+        let mut regs = [NO; MAX_CARRIED];
+        for (j, &(p, next)) in phis[..n].iter().enumerate() {
+            if let Some(Src { base: Base::V(d), .. }) = self.srcs[p]
+                && next.0 as usize != p
+            {
+                regs[j] = d;
+            }
+        }
+        // The next turn's values, plain (a register's own value out of order copied first).
+        let mut nexts = [Src::at(Base::Imm(0), 1); MAX_CARRIED];
+        let mut pending = [false; MAX_CARRIED];
+        for (j, &(p, next)) in phis[..n].iter().enumerate() {
+            if regs[j] == NO {
+                continue;
+            }
+            let mut s = self.src(next);
+            let ordered = s.swz[..s.n as usize] == IDENTITY[..s.n as usize];
+            let own = matches!(s.base, Base::V(v) if v == regs[j]);
+            if !s.plain() || (own && !ordered) {
+                s = self.copy(s, self.b.nodes[p].1 == Ty::Int)?;
+            }
+            nexts[j] = s;
+            pending[j] = !matches!(s.base, Base::V(v) if v == regs[j]);
+        }
+        // Into the registers, each read by the copies before it is written: a copy whose
+        // register no other copy still to come reads, first; in a cycle, one register's value
+        // copied aside and read from there.
+        let reads = |s: &Src, r: u16| matches!(s.base, Base::V(v) if v == r);
+        let mut records = [None; MAX_CARRIED];
+        for j in (0..n).filter(|&j| regs[j] != NO && !pending[j]) {
+            records[j] = Some(Carried { reg: regs[j], next: regs[j], start, test, back: 0, copies: (self.n, self.n) });
+        }
+        while let Some(first) = (0..n).find(|&j| pending[j]) {
+            let free =
+                (0..n).find(|&j| pending[j] && !(0..n).any(|i| i != j && pending[i] && reads(&nexts[i], regs[j])));
+            let Some(j) = free else {
+                let r = regs[first];
+                let ty = self.b.nodes[phis[first].0].1;
+                let aside = self.copy(Src::at(Base::V(r), ty.regs()), ty == Ty::Int)?;
+                for s in nexts[..n].iter_mut().filter(|s| reads(s, r)) {
+                    s.base = aside.base;
+                }
+                continue;
+            };
+            pending[j] = false;
+            let (p, s, d) = (phis[j].0, nexts[j], regs[j]);
+            let lo = self.n;
+            for c in 0..self.b.nodes[p].1.regs() {
+                self.put(Mods::SKIPINV, d, c, s, c)?;
+            }
+            let next = match s.base {
+                Base::V(v) if s.swz[..s.n as usize] == IDENTITY[..s.n as usize] && self.vregs[v as usize].n == s.n => v,
+                _ => NO,
+            };
+            records[j] = Some(Carried { reg: d, next, start, test, back: 0, copies: (lo, self.n) });
+        }
+        if self.nbranch + 2 > self.branches.len() || self.nspan == self.spans.len() {
+            return Err(Error::Full);
+        }
+        let back = self.branch(Pred::P0)?;
+        self.branches[self.nbranch] = (back, start);
+        self.nbranch += 1;
+        if let Some(s) = skip {
+            self.land(s);
+        }
+        self.spans[self.nspan] = (start, back);
+        self.nspan += 1;
+        for c in records.into_iter().flatten() {
+            if self.ncarried < self.carried.len() {
+                self.carried[self.ncarried] = Carried { back, ..c };
+                self.ncarried += 1;
+            }
+        }
+        // What the loop copied is not there where it ran no turn.
+        (self.nimm, self.nfloat) = (nimm, nfloat);
+        Ok(())
+    }
+
+    /// The next turn's value of `c` computed in its register in the first place, when nothing
+    /// reads a component of the register after that value has written it, up to the copies
+    /// (which then copy the register onto itself), and the value is only in the loop.
+    fn carry_in_place(&mut self, c: Carried) {
+        let (d, v) = (c.reg, c.next);
+        if v == NO || v == d {
+            return;
+        }
+        let (rd, rv) = (self.vregs[d as usize], self.vregs[v as usize]);
+        if rd.fixed.is_some() || rv.fixed.is_some() || (rd.n, rd.size, rd.align) != (rv.n, rv.size, rv.align) {
+            return;
+        }
+        let uses = |m: &MInst, x: u16| m.refs.iter().chain([&m.keeps]).any(|r| r.vreg == x);
+        let Some(f) = (0..self.n).find(|&j| self.insts[j].refs.iter().any(|r| r.vreg == v && r.def)) else {
+            return;
+        };
+        let inner = self.spans[..self.nspan].iter().any(|&(s, b)| s > c.start && s <= f && f <= b);
+        if f < c.start || f >= c.test || inner {
+            return;
+        }
+        if (0..self.n).any(|j| (j < c.start || j > c.back) && uses(&self.insts[j], v)) {
+            return;
+        }
+        let mut written = 0;
+        for m in &self.insts[f..c.copies.0] {
+            let all = m.refs.iter().chain([&m.keeps]);
+            if all.clone().any(|r| r.vreg == d && r.comps & written != 0) {
+                return;
+            }
+            written |= all.filter(|r| r.vreg == v && r.def).fold(0, |w, r| w | r.comps);
+        }
+        for m in &mut self.insts[..self.n] {
+            for r in m.refs.iter_mut().chain([&mut m.keeps]) {
+                if r.vreg == v {
+                    r.vreg = d;
+                }
+            }
+        }
+        // Not to be written in place elsewhere.
+        for p in &mut self.parts[..self.nparts] {
+            if [p.0, p.2].iter().any(|&x| x == v || x == d) {
+                p.0 = NO;
+            }
+        }
     }
 
     /// Component `j` of `src` (plain) into component `k` of `d`: a `mov`, or a constant the
@@ -997,7 +1242,12 @@ impl<'b> Lower<'b> {
             | Node::Abs(_)
             | Node::If(..)
             | Node::Else(_)
-            | Node::EndIf(..) => {
+            | Node::EndIf(..)
+            | Node::Loop(..)
+            | Node::Phi(..)
+            | Node::Carry(..)
+            | Node::EndLoop(..)
+            | Node::After(_) => {
                 unreachable!()
             }
         }
@@ -1046,7 +1296,12 @@ impl<'b> Lower<'b> {
         for m in &mut self.insts[copies.0..copies.1] {
             m.dead = true;
         }
-        let mut first = None;
+        let first =
+            (0..self.n).find(|&j| !self.insts[j].dead && self.insts[j].refs.iter().any(|r| r.vreg == v && r.def));
+        // From the first write on, nothing else may use those registers; in a loop, from its
+        // start (the next turn runs it again after the write).
+        let from =
+            first.map(|f| self.spans[..self.nspan].iter().filter(|s| s.0 <= f && f <= s.1).fold(f, |a, s| a.min(s.0)));
         let mut ok = true;
         for (j, m) in self.insts[..self.n].iter().enumerate() {
             if m.dead {
@@ -1057,12 +1312,7 @@ impl<'b> Lower<'b> {
                 ok = false;
                 break;
             }
-            if first.is_none() && m.refs.iter().any(|r| r.vreg == v && r.def) {
-                first = Some(j);
-                continue;
-            }
-            // After the first write, nothing else may use those registers.
-            if first.is_some() {
+            if Some(j) != first && from.is_some_and(|f| j >= f) {
                 let i = self.realize(m, false);
                 for (k, o) in i.operands().iter().enumerate() {
                     if m.refs[k].vreg == v || o.bank != loc.bank {
@@ -1090,6 +1340,14 @@ impl<'b> Lower<'b> {
     fn dead_code(&mut self) {
         let mut read = [0u8; MAX_VREGS];
         for j in (0..self.n).rev() {
+            // At a loop's branch back, what its body reads is read after: on the next turn.
+            for &(s, _) in self.spans[..self.nspan].iter().filter(|s| s.1 == j) {
+                for m in self.insts[s..=j].iter().filter(|m| !m.dead) {
+                    for r in m.refs.iter().chain([&m.keeps]).filter(|r| r.vreg != NO && !r.def) {
+                        read[r.vreg as usize] |= r.comps;
+                    }
+                }
+            }
             let m = &self.insts[j];
             if m.dead {
                 continue;
@@ -1123,6 +1381,19 @@ impl<'b> Lower<'b> {
                         l.0 = l.0.min(at);
                         l.1 = l.1.max(at);
                     }
+                }
+            }
+        }
+        // A component live into a loop (written before it, read in it) lives to its branch
+        // back: the next turn reads it again. The inner loops first.
+        let mut spans = self.spans;
+        let spans = &mut spans[..self.nspan];
+        spans.sort_unstable_by_key(|s| s.1);
+        for &(s, b) in spans.iter() {
+            let (s, b) = (2 * s as u32, 2 * b as u32);
+            for l in live[..self.nv].iter_mut().flatten() {
+                if l.0 < s && l.1 >= s {
+                    l.1 = l.1.max(b);
                 }
             }
         }
@@ -1196,6 +1467,15 @@ impl<'b> Lower<'b> {
     }
 }
 
+/// −`b`, as a test's second side reads it: a constant's bits (−0.0 as 0.0, a − 0 the same
+/// either way, which the hardware has), else the modifier.
+fn minus(b: Src) -> Src {
+    match b.base {
+        Base::Float(c) => Src { base: Base::Float(c.map(|x| if x << 1 == 0 { 0 } else { x ^ 0x8000_0000 })), ..b },
+        _ => Src { neg: !b.neg, ..b },
+    }
+}
+
 fn dest(vreg: u16, i: u8) -> Spec {
     Spec::Dest { vreg, off: i, mask: 0, comps: 1 << i }
 }
@@ -1217,8 +1497,15 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
         ctl: (Pred::None, None),
         blocks: [(NO, 0, 0, 0); 8],
         nblock: 0,
-        branches: [(0, 0); 16],
+        branches: [(0, 0); 32],
         nbranch: 0,
+        loops: [(0, None, 0, 0); 8],
+        nloop: 0,
+        spans: [(0, 0); 16],
+        nspan: 0,
+        carried: [Carried { reg: NO, next: NO, start: 0, test: 0, back: 0, copies: (0, 0) }; 32],
+        ncarried: 0,
+        needed: [false; MAX_VALUES],
         fused: [false; MAX_VALUES],
         n: 0,
         vregs: [VReg { n: 0, size: 0, align: 1, fixed: None, phys: 0 }; MAX_VREGS],
@@ -1231,20 +1518,39 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
         parts: [(NO, 0, NO, 0, 0); 32],
         nparts: 0,
     };
-    // The values the outputs need.
+    // The values the outputs need; with a loop (which its `Phi`s read), its end, and the next
+    // turn's value of each `Phi` needed.
     let mut needed = [false; MAX_VALUES];
     for &(_, v) in &b.outputs[..b.outs] {
         needed[v.0 as usize] = true;
     }
-    for k in (0..b.len).rev() {
-        if !needed[k] {
-            continue;
+    loop {
+        for k in (0..b.len).rev() {
+            if !needed[k] {
+                continue;
+            }
+            let (args, n) = b.nodes[k].0.args();
+            for v in &args[..n] {
+                needed[v.0 as usize] = true;
+            }
         }
-        let (args, n) = b.nodes[k].0.args();
-        for v in &args[..n] {
-            needed[v.0 as usize] = true;
+        let mut more = false;
+        for k in 0..b.len {
+            let on = match b.nodes[k].0 {
+                Node::Carry(p, _) => needed[p.0 as usize],
+                Node::EndLoop(l, ..) => needed[l.0 as usize],
+                _ => false,
+            };
+            if on && !needed[k] {
+                needed[k] = true;
+                more = true;
+            }
+        }
+        if !more {
+            break;
         }
     }
+    l.needed = needed;
     if b.open != 0 {
         return Err(Error::Block);
     }
@@ -1281,6 +1587,10 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
             l.value(k)?;
         }
     }
+    for k in 0..l.ncarried {
+        let c = l.carried[k];
+        l.carry_in_place(c);
+    }
     let mut copies = [None; crate::ir::MAX_OUTPUTS];
     for (k, &(loc, v)) in b.outputs[..b.outs].iter().enumerate() {
         copies[k] = l.output(loc, v)?;
@@ -1294,7 +1604,9 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
     // that is itself a `vec` comes before it).
     for k in (0..l.nparts).rev() {
         let (d, at, v, s, e) = l.parts[k];
-        if let Some((bank, reg)) = l.vregs[d as usize].fixed {
+        if d != NO
+            && let Some((bank, reg)) = l.vregs[d as usize].fixed
+        {
             l.coalesce(v, Loc { bank, reg: reg + at as u32 }, (s, e));
         }
     }
@@ -1317,7 +1629,7 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
         }
         let mut i = l.realize(m, true);
         if let Some(&(_, to)) = l.branches[..l.nbranch].iter().find(|b| b.0 == j) {
-            i.args[0] = Operand::imm((at[to] - at[j]) as u32);
+            i.args[0] = Operand::imm((at[to] as i32 - at[j] as i32) as u32);
         }
         let w = encode(&i).map_err(|_| Error::Encode(i.op))?;
         p.push(i, w);

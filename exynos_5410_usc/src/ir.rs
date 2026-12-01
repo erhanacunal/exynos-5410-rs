@@ -8,6 +8,8 @@ use crate::Error;
 pub const MAX_VALUES: usize = 256;
 /// The most outputs.
 pub const MAX_OUTPUTS: usize = 16;
+/// The most values a loop carries round.
+pub const MAX_CARRIED: usize = 8;
 
 /// A value's type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +103,19 @@ pub(crate) enum Node {
     /// The end of the blocks that start at the `If` (or its `Else`, which then it names): the
     /// then block's value where it ran, else the else block's (or a value from before).
     EndIf(Value, Value, Value),
+    /// The start of a loop's body, which runs a turn at a time. With a test (`true`), only if
+    /// a − b meets the condition (else no turn).
+    Loop(Cond, Value, Value, bool),
+    /// A value carried round the `Loop`: the initial value on the first turn, then the
+    /// `Carry`'s of the turn before.
+    Phi(Value, Value),
+    /// The value the `Phi` takes on the next turn.
+    Carry(Value, Value),
+    /// The end of the `Loop`'s body: another turn where a − b meets the condition.
+    EndLoop(Value, Cond, Value, Value),
+    /// The `Phi`'s value after the loop: the last turn's `Carry` (the initial value if no turn
+    /// ran).
+    After(Value),
 }
 
 impl Node {
@@ -108,7 +123,11 @@ impl Node {
     pub(crate) fn args(self) -> ([Value; 4], usize) {
         let p = POISON;
         match self {
-            Node::Input(_) | Node::ConstF(_) | Node::ConstI(_) => ([p; 4], 0),
+            Node::Input(_) | Node::ConstF(_) | Node::ConstI(_) | Node::Loop(.., false) => ([p; 4], 0),
+            Node::Loop(_, a, b, true) => ([a, b, p, p], 2),
+            Node::Phi(l, a) | Node::Carry(l, a) => ([l, a, p, p], 2),
+            Node::EndLoop(l, _, a, b) => ([l, a, b, p], 3),
+            Node::After(a) => ([a, p, p, p], 1),
             Node::Swizzle(a, _) | Node::Neg(a) | Node::Abs(a) | Node::Frac(a) | Node::Complex(_, a) => {
                 ([a, p, p, p], 1)
             }
@@ -126,13 +145,14 @@ impl Node {
 ///
 /// A mistake (types that do not fit, too many values) is kept and returned by `compile`;
 /// meanwhile the methods go on giving values, so a program reads straight through.
+#[derive(Clone)]
 pub struct Builder {
     pub(crate) nodes: [(Node, Ty); MAX_VALUES],
     pub(crate) len: usize,
     pub(crate) outputs: [(Loc, Value); MAX_OUTPUTS],
     pub(crate) outs: usize,
     pub(crate) error: Option<Error>,
-    /// Each value's block: its `If` + 1, 0 outside every block.
+    /// Each value's block: its `If` (`Else`, `Loop`) + 1, 0 outside every block.
     pub(crate) scope: [u16; MAX_VALUES],
     /// The block being built.
     pub(crate) open: u16,
@@ -194,15 +214,25 @@ impl Builder {
         }
         // A value of a block only in it and the blocks in it (`end_if` checks its own).
         let (args, n) = node.args();
-        let reads = if let Node::EndIf(..) | Node::Else(_) = node { &args[..0] } else { &args[..n] };
+        let reads = if let Node::EndIf(..) | Node::Else(_) | Node::After(_) = node { &args[..0] } else { &args[..n] };
         if reads.iter().any(|&v| !self.visible(v, self.open)) {
             return self.fail(Error::Block);
         }
         // The same operation on the same values is the same value (constants shared,
-        // `floor` and `fract` of one value computing it once), but one of a block outside it,
-        // and a block's start and end.
+        // `floor` and `fract` of one value computing it once; in a loop, one from before it,
+        // computed once), but one of a block outside it, and a block's or a loop's parts.
         let open = self.open;
-        let fresh = matches!(node, Node::If(..) | Node::Else(_) | Node::EndIf(..));
+        let fresh = matches!(
+            node,
+            Node::If(..)
+                | Node::Else(_)
+                | Node::EndIf(..)
+                | Node::Loop(..)
+                | Node::Phi(..)
+                | Node::Carry(..)
+                | Node::EndLoop(..)
+                | Node::After(_)
+        );
         if !fresh
             && let Some(k) = (0..self.len).find(|&k| self.nodes[k] == (node, ty) && self.visible(Value(k as u16), open))
         {
@@ -537,6 +567,85 @@ impl Builder {
         };
         self.open = self.scope[start.0 as usize];
         self.push(Node::EndIf(opener, then, otherwise), t)
+    }
+
+    /// Starts a loop, whose body (the values made until [`Builder::end_loop`]) runs at least
+    /// once: `init` the values it carries round, `turn` (as many) given their values on each
+    /// turn. Its values may be read only in it (and the blocks and loops in it), and by
+    /// `end_loop`; loops may be in loops and blocks, blocks in loops.
+    pub fn begin_loop(&mut self, init: &[Value], turn: &mut [Value]) {
+        self.open_loop(None, init, turn);
+    }
+
+    /// As [`Builder::begin_loop`], but the loop runs no turn unless `a` − `b` meets `cond` (a
+    /// `while` loop: [`Builder::end_loop`] tests the same on the turn's values).
+    pub fn begin_while(&mut self, cond: Cond, a: Value, b: Value, init: &[Value], turn: &mut [Value]) {
+        self.open_loop(Some((cond, a, b)), init, turn);
+    }
+
+    fn open_loop(&mut self, test: Option<(Cond, Value, Value)>, init: &[Value], turn: &mut [Value]) {
+        turn.fill(POISON);
+        if init.len() > MAX_CARRIED {
+            self.fail(Error::Full);
+            return;
+        }
+        if init.len() != turn.len() || init.iter().any(|&v| self.ty(v).is_none()) {
+            self.fail(Error::Type);
+            return;
+        }
+        let (cond, a, b, tested) = match test {
+            Some((c, a, b)) if self.ty(a) == Some(Ty::Float(1)) && self.ty(b) == Some(Ty::Float(1)) => (c, a, b, true),
+            Some(_) => {
+                self.fail(Error::Type);
+                return;
+            }
+            None => (Cond::Ne, POISON, POISON, false),
+        };
+        let l = self.push(Node::Loop(cond, a, b, tested), Ty::Int);
+        if l == POISON {
+            return;
+        }
+        self.open = l.0 + 1;
+        for (t, &v) in turn.iter_mut().zip(init) {
+            let ty = self.nodes[v.0 as usize].1;
+            *t = self.push(Node::Phi(l, v), ty);
+        }
+    }
+
+    /// Ends the loop: `next` the values carried to the next turn (as `begin_loop`'s `init`, of
+    /// their types), and another turn where `a` − `b` meets `cond` (single floats of the
+    /// loop). `after` (as many) is given the values after the loop: the last turn's `next` (or
+    /// `init`, if no turn ran).
+    pub fn end_loop(&mut self, cond: Cond, a: Value, b: Value, next: &[Value], after: &mut [Value]) {
+        after.fill(POISON);
+        if self.error.is_some() {
+            return;
+        }
+        let l = Value(self.open.wrapping_sub(1));
+        if self.open == 0 || !matches!(self.nodes[l.0 as usize].0, Node::Loop(..)) {
+            self.fail(Error::Block);
+            return;
+        }
+        let first = l.0 as usize + 1;
+        let phis = (first..self.len).take_while(|&k| matches!(self.nodes[k].0, Node::Phi(m, _) if m == l)).count();
+        let (fa, fb) = (self.ty(a) == Some(Ty::Float(1)), self.ty(b) == Some(Ty::Float(1)));
+        if next.len() != phis
+            || after.len() != phis
+            || !fa
+            || !fb
+            || next.iter().enumerate().any(|(j, &v)| self.ty(v) != Some(self.nodes[first + j].1))
+        {
+            self.fail(Error::Type);
+            return;
+        }
+        for (j, &v) in next.iter().enumerate() {
+            self.push(Node::Carry(Value((first + j) as u16), v), Ty::Int);
+        }
+        self.push(Node::EndLoop(l, cond, a, b), Ty::Int);
+        self.open = self.scope[l.0 as usize];
+        for (j, x) in after.iter_mut().enumerate() {
+            *x = self.push(Node::After(Value((first + j) as u16)), self.nodes[first + j].1);
+        }
     }
 
     /// 1.0 where `a` < `b`, else 0.0 (single floats).

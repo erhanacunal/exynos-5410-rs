@@ -244,10 +244,16 @@ GPUs took teams years). Phases, each a stopping point:
       `vmad` rounds the product, then the sum. So folding takes a product only off a tie,
       folds `mad`, and a product read once by a sum becomes a `vmad`. 131 of 131 probes,
       every scene pixel exact.
-   6. Next: loops with a branch back (a count or a test, values carried round), when a
-      program needs one that unrolling does not fit in 128 instructions. Smaller: `vdp` (measure what it sums), the
-      two-source instructions' second source width for temporaries, folding `mad` if the GPU
-      rounds it twice.
+   6. Done: loops with a branch back (`begin_loop`, `begin_while`, `end_loop`; text `while`,
+      `for i in 0..n`, `for` beyond 64 turns): values carried round in registers (the next
+      turn's computed in place where it can be, else copied as a parallel move), the live
+      ranges into a loop to its branch back, a loop's constant compared loaded before it,
+      negated hardware constants read as `-cN`. Measured: 140 of 140 probes, the branch scenes
+      with a loop of 1 to 16 turns pixel by pixel, 45 scene checks pixel exact.
+   7. Next: a single float in one register, not a pair (a loop's counters and sums take a
+      pair each, so probes run out of r0..r7 at four carried values); constants loaded in a
+      loop moved before it (only the end test's are); `vdp` where its next registers are
+      known finite.
 
 ## Open items, smaller
 

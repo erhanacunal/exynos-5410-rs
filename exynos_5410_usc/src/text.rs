@@ -26,14 +26,18 @@
 //! - **Assignments**: `name = expr;` to a bound name (not, in an `if` block, one from outside
 //!   it).
 //! - **Loops**: `for i in 0..4 { statements }`, unrolled: the statements once for each `i`
-//!   (a float constant), at most 64 times; assignments carry from one to the next. Comparisons `<` `<=` `==` `!=`
-//!   `>=` `>` of single floats.
+//!   (a float constant); assignments carry from one to the next. More than 64 turns, or a
+//!   bound that is not a literal (`for i in 0..n`), make a loop that branches back: `i` a float
+//!   counted from the first bound while below the second. `while a < b { statements }` too:
+//!   the comparison tested before each turn. A loop's assignments to names from before it
+//!   carry round it (at most 8 names, a `for`'s counter one of them) and out of it.
+//! - **Comparisons**: `<` `<=` `==` `!=` `>=` `>` of single floats.
 //! - `//` comments to the end of the line.
 
 use exynos_5410_usse::{Bank, Cond};
 
 use crate::Error;
-use crate::ir::{Builder, Loc, Ty, Value};
+use crate::ir::{Builder, Loc, MAX_CARRIED, Ty, Value};
 
 /// The most names bound at once.
 const MAX_NAMES: usize = 64;
@@ -72,6 +76,25 @@ struct Parser<'s> {
 }
 
 type R<T> = Result<T, Error>;
+
+/// How a loop that branches back is tested.
+#[derive(Clone, Copy)]
+enum Test<'s> {
+    /// `while`: the comparison at this byte, before each turn.
+    While(usize),
+    /// `for name in from..`: the bound's expression at this byte, or a literal bound (more turns
+    /// than are unrolled).
+    For(&'s str, u32, Bound),
+}
+
+#[derive(Clone, Copy)]
+enum Bound {
+    Text(usize),
+    Count(u32),
+}
+
+/// What a carried value is: a name's (its index), or the counter's.
+const COUNTER: usize = usize::MAX;
 type Unary = fn(&mut Builder, Value) -> Value;
 type Binary = fn(&mut Builder, Value, Value) -> Value;
 type Ternary = fn(&mut Builder, Value, Value, Value) -> Value;
@@ -162,6 +185,7 @@ impl<'s> Parser<'s> {
                 self.bind(name, v)
             }
             Some("for") => self.repeat(),
+            Some("while") => self.while_loop(),
             Some(name) if self.names[..self.n].iter().any(|(n, _)| *n == name) && self.eat("=") => {
                 let k = self.names[..self.n].iter().rposition(|(n, _)| *n == name).unwrap_or(0);
                 if k < self.fence {
@@ -413,7 +437,7 @@ impl<'s> Parser<'s> {
     fn at_statement(&mut self) -> bool {
         let at = self.at;
         let r = match self.ident() {
-            Some("let" | "for") => true,
+            Some("let" | "for" | "while") => true,
             Some(_) => self.eat("="),
             None => false,
         };
@@ -474,22 +498,35 @@ impl<'s> Parser<'s> {
     }
 
     /// `for i in a..b { … }`, after the `for`: the statements once for each i from a up to b
-    /// (unrolled; `i` a float constant), at most 64 times. Its names go with each turn;
-    /// assignments to the names from before it stay.
+    /// (unrolled; `i` a float constant), up to 64 times; else a loop that branches back. Its
+    /// names go with each turn; assignments to the names from before it stay.
     fn repeat(&mut self) -> R<()> {
         let at = self.at;
         let name = self.ident().ok_or(Error::Syntax(at as u32))?;
         self.expect("in")?;
         let from = self.count()?;
         self.expect("..")?;
+        self.space();
+        let bound = self.at;
+        if !self.src.get(self.at).is_some_and(u8::is_ascii_digit) {
+            // A bound computed: read again by `build_loop`.
+            self.expr()?;
+            self.expect("{")?;
+            let body = self.at;
+            self.skip_block()?;
+            return self.branching(Test::For(name, from, Bound::Text(bound)), body);
+        }
         let to = self.count()?;
-        if to < from || to - from > 64 {
+        if to < from {
             return Err(Error::Syntax(at as u32));
         }
         self.expect("{")?;
         let body = self.at;
         self.skip_block()?;
         let end = self.at;
+        if to - from > 64 {
+            return self.branching(Test::For(name, from, Bound::Count(to)), body);
+        }
         for k in from..to {
             let names = self.n;
             let i = self.b.float(&[k as f32]);
@@ -502,6 +539,121 @@ impl<'s> Parser<'s> {
         }
         self.at = end;
         Ok(())
+    }
+
+    /// `while a < b { … }`, after the `while`.
+    fn while_loop(&mut self) -> R<()> {
+        let at = self.at;
+        self.comparison()?;
+        self.expect("{")?;
+        let body = self.at;
+        self.skip_block()?;
+        self.branching(Test::While(at), body)
+    }
+
+    /// A loop that branches back, its body at `body` (after the `{`; the parser after its
+    /// `}`). The names from before it that its body assigns are carried round it: which they
+    /// are, the body built tells; built again, carrying them, until it assigns no others.
+    fn branching(&mut self, test: Test<'s>, body: usize) -> R<()> {
+        let end = self.at;
+        let mut carried = [false; MAX_NAMES];
+        loop {
+            let saved = (self.b.clone(), self.names, self.n);
+            let assigned = self.build_loop(test, body, &carried)?;
+            if assigned.iter().zip(&carried).all(|(a, c)| !a || *c) {
+                break;
+            }
+            (self.b, self.names, self.n) = saved;
+            for (c, a) in carried.iter_mut().zip(assigned) {
+                *c |= a;
+            }
+        }
+        self.at = end;
+        Ok(())
+    }
+
+    /// The loop, carrying the names marked `carried` (and a `for`'s counter); which of the
+    /// names from before it its body assigns.
+    fn build_loop(&mut self, test: Test<'s>, body: usize, carried: &[bool; MAX_NAMES]) -> R<[bool; MAX_NAMES]> {
+        let outer = self.n;
+        let mut init = [Value(0); MAX_CARRIED];
+        let mut which = [0; MAX_CARRIED];
+        let mut m = 0;
+        // The test before the first turn, and a `for`'s bound.
+        let (first, bound) = match test {
+            Test::While(at) => {
+                self.at = at;
+                (Some(self.comparison()?), None)
+            }
+            Test::For(_, _, Bound::Count(to)) => (None, Some(self.b.float(&[to as f32]))),
+            Test::For(_, from, Bound::Text(at)) => {
+                self.at = at;
+                let to = self.expr()?;
+                let from = self.b.float(&[from as f32]);
+                (Some((Cond::Lt, from, to)), Some(to))
+            }
+        };
+        if let Test::For(_, from, _) = test {
+            init[0] = self.b.float(&[from as f32]);
+            which[0] = COUNTER;
+            m = 1;
+        }
+        for k in (0..outer).filter(|&k| carried[k]) {
+            if m == MAX_CARRIED {
+                return Err(Error::Full);
+            }
+            (init[m], which[m]) = (self.names[k].1, k);
+            m += 1;
+        }
+        let mut turn = [Value(0); MAX_CARRIED];
+        match first {
+            Some((cond, a, b)) => self.b.begin_while(cond, a, b, &init[..m], &mut turn[..m]),
+            None => self.b.begin_loop(&init[..m], &mut turn[..m]),
+        }
+        for j in 0..m {
+            if which[j] != COUNTER {
+                self.names[which[j]].1 = turn[j];
+            }
+        }
+        if let Test::For(name, ..) = test {
+            self.bind(name, turn[0])?;
+        }
+        let start = self.names;
+        self.at = body;
+        while !self.eat("}") {
+            self.statement()?;
+        }
+        self.n = outer;
+        let mut assigned = [false; MAX_NAMES];
+        for k in 0..outer {
+            assigned[k] = self.names[k].1 != start[k].1;
+        }
+        let mut next = [Value(0); MAX_CARRIED];
+        for j in 0..m {
+            next[j] = if which[j] == COUNTER {
+                let one = self.b.float(&[1.0]);
+                self.b.add(turn[0], one)
+            } else {
+                self.names[which[j]].1
+            };
+        }
+        // The test after each turn, on the next turn's values.
+        let (cond, a, b) = match (test, bound) {
+            (Test::While(at), _) => {
+                self.at = at;
+                self.comparison()?
+            }
+            (_, Some(to)) => (Cond::Lt, next[0], to),
+            _ => unreachable!(),
+        };
+        let mut after = [Value(0); MAX_CARRIED];
+        self.b.end_loop(cond, a, b, &next[..m], &mut after[..m]);
+        for j in 0..m {
+            if which[j] != COUNTER {
+                self.names[which[j]].1 = after[j];
+            }
+        }
+        Ok(assigned)
     }
 
     /// `if a < b { … } else e`, after the `if`. With `else { … }` or `else if`, an else block;

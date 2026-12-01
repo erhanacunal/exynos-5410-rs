@@ -150,3 +150,98 @@ fn else_blocks_and_loops() {
         Some(Error::Syntax(41))
     );
 }
+
+/// `while` and long `for` loops: the names assigned carried round, the rest read as they are.
+#[test]
+fn branching_loops() {
+    // while x < 100 { x = x * 2; n = n + 1 }
+    let mut b = Builder::new();
+    let z = b.primary(0, Ty::Float(1));
+    let one = b.float(&[1.0]);
+    let x = b.add(z, one);
+    let hundred = b.float(&[100.0]);
+    let two = b.float(&[2.0]);
+    let mut t = [z; 2];
+    b.begin_while(Cond::Lt, x, hundred, &[x, z], &mut t);
+    let x2 = b.mul(t[0], two);
+    let n2 = b.add(t[1], one);
+    let mut a = [z; 2];
+    b.end_loop(Cond::Lt, x2, hundred, &[x2, n2], &mut a);
+    let o = b.add(a[1], a[0]);
+    b.output(Loc::pa(0), o);
+    same(
+        "let z = pa0: float;
+         let x = z + 1.0;
+         let n = z;
+         let two = 2.0;             // read in it, not carried
+         while x < 100.0 {
+             x = x * two;
+             n = n + 1.0;
+         }
+         pa0 = n + x;",
+        &b,
+    );
+    // for i in 0..100 (more than are unrolled): no test before it.
+    let mut b = Builder::new();
+    let s = b.primary(0, Ty::Float(1));
+    let bound = b.float(&[100.0]);
+    let zero = b.float(&[0.0]);
+    let mut t = [s; 2];
+    b.begin_loop(&[zero, s], &mut t);
+    let s2 = b.add(t[1], t[0]);
+    let one = b.float(&[1.0]);
+    let i2 = b.add(t[0], one);
+    let mut a = [s; 2];
+    b.end_loop(Cond::Lt, i2, bound, &[i2, s2], &mut a);
+    b.output(Loc::pa(0), a[1]);
+    same("let s = pa0: float; for i in 0..100 { s = s + i; } pa0 = s;", &b);
+    // A bound computed: tested before the first turn too.
+    let mut b = Builder::new();
+    let s = b.primary(0, Ty::Float(1));
+    let n = b.primary(1, Ty::Float(1));
+    let zero = b.float(&[0.0]);
+    let mut t = [s; 2];
+    b.begin_while(Cond::Lt, zero, n, &[zero, s], &mut t);
+    let s2 = b.add(t[1], t[0]);
+    let one = b.float(&[1.0]);
+    let i2 = b.add(t[0], one);
+    let mut a = [s; 2];
+    b.end_loop(Cond::Lt, i2, n, &[i2, s2], &mut a);
+    b.output(Loc::pa(0), a[1]);
+    same("let s = pa0: float; let n = pa1: float; for i in 0..n { s = s + i; } pa0 = s;", &b);
+}
+
+/// A name assigned another's value from the turn's start (`t = s` before `s` changes) is
+/// carried too, which only building the body carrying `s` shows; too many carried names.
+#[test]
+fn carried_names() {
+    let mut b = Builder::new();
+    let z = b.primary(0, Ty::Float(1));
+    let one = b.float(&[1.0]);
+    let s = b.add(z, one);
+    let four = b.float(&[4.0]);
+    let mut t = [z; 2];
+    b.begin_while(Cond::Lt, s, four, &[z, s], &mut t);
+    let s2 = b.add(t[1], one);
+    let mut a = [z; 2];
+    b.end_loop(Cond::Lt, s2, four, &[t[1], s2], &mut a);
+    b.output(Loc::pa(0), a[0]);
+    same(
+        "let z = pa0: float;
+         let t = z;
+         let s = z + 1.0;
+         while s < 4.0 { t = s; s = s + 1.0; }
+         pa0 = t;",
+        &b,
+    );
+    let mut src = String::from("let z = pa0: float;");
+    for k in 0..9 {
+        src += &format!("let a{k} = z;");
+    }
+    src += "while z < 1.0 {";
+    for k in 0..9 {
+        src += &format!("a{k} = a{k} + 1.0;");
+    }
+    src += "} pa0 = a0;";
+    assert_eq!(parse(&src).err(), Some(Error::Full));
+}

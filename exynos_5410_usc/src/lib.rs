@@ -25,7 +25,8 @@
 //! before the program's end, and gives the hardware the temporaries it uses
 //! ([`Program::temps`]). Values are floats (one to four, a register each) or 32-bit integers;
 //! inputs are read in place (primary and secondary attributes), outputs written in place.
-//! Blocks ([`Builder::begin_if`]) branch over their code where their test fails.
+//! Blocks ([`Builder::begin_if`]) branch over their code where their test fails; loops
+//! ([`Builder::begin_loop`]) branch back to their start while their test holds.
 //!
 //! Programs may also be written as text ([`parse`]: the [`text`] module's syntax).
 //!
@@ -45,7 +46,7 @@ use core::fmt;
 use exynos_5410_usse::{Inst, Op};
 
 pub use exynos_5410_usse::Cond;
-pub use ir::{Builder, Loc, MAX_OUTPUTS, MAX_VALUES, Ty, Value};
+pub use ir::{Builder, Loc, MAX_CARRIED, MAX_OUTPUTS, MAX_VALUES, Ty, Value};
 pub use text::parse;
 
 /// The most instructions a program has.
@@ -66,8 +67,8 @@ pub enum Error {
     Encode(Op),
     /// More temporaries than there are.
     Registers,
-    /// A block's value used outside it (but through [`Builder::end_if`]), a block in a block,
-    /// or an `end_if` without a `begin_if`.
+    /// A block's or a loop's value used outside it (but through [`Builder::end_if`],
+    /// [`Builder::end_loop`]), or an end without its start.
     Block,
     /// Text [`parse`] does not take, at this byte.
     Syntax(u32),

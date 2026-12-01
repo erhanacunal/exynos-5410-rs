@@ -304,8 +304,7 @@ p0 mov.skipinv o1, pa3
     b.output(Loc::o(0), s);
     listing(
         &compile(&b),
-        "limm.skipinv r0, #0xbf000000
-vadd.skipinv.tlt _, p0, pa0, r0.xxxx
+        "vadd.skipinv.tlt _, p0, pa0, -c12.xxxx
 mov.skipinv o0, c0
 p0 mov.skipinv o0, c2
 ",
@@ -419,4 +418,117 @@ fn folding() {
         &compile(&b),
         "limm.skipinv r0, #0x3f800800\nvmul.skipinv o0.x, r0.xxxx, r0.xxxx\nlimm.skipinv o1, #0x40900000\n",
     );
+}
+
+/// A `while` loop: the test before it (a branch past it where it fails), the carried values'
+/// registers, the body, the test again and the branch back. Carried values that trade places
+/// (x, y = y, x): one copied aside, the rest in order.
+#[test]
+fn while_loop() {
+    let mut b = Builder::new();
+    let x = b.primary(0, Ty::Float(1));
+    let y = b.primary(1, Ty::Float(1));
+    let n = b.primary(2, Ty::Float(1));
+    let one = b.float(&[1.0]);
+    let mut t = [x; 3];
+    b.begin_while(Cond::Gt, n, one, &[x, y, n], &mut t);
+    let m = b.sub(t[2], one);
+    let mut a = [x; 3];
+    b.end_loop(Cond::Gt, m, one, &[t[1], t[0], m], &mut a);
+    let o = b.sub(a[0], a[1]);
+    b.output(Loc::o(0), o);
+    listing(
+        &compile(&b),
+        "vadd.skipinv.tgt _, p0, pa2, -c2.xxxx
+mov.skipinv r0, pa0
+mov.skipinv r2, pa1
+mov.skipinv r4, pa2
+!p0 br #7
+vadd.skipinv r4.x, -c1.yyyy, r4.xxxx
+vadd.skipinv.tgt _, p0, r4, -c2.xxxx
+mov.skipinv r6, r0
+mov.skipinv r0, r2
+mov.skipinv r2, r6
+p0 br #-5
+vadd.skipinv o0.x, -r2.xxxx, r0.xxxx
+",
+    );
+}
+
+/// A loop that runs at least once: the next turn's values computed in the carried registers
+/// (here the output's), the end's constant loaded before the loop.
+#[test]
+fn loop_in_place() {
+    let mut b = Builder::new();
+    let c = b.primary(0, Ty::Float(4));
+    let k = b.int(0);
+    let i = b.float(&[0.0]);
+    let mut t = [c; 3];
+    b.begin_loop(&[c, k, i], &mut t);
+    let h = b.float(&[0.5]);
+    let v = b.mul(t[0], h);
+    let one = b.int(1);
+    let k2 = b.add16(t[1], one);
+    let onef = b.float(&[1.0]);
+    let i2 = b.add(t[2], onef);
+    let hundred = b.float(&[100.0]);
+    let mut a = [c; 3];
+    b.end_loop(Cond::Lt, i2, hundred, &[v, k2, i2], &mut a);
+    b.output(Loc::o(0), a[0]);
+    b.output(Loc::o(4), a[1]);
+    listing(
+        &compile(&b),
+        "limm.skipinv r0, #0xc2c80000
+mov.skipinv o0, pa0
+mov.skipinv o1, pa1
+mov.skipinv o2, pa2
+mov.skipinv o3, pa3
+limm.skipinv r1, #0
+mov.skipinv r2, c0
+vmul.skipinv o0, o0, c12.xxxx
+vmul.skipinv o2, o2, c12.xxxx
+iaddu16.skipinv r1, r1, #1
+vadd.skipinv r2.x, r2.xxxx, c1.yyyy
+vadd.skipinv.tlt _, p0, r2, r0.xxxx
+p0 br #-5
+mov.skipinv o4, r1
+",
+    );
+}
+
+/// A loop's mistakes: its values outside it, an end without a start, types that differ.
+#[test]
+fn loop_errors() {
+    let mut b = Builder::new();
+    let x = b.primary(0, Ty::Float(1));
+    let mut t = [x];
+    b.begin_loop(&[x], &mut t);
+    let y = b.add(t[0], x);
+    let mut a = [x];
+    b.end_loop(Cond::Lt, y, x, &[y], &mut a);
+    let z = b.add(y, a[0]);
+    b.output(Loc::o(0), z);
+    assert_eq!(b.compile().err(), Some(Error::Block));
+
+    let mut b = Builder::new();
+    let x = b.primary(0, Ty::Float(1));
+    let mut a = [x];
+    b.end_loop(Cond::Lt, x, x, &[x], &mut a);
+    assert_eq!(b.error(), Some(Error::Block));
+
+    let mut b = Builder::new();
+    let x = b.primary(0, Ty::Float(1));
+    let k = b.int(1);
+    let mut t = [x];
+    b.begin_loop(&[x], &mut t);
+    let mut a = [x];
+    b.end_loop(Cond::Lt, t[0], x, &[k], &mut a);
+    assert_eq!(b.error(), Some(Error::Type));
+    // An `end_if` for a loop.
+    let mut b = Builder::new();
+    let x = b.primary(0, Ty::Float(1));
+    let mut t = [x];
+    b.begin_loop(&[x], &mut t);
+    b.end_if(x, x);
+    assert_eq!(b.error(), Some(Error::Block));
 }

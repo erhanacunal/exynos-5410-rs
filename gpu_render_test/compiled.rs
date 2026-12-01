@@ -395,6 +395,129 @@ const PROBES: &[Probe] = &[
         },
     },
     Probe {
+        name: "usc text: a loop of 100 turns, branching back (s = 1 + 0.5 × 100: 51)",
+        build: |b| {
+            *b = parse(
+                "let s = pa0: float + 1.0;
+                 for i in 0..100 { s = s + 0.5; }
+                 pa0 = s;",
+            );
+            51.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: while x < 100, x doubled from 1 (7 turns: 7 × 1000 + 128)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let x = z + 1.0;
+                 let n = z;
+                 while x < 100.0 { x = x * 2.0; n = n + 1.0; }
+                 pa0 = n * 1000.0 + x;",
+            );
+            7128.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: a while loop that runs no turn (x 200: 200)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let x = z + 200.0;
+                 let n = z;
+                 while x < 100.0 { x = x * 2.0; n = n + 1.0; }
+                 pa0 = n * 1000.0 + x;",
+            );
+            200.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: a loop in a loop (3 × 4 turns: 12)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let s = z;
+                 let i = z + 3.0;              // counted down, to 0 (c0)
+                 while i > 0.0 {
+                     let j = z + 4.0;
+                     while j > 0.0 { s = s + 1.0; j = j - 1.0; }
+                     i = i - 1.0;
+                 }
+                 pa0 = s;",
+            );
+            12.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: values carried in order (a, b = a + b, a three times from 1, 2: 74)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let a = z + 1.0;
+                 let b = z + 2.0;
+                 let n = z + 3.0;              // counted down, to 0 (c0)
+                 while n > 0.0 { let t = a; a = b + a; b = t; n = n - 1.0; }
+                 pa0 = a * 10.0 + b;",
+            );
+            74.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: values trading places (a, b = b, a three times from 1, 2: 21)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let a = z + 1.0;
+                 let b = z + 2.0;
+                 let n = z + 3.0;              // counted down, to 0 (c0)
+                 while n > 0.0 { let t = a; a = b; b = t; n = n - 1.0; }
+                 pa0 = a * 10.0 + b;",
+            );
+            21.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: a vec2 carried (1, 2 doubled three times: 8 + 16 × 100)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let p = vec(z + 1.0, z + 2.0);
+                 let n = z + 3.0;              // counted down, to 0 (c0)
+                 while n > 0.0 { p = p * 2.0; n = n - 1.0; }
+                 pa0 = p.x + p.y * 100.0;",
+            );
+            1608.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: for i in 0..n, n computed (5: 0 + 1 + 2 + 3 + 4)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let s = z;
+                 for i in 0..z + 5.0 { s = s + i; }
+                 pa0 = s;",
+            );
+            10.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: a block in a loop (i from 6 down: > 3 + 1, else + 10: 33)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let s = z;
+                 let i = z + 6.0;
+                 while i > 0.0 {
+                     s = if i > 3.0 { s + 1.0 } else (s + 10.0);
+                     i = i - 1.0;
+                 }
+                 pa0 = s;",
+            );
+            33.0f32.to_bits()
+        },
+    },
+    Probe {
         name: "usc: less than a constant (0.375 < 0.5: 1.0, 0.75 < 0.5: 0.0), summed",
         build: |b| {
             let (x, y) = (f(b, &[0.375]), f(b, &[0.75]));
@@ -424,11 +547,33 @@ fn colour() -> Program {
 /// (pa0..pa3), packed over pa0.
 /// The predicate scene's program, by a block: white (0xffffffff) where red − blue meets `cond`,
 /// else black (`sgx_render`'s `PREDICATE_BRANCH_CORE` after its test).
+///
+/// And a loop whose turns differ from pixel to pixel: n, the turns of x = 16 × red taken down
+/// by 1 while above 0 (1 to 16 across the Gouraud triangle), against ceil(x) (at least 1)
+/// worked out without it; the test is on red − blue + 4 (n − ceil(x)), which is red − blue
+/// where the loop counted right, and 4 off (the other colour, nearly everywhere) where not.
 fn branch(cond: Cond) -> Program {
     let mut b = Builder::new();
     let (r, bl) = (b.primary(0, Ty::Float(1)), b.primary(2, Ty::Float(1)));
+    let (zero, one, four, sixteen) = (b.float(&[0.0]), b.float(&[1.0]), b.float(&[4.0]), b.float(&[16.0]));
+    let x = b.mul(r, sixteen);
+    let mut turn = [x; 2];
+    b.begin_loop(&[x, zero], &mut turn);
+    let x1 = b.sub(turn[0], one);
+    let n1 = b.add(turn[1], one);
+    let mut after = [x; 2];
+    b.end_loop(Cond::Gt, x1, zero, &[x1, n1], &mut after);
+    // ceil(x) = floor(x) + (1 where fract(x) > 0), at least 1.
+    let f = b.fract(x);
+    let fl = b.sub(x, f);
+    let up = b.select(Cond::Gt, f, zero, one, zero);
+    let c = b.add(fl, up);
+    let c = b.max(c, one);
+    let e = b.sub(after[1], c);
+    let d = b.sub(r, bl);
+    let t = b.mad(e, four, d);
     let black = b.int(0);
-    b.begin_if(cond, r, bl);
+    b.begin_if(cond, t, zero);
     let white = b.int(0xffff_ffff);
     let v = b.end_if(white, black);
     b.output(Loc::pa(0), v);

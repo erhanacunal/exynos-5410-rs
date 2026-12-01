@@ -390,6 +390,10 @@ From `gpu_render_test`'s probes 71–89 (constants into registers, the result re
   first, `vmad`'s second and third. Useful pairs: c0 (0, 0), c1 (0, 1), c2 (1, 0), c3 (1, 1),
   c4..c11 the powers of two 2..2^15, c12..c19 ½..2^-16, c20 (e, 1/e), c21 (√2, 1/√2), c22 (π,
   π/2), c31 (0.5, 1.0); 50..55 reserved.
+  Read negated (`-cN`, the source's negate modifier) where a constant is not in the table but
+  its negation is: `vadd r4.x, -c1.yyyy, r4.xxxx` takes 1 (the first slot), `vadd.tgt _, p0,
+  r0, -c2.xxxx` tests against 1 (the second): probes 133–138 and the branch scenes' loops
+  (the compiler's −1, −0.5, −8 no longer loaded).
 - **A vector source's width.** The two-source instructions' first source reads four
   registers from its number (`vadd r4, r0.zwzw, r6` reads r2, r3), as a dual-issue unified
   store source does. `vmad`'s sources read z and w as 0, in each slot (`vmad r4, r0.wwww, r0,

@@ -1085,3 +1085,40 @@ checked against libusc first; 52 came out as first expected, the other two are `
   exact; `fsubflr` 3.0, 0.5 to 3.0 (a − floor(b)); `frsq` 0.5 to 0x3fb504f1 (√2 is
   0x3fb504f3), `flog` 2.0 to 0x3f800002. `vdp4` of i0 with itself 14.25, with the second
   negated (GPI1's negate) −14.25; `vdp3` 14 (w left out); `vmul3`'s y 4.0.
+
+## Perspective and culling (G3)
+
+A vertex program of our own in the place of the mesh kind's (`sgx_render::VertexProgram`:
+`phas`, a core, the clear's `emitvertex`/end; `Mesh::vertex`, `OwnVertex`, its uniforms
+loaded by the vertex secondary update as the 2D transform's are). `gpu_render_test`'s cube
+(`cube.rs`) compiles one on the host from text:
+
+    let v = pa0: vec3;
+    o0 = sa12: vec4 + sa0: vec4 * v.x + sa4: vec4 * v.y + sa8: vec4 * v.z;
+    o4 = unpack(pa3: int);
+
+a 4 × 4 matrix, its columns in sa0..sa15, to clip space in o0..o3 (6 `vmad`s, 4
+temporaries), the colour to o4..o7. Nothing else changes: the output selects stay the clear's
+0x08001800 (8 words: the position, 4, and the colour), MTE control 0x88000 with the viewport
+over the whole screen. 16 uniforms in the vertex secondaries needed nothing in the primitive
+block's DMS word (`dms_word5` takes the temporaries only).
+
+Measured, one run: the cube (8 corners, 12 triangles, 36 indices; scaled 0.8, turned, 5 in
+front of the eye, a 90 degree vertical field of view, depths 1 to 10, so w from 3.6 to 6.4),
+against a reference that puts each corner through the same matrix in the same order of
+roundings, divides by w and applies the viewport:
+
+- **The MTE divides by w** and the depth it interpolates is z/w through the viewport's range,
+  linear on screen: with the depth test (`LESS`, no culling), 141 485 of 141 485 cube pixels
+  right, the rest the source's.
+- **The iterators are perspective correct**: the colour the GPU writes is each corner's
+  weight on screen over its w, normalised (worst channel error 1). Linear on screen, the
+  same pixels would be right in 3250 of 141 485 (error up to 29): the check tells them apart.
+  Nothing asks for it: the 0x0fc0a00f iterator does it whenever w differs.
+- **Culling** (MTE control's low bits, `ValidateState`'s 0x88001 and 0x88002): drawn without
+  the depth test, 1 drops the triangles whose corners go clockwise on the screen (the cube's
+  back faces, wound counterclockwise from outside with y up: GL's default), 2 those going
+  counterclockwise; each image pixel exact against the faces it keeps (149 796 and 149 375
+  pixels, worst error 1), and wrong against the other (4 pixels right). `sgx_render::Cull`.
+
+Every older scene and the 161 probes still right in the same run.

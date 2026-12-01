@@ -154,7 +154,31 @@ GPUs took teams years). Phases, each a stopping point:
   frames a second, never a render into the buffer on screen (README). Two frames in flight
   (render details a render, `sgx_mem::Arena` a frame): 223.7 frames a second against 206.9
   unshown, 201.5 against 178.8 with the grid 16 times; shown triple buffered at 59.9 (README).
-- **G3: a usable 3D path.** Only if G2 succeeds.
+- **G3: a usable 3D path.** G2 succeeded. What a 3D application needs on top of it, in steps,
+  each measured against a reference on the phone (`gpu_render_test`):
+  1. Done: perspective and culling. A vertex program of our own (`VertexProgram`,
+     `Mesh::vertex`: a compiled core, its uniforms in the vertex secondaries), a 4 × 4 matrix
+     to clip space: the MTE divides by w, the iterators are perspective correct, MTE control
+     bit 0 culls the clockwise on screen, bit 1 the counterclockwise; the cube pixel exact
+     (README, [gpu-render.md](gpu-render.md#perspective-and-culling-g3)).
+  2. Next: vertex layouts of our own: more attributes than x, y, z, colour, u, v (a normal),
+     the vertex PDS program's DMA made from a layout (`PDSGenerateVertexShaderProgram`, several
+     elements and streams), the primaries a vertex program has from it. Measured with a lit
+     cube (a normal per face, the light in the uniforms).
+  3. Varyings and pixel programs of our own: a pair of compiled programs linked as GLES2's
+     `LinkVertexFragmentPrograms` does (the output selects, the texture coordinate selects and
+     their precision, the FPU iterators from a list of varyings: dimensions, float or packed),
+     pixel uniforms and textures (TAG states in the secondaries) given per draw, instead of
+     the fixed kinds of `Programs`.
+  4. Clipping: triangles through the near plane (w ≤ 0) and past the guard band, what the MTE
+     does with them (GLES's clip planes, the microkernel's clipper workaround programs).
+  5. Blending (`glBlendFunc`: the TSP's or the pixel program's), as GLES2 sets it; alpha over a
+     3D scene for the UI.
+  6. Textures: other formats (RGB565, RGBA8888), the twiddled layout, filtering and wrap
+     modes, mipmaps (`asSGXPixelFormat`, `SetupTextureState` in `libGLESv2`).
+  7. A small API over it (a frame of draws: program, layout, buffers, uniforms, textures,
+     state) and an application of its own: a turning lit, textured cube shown at the vertical
+     sync.
 
 **Our own shader compiler**, in steps, each usable on its own:
 

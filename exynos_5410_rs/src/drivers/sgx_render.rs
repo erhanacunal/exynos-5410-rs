@@ -61,6 +61,9 @@ pub enum Error {
     Indices,
     /// A probe's code does not assemble, is too long, or there are more than [`MAX_PROBES`].
     Probe,
+    /// A vertex program of our own longer than [`VERTEX_INSTRUCTIONS`], or with more
+    /// uniforms than [`MAX_UNIFORMS`], or on a mesh that also has a [`Mesh::transform`].
+    Vertex,
 }
 
 impl From<sgx_mem::Error> for Error {
@@ -1190,9 +1193,10 @@ fn mte_state(mesh: &Mesh, pds: &[u32; 3]) -> ([u32; 16], u32) {
     }
     let (outputs, texcoords) = selects(mesh);
     body[n] = outputs;
-    // MTE control: the clear's 0x10000 (positions in pixels), or a draw's 0x88000 without
-    // culling (ValidateState; 0x88001 and 0x88002 cull one winding or the other).
-    body[n + 1] = if mesh.viewport.is_some() { 0x8_8000 } else { 0x1_0000 };
+    // MTE control: the clear's 0x10000 (positions in pixels), or a draw's 0x88000, with the
+    // cull mode in its low bits (ValidateState; 0x88001 and 0x88002 cull one winding or the
+    // other).
+    body[n + 1] = if mesh.viewport.is_some() { 0x8_8000 | mesh.cull as u32 } else { 0x1_0000 };
     body[n + 2] = texcoords; // texture coordinate selects
     body[n + 3] = 0; // their precision
     n += 4;
@@ -1218,6 +1222,8 @@ impl Triangle {
             texture: self.texture,
             modulate: self.modulate,
             own: self.own,
+            vertex: None,
+            cull: Cull::None,
         }
     }
 }
@@ -1252,6 +1258,68 @@ pub struct Mesh<'a> {
     pub modulate: bool,
     /// As [`Triangle::own`].
     pub own: Option<OwnPixel>,
+    /// A vertex program of our own in the place of the one the mesh's kind has (and of
+    /// `transform`), with its uniforms: see [`OwnVertex`].
+    pub vertex: Option<OwnVertex<'a>>,
+    /// Which triangles are dropped by their winding on screen.
+    pub cull: Cull,
+}
+
+/// Which triangles the MTE drops by their winding as seen on the screen (`glCullFace`,
+/// `glFrontFace`): the MTE control's low bits, as `ValidateState` sets them (0x88001, 0x88002).
+/// Only with a viewport (the clear's primitive is never culled). Measured (`gpu_render_test`'s
+/// cube): GL's usual back face culling, counterclockwise front faces with y up, is
+/// [`Cull::Clockwise`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cull {
+    /// None.
+    None = 0,
+    /// Those whose corners go clockwise on the screen.
+    Clockwise = 1,
+    /// Those whose corners go counterclockwise on the screen.
+    Counterclockwise = 2,
+}
+
+/// [`Mesh::vertex`]: a vertex program of our own ([`VertexProgram`]) and the uniforms it
+/// reads, loaded into sa0 up by the vertex secondary update before the mesh's primitive block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnVertex<'a> {
+    /// The code.
+    pub program: VertexProgram,
+    /// Its secondary attributes, sa0 up; at most [`MAX_UNIFORMS`].
+    pub uniforms: &'a [u32],
+}
+
+/// The most instructions the core of a [`VertexProgram`] has.
+pub const VERTEX_INSTRUCTIONS: usize = 64;
+
+/// A vertex program of our own, in GPU memory: `phas`, a core (from `exynos_5410_usc`, say),
+/// the emit of the vertex and the end. The core reads the [`Vertex`] in pa0..pa5 (x, y, z,
+/// the packed colour, u, v) and its uniforms in the secondary attributes, and writes the
+/// vertex the mesh's pixel side takes: the position in o0..o3 (x, y, z, w in clip space, the
+/// MTE divides by w), then by the mesh's kind ([`selects`]) the colour as four floats in
+/// o4..o7, or the texture coordinates in o4, o5 (or, modulated, after the colour in o8, o9).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VertexProgram {
+    code: Buffer,
+    temps: u32,
+}
+
+impl VertexProgram {
+    /// Puts `core` (USSE words, `temps` temporaries) in `memory` (pages that must outlive every
+    /// scene drawing it).
+    pub fn new(memory: &mut Memory, core: &[u32], temps: u32) -> Result<VertexProgram, Error> {
+        if core.len() > 2 * VERTEX_INSTRUCTIONS || core.len() % 2 != 0 {
+            return Err(Error::Vertex);
+        }
+        let mut code = [0; 2 * VERTEX_INSTRUCTIONS + 4];
+        let n = core.len();
+        code[..2].copy_from_slice(&PHAS);
+        code[2..2 + n].copy_from_slice(core);
+        code[2 + n..4 + n].copy_from_slice(&CLEAR_VERTEX_CODE[14..]);
+        let code = Packed::new(memory).alloc_words(VERTEX_USSE_HEAP, &code[..4 + n], 16, sgx_mem::PLAIN)?;
+        Ok(VertexProgram { code, temps })
+    }
 }
 
 /// Bytes the VDM reads past the end of its control stream (the terminate), kept mapped after
@@ -1660,20 +1728,35 @@ fn mesh_stream(alloc: &mut impl Allocator, programs: &Programs, mesh: &Mesh) -> 
 
     // The PDS program that DMAs each vertex (one stream, stride 24, one element of 24 bytes to
     // attribute 0: its size in words − 1, the stride) and starts the vertex program
-    // (PDSGenerateVertexShaderProgram, run under an emulator). With a transform, our own
-    // program; its temporaries go in the task control word (`(temps + 3) >> 2 << 24`,
+    // (PDSGenerateVertexShaderProgram, run under an emulator). With a transform or a vertex
+    // program of our own, its temporaries go in the task control word (`(temps + 3) >> 2 << 24`,
     // WritePDSVertexShaderProgramWithVAO), its uniforms in the vertex secondary attributes,
     // loaded by a secondary update in the VDM stream before the primitive block
     // (SetupStateUpdate without an MTE state: 0xe100, the secondaries in 4-register units).
     let mut sa_update = None;
     let mut temps = 0;
-    if let Some(t) = &mesh.transform {
-        let words = t.uniforms();
-        let (program, data) = uniforms(alloc, PDS_VERTEX_HEAP, &words, programs.dummy_vertex)?;
-        sa_update = Some([program.va >> 4 | 0x4000_0000, data_size(data) | 0xE100 | (words.len() as u32 + 3) >> 2]);
-        temps = TRANSFORM_TEMPS;
+    let mut use_code = &programs.vertex[VertexKind::of(mesh)];
+    let transform = mesh.transform.map(|t| t.uniforms());
+    let words = match (&mesh.vertex, &transform) {
+        (Some(_), Some(_)) => return Err(Error::Vertex),
+        (Some(own), None) => {
+            (use_code, temps) = (&own.program.code, own.program.temps);
+            own.uniforms
+        }
+        (None, Some(words)) => {
+            temps = TRANSFORM_TEMPS;
+            &words[..]
+        }
+        (None, None) => &[],
+    };
+    if words.len() > MAX_UNIFORMS {
+        return Err(Error::Vertex);
     }
-    let task = vertex_code(&programs.vertex[VertexKind::of(mesh)]) | (temps + 3) >> 2 << 24;
+    if !words.is_empty() {
+        let (program, data) = uniforms(alloc, PDS_VERTEX_HEAP, words, programs.dummy_vertex)?;
+        sa_update = Some([program.va >> 4 | 0x4000_0000, data_size(data) | 0xE100 | (words.len() as u32 + 3) >> 2]);
+    }
+    let task = vertex_code(use_code) | (temps + 3) >> 2 << 24;
     let vertex = alloc.alloc_words(
         PDS_VERTEX_HEAP,
         &[vertices.va, VERTEX_PRIMARIES - 1, VERTEX_SIZE, 0, task, 0, 0, 0, 0x6780_0072, 0x2F01_91A3, 0x0304_01F5, 0xAF00_0000],

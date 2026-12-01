@@ -7,7 +7,7 @@
 //! pixels. Pixels within 2 of any triangle's edge are not checked, nor those where two depths
 //! are too close to call.
 
-use exynos_5410_rs::drivers::sgx_render::{Affine, ColourAffine, Compare, Depth, Mesh, OwnPixel, Predicate, Shading, Surface, Vertex, Viewport};
+use exynos_5410_rs::drivers::sgx_render::{Affine, ColourAffine, Compare, Cull, Depth, Mesh, OwnPixel, Predicate, Shading, Surface, Vertex, Viewport};
 use exynos_5410_rs::drivers::usse::Cond;
 
 /// The source pattern (`width` × `height`): red across, green down, blue squares of 64 pixels.
@@ -560,6 +560,8 @@ pub fn with_meshes<R>(test: &Test, source: &Surface, f: impl FnOnce(&[Mesh]) -> 
         texture: test.texture.then_some(*source),
         modulate: test.modulate,
         own: test.own,
+        vertex: None,
+        cull: Cull::None,
     };
     let mut meshes = [mesh(&[], &[], Shading::Flat, Depth::OFF); 3];
     let mut n = 0;
@@ -625,7 +627,7 @@ fn sqrt(v: f32) -> f32 {
 
 /// How far (`x`, `y`) lies inside the triangle, in pixels: the smallest distance to its edges,
 /// negative outside.
-fn inside(c: &[(f32, f32, f32, u32); 3], x: f32, y: f32) -> f32 {
+pub fn inside(c: &[(f32, f32, f32, u32); 3], x: f32, y: f32) -> f32 {
     // Well outside the bounding box: no need for the distances (only the sign and whether
     // within 2 of an edge matter).
     let (x0, x1) = (c[0].0.min(c[1].0).min(c[2].0), c[0].0.max(c[1].0).max(c[2].0));
@@ -648,7 +650,7 @@ fn inside(c: &[(f32, f32, f32, u32); 3], x: f32, y: f32) -> f32 {
 }
 
 /// The barycentric weights of (`x`, `y`) in the triangle.
-fn weights(c: &[(f32, f32, f32, u32); 3], x: f32, y: f32) -> [f32; 3] {
+pub fn weights(c: &[(f32, f32, f32, u32); 3], x: f32, y: f32) -> [f32; 3] {
     let area = (c[1].0 - c[0].0) * (c[2].1 - c[0].1) - (c[2].0 - c[0].0) * (c[1].1 - c[0].1);
     let w1 = ((x - c[0].0) * (c[2].1 - c[0].1) - (c[2].0 - c[0].0) * (y - c[0].1)) / area;
     let w2 = ((c[1].0 - c[0].0) * (y - c[0].1) - (x - c[0].0) * (c[1].1 - c[0].1)) / area;
@@ -737,7 +739,7 @@ fn colour(spec: &Spec, grade: Option<&ColourAffine>, texture: Option<(u32, u32, 
     Some(r << 16 | g << 8 | b)
 }
 
-fn passes(compare: Compare, depth: f32, there: f32) -> bool {
+pub fn passes(compare: Compare, depth: f32, there: f32) -> bool {
     match compare {
         Compare::Never => false,
         Compare::Less => depth < there,

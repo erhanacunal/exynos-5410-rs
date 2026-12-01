@@ -785,6 +785,13 @@ core 1 started in 269 us
   `vmov4`, then `vdp4`; each pair's other operation a `frcp` whose result is unused): 2
   instructions where products and sums took 4, possibly differing from them in the last
   bit, always lowered the same way. 161 of 161 probes, 45 scene checks pixel exact.
+- G3, perspective and culling ([gpu-render.md](docs/gpu-render.md#perspective-and-culling-g3)):
+  a vertex program of our own (`VertexProgram`, `Mesh::vertex`), compiled from text on the
+  host, takes a cube through a 4 × 4 matrix in its uniforms to clip space (w 3.6 to 6.4). The
+  MTE divides by w, the iterators interpolate perspective correct: 141 485 of 141 485 cube
+  pixels right with the depth test (worst channel error 1; linear on screen would be right in
+  3250). MTE control bit 0 culls the triangles clockwise on screen, bit 1 the counterclockwise
+  (`Cull`): each culled cube pixel exact against the faces kept. A render 6.5 ms.
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

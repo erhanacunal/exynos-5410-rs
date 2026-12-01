@@ -57,11 +57,12 @@ use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::sgx::{self, BifFault};
 use exynos_5410_rs::drivers::sgx_mem::{self, Arena, Buffer, Memory, Packed};
 use exynos_5410_rs::drivers::sgx_mmu::{self, GENERAL_HEAP, Mmu, PDS_PIXEL_HEAP, PDS_VERTEX_HEAP};
-use exynos_5410_rs::drivers::sgx_render::{self, Core, DepthBuffer, DepthPass, Output, Programs, RenderContext, RenderTarget, Scene, Status, Surface};
+use exynos_5410_rs::drivers::sgx_render::{self, Core, DepthBuffer, DepthPass, Output, Programs, RenderContext, RenderTarget, Scene, Status, Surface, VertexProgram};
 use exynos_5410_rs::drivers::sgx_uk::{self, Blobs, Microkernel};
 use exynos_5410_rs::drivers::sgx_render::Mesh;
 use exynos_5410_rs::{BootArgs, console, irq, mmu, print, println, soc};
 
+mod cube;
 mod probes;
 mod scenes;
 
@@ -175,6 +176,8 @@ struct Gpu {
     output: Output,
     scene: Scene,
     triangles: [Scene; scenes::TESTS.len()],
+    /// The perspective cube's scenes ([`cube::TESTS`]).
+    cubes: [Scene; cube::TESTS.len()],
     /// The depth buffer and the two scenes rendered with it.
     depth: DepthBuffer,
     near: Scene,
@@ -321,6 +324,7 @@ fn main(_args: BootArgs) -> ! {
     println!("\nagain, into the other RT data:");
     render(&gpu, &gpu.scene, None, compare);
     triangles(&gpu);
+    cubes(&gpu);
     run_probes(&gpu);
     depth_across(&gpu);
     animate(&gpu, &mut memory);
@@ -373,6 +377,9 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
     for (cond, (core, temps)) in exynos_5410_rs::drivers::usse::Cond::ALL.into_iter().zip(probes::BRANCH_CORES) {
         programs.replace_core(memory, Core::Branch(cond), core, temps).map_err(|_| "branch core")?;
     }
+    // The perspective cube's vertex program, compiled (`compiled.rs`).
+    let cube_vertex =
+        VertexProgram::new(memory, &probes::CUBE_VERTEX_CORE, probes::CUBE_VERTEX_TEMPS).map_err(|_| "cube vertex")?;
     // Every scene of the tests, packed: they stay for the keys to render again.
     let packed = &mut Packed::new(memory);
     let output = Output::new(packed, &programs, &target, &source_surface, &surface, PIXEL_EVENT).map_err(|_| "output")?;
@@ -386,6 +393,14 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
     let triangles = triangles.map(|scene| scene.expect("built"));
     let near = scene_of(&scenes::DEPTH_NEAR)?;
     let far = scene_of(&scenes::DEPTH_FAR)?;
+    let mut cubes = [const { None }; cube::TESTS.len()];
+    for (slot, test) in cubes.iter_mut().zip(cube::TESTS.iter()) {
+        *slot = Some(
+            cube::with_mesh(test, cube_vertex, |meshes| Scene::new(packed, &programs, &output, meshes))
+                .map_err(|_| "cube scene")?,
+        );
+    }
+    let cubes = cubes.map(|scene| scene.expect("built"));
     let mut probe_scenes = [const { None }; PROBE_SCENES];
     for (k, slot) in probe_scenes.iter_mut().enumerate() {
         let first = k * probes::PER_SCENE;
@@ -394,7 +409,7 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
     }
     let probes = probe_scenes.map(|scene| scene.expect("built"));
     let scene = Scene::new(packed, &programs, &output, &[]).map_err(|_| "scene")?;
-    Ok(Gpu { uk, context, target, programs, output, scene, triangles, depth, near, far, probes, status, source, destination, surface, window })
+    Ok(Gpu { uk, context, target, programs, output, scene, triangles, cubes, depth, near, far, probes, status, source, destination, surface, window })
 }
 
 /// Scenes for [`probes::PROBES`].
@@ -409,6 +424,67 @@ fn triangles(gpu: &Gpu) {
         println!("\ntriangles, {}:", test.name);
         render(gpu, &gpu.triangles[i], None, |gpu| compare_scene(gpu, &gpu.destination, test, &[], false));
     }
+}
+
+/// Each of the [`cube::TESTS`] in turn, checked against both of its models.
+fn cubes(gpu: &Gpu) {
+    for (i, test) in cube::TESTS.iter().enumerate() {
+        println!("
+cube, {}:", test.name);
+        render(gpu, &gpu.cubes[i], None, |gpu| compare_cube(gpu, test));
+    }
+}
+
+/// The framebuffer after a cube scene, against each of [`cube::models`]: where a triangle
+/// should show, its colour within 2 in each channel; elsewhere, the source's exactly.
+fn compare_cube(gpu: &Gpu, test: &cube::Test) {
+    let s = &gpu.surface;
+    let begin = Mct::new().micros();
+    let placed = cube::placed();
+    let models = cube::models(test);
+    // Per model: triangle pixels and those right, the worst error, others and those right,
+    // not checked.
+    let mut tally = [[0u32; 6]; 2];
+    let mut shown = 0;
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let offset = y * s.stride + 4 * x;
+            let got = cached(&gpu.destination, offset) & 0x00FF_FFFF;
+            let want = cached(&gpu.source, offset) & 0x00FF_FFFF;
+            for (m, (model, t)) in models.iter().zip(tally.iter_mut()).enumerate() {
+                match cube::expected(&placed, test.depth, *model, x as f32 + 0.5, y as f32 + 0.5) {
+                    None => t[5] += 1,
+                    Some(Some(colour)) => {
+                        t[0] += 1;
+                        let error = channel_error(got, colour);
+                        t[2] = t[2].max(error);
+                        if error <= 2 {
+                            t[1] += 1;
+                        } else if m == 0 && shown < 6 {
+                            println!("  ({}, {}): {:#08x}, expected {:#08x} ({})", x, y, got, colour, model.name);
+                            shown += 1;
+                        }
+                    }
+                    Some(None) => {
+                        t[3] += 1;
+                        if got == want {
+                            t[4] += 1;
+                        } else if m == 0 && shown < 6 {
+                            println!("  ({}, {}): {:#08x}, expected the source's {:#08x} ({})", x, y, got, want, model.name);
+                            shown += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (model, t) in models.iter().zip(tally) {
+        println!(
+            "{}: {} of {} cube pixels right (worst channel error {}), {} of {} others the source's, {} on edges not checked",
+            model.name, t[1], t[0], t[2], t[4], t[3], t[5]
+        );
+    }
+    println!("checked in {} ms", (Mct::new().micros() - begin) / 1000);
 }
 
 /// The probes, a scene at a time: each one's pa0, read back at its pixel, against what it
@@ -1183,7 +1259,7 @@ fn report(gpu: &Gpu) {
 }
 
 fn done(mut gpu: Option<(&Gpu, &mut Memory)>) -> ! {
-    println!("gpu_render_test done. Keys: k kick the copy again, t the triangles, z the depth buffer, a the animation, r restart, d download mode.");
+    println!("gpu_render_test done. Keys: k kick the copy again, t the triangles, c the cubes, z the depth buffer, a the animation, r restart, d download mode.");
     let uart = console::uart();
     loop {
         match uart.read_byte() {
@@ -1200,6 +1276,11 @@ fn done(mut gpu: Option<(&Gpu, &mut Memory)>) -> ! {
             b't' => {
                 if let Some((gpu, _)) = &gpu {
                     triangles(gpu);
+                }
+            }
+            b'c' => {
+                if let Some((gpu, _)) = &gpu {
+                    cubes(gpu);
                 }
             }
             b'a' => {

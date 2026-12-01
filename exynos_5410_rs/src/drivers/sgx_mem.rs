@@ -44,7 +44,7 @@ pub const KERNEL: u32 = sgx_mmu::PTE_CACHE_CONSISTENT | sgx_mmu::PTE_EDM_PROTECT
 pub const READ_ONLY: u32 = sgx_mmu::PTE_READ_ONLY;
 
 /// A buffer in GPU memory: its device virtual address, and the CPU's view of it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Buffer {
     /// Device virtual address.
     pub va: u32,

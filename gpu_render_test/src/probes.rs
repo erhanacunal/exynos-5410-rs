@@ -22,7 +22,7 @@
 //! And `ima16`'s bytes: `.lo`/`.hi` each lane's low or high byte, `.s8` sign-extended, `.o8`
 //! the byte − 128.
 
-use exynos_5410_rs::drivers::sgx_render::{Depth, Mesh, OwnPixel, Shading, Vertex};
+use exynos_5410_rs::drivers::sgx_render::{Cull, Depth, Mesh, OwnPixel, Shading, Vertex};
 
 /// A probe: what it tests, its code (constants into r0..r7, the result into pa0), and the
 /// word pa0 should hold.
@@ -1049,6 +1049,8 @@ pub fn with_meshes<R>(first: usize, n: usize, f: impl FnOnce(&[Mesh]) -> R) -> R
         texture: None,
         modulate: false,
         own: Some(OwnPixel::Probe((first + k) as u8)),
+        vertex: None,
+        cull: Cull::None,
     };
     let mut meshes = [mesh(0); PER_SCENE];
     for (k, slot) in meshes.iter_mut().enumerate().take(n) {

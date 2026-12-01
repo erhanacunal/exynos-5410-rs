@@ -8,6 +8,7 @@
 //!   and square roots only through a pack to bytes, which absorbs an ulp or two).
 //! - `COLOUR_CORE`, `MODULATE_CORE` (and their temporaries): the colour transform's and the
 //!   modulated texture's pixel programs, which replace `sgx_render`'s hand-written ones.
+//! - `CUBE_VERTEX_CORE`: the perspective cube's vertex program (`cube.rs`).
 
 use std::fmt::Write;
 
@@ -721,6 +722,18 @@ fn modulate() -> Program {
     )
 }
 
+/// The perspective cube's vertex program (`cube.rs`): the position (pa0..pa2) through a 4 × 4
+/// matrix, its columns in sa0..sa15, to clip space in o0..o3; the packed colour (pa3) to four
+/// floats in o4..o7.
+fn cube_vertex() -> Program {
+    text(
+        "cube vertex",
+        "let v = pa0: vec3;
+         o0 = sa12: vec4 + sa0: vec4 * v.x + sa4: vec4 * v.y + sa8: vec4 * v.z;
+         o4 = unpack(pa3: int);",
+    )
+}
+
 /// The program `src` (the text front end's) compiles to.
 fn text(name: &str, src: &str) -> Program {
     compile(name, &parse(src))
@@ -786,5 +799,6 @@ pub fn source() -> String {
 ",
     );
     words(&mut s, "MODULATE", &modulate());
+    words(&mut s, "CUBE_VERTEX", &cube_vertex());
     s
 }

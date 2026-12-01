@@ -1,6 +1,6 @@
 //! The program as built: values, each an operation on earlier ones, and the outputs.
 
-use exynos_5410_usse::{Bank, Op};
+use exynos_5410_usse::{Bank, Cond, Op};
 
 use crate::Error;
 
@@ -92,6 +92,8 @@ pub(crate) enum Node {
     Sample2d(Value, u32),
     /// The bitwise instructions and the 16-bit lanes' `iaddu16`, `isubu16`, `imulu16`.
     Int(Op, Value, Value),
+    /// `then` where a − b meets the condition, else `else`: a and b single floats.
+    Select(Cond, Value, Value, Value, Value),
 }
 
 /// Builds a program: each method adds a value, from earlier ones, and gives it back;
@@ -398,6 +400,25 @@ impl Builder {
         let d = self.dot(v, v);
         let r = self.rsq(d);
         self.mul(v, r)
+    }
+
+    // Comparisons.
+
+    /// `then` where `a` − `b` meets `cond` (`Cond::Lt`: a < b), else `otherwise`; `a` and `b`
+    /// single floats, `then` and `otherwise` of one type, which the result has.
+    pub fn select(&mut self, cond: Cond, a: Value, b: Value, then: Value, otherwise: Value) -> Value {
+        match (self.ty(a), self.ty(b), self.ty(then), self.ty(otherwise)) {
+            (Some(Ty::Float(1)), Some(Ty::Float(1)), Some(t), Some(e)) if t == e => {
+                self.push(Node::Select(cond, a, b, then, otherwise), t)
+            }
+            _ => self.fail(Error::Type),
+        }
+    }
+
+    /// 1.0 where `a` < `b`, else 0.0 (single floats).
+    pub fn less(&mut self, a: Value, b: Value) -> Value {
+        let (one, zero) = (self.float(&[1.0]), self.float(&[0.0]));
+        self.select(Cond::Lt, a, b, one, zero)
     }
 
     /// a + (b − a) × t.

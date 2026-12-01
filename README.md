@@ -736,6 +736,11 @@ core 1 started in 269 us
   registers (the two-source instructions' first source; `vmad` reads z, w as 0, measured).
   22 hand probes of these facts and 15 compiled ones: 105 of 105 right, 45 scene checks
   pixel exact, the animation as before (206.2 frames a second, 222.2 two in flight).
+- The compiler's `select` (and `less`): `vadd.t<cond> _, p0, a, -b`, the else value, then
+  `p0 mov` of the then value over it (a predicated write keeps the register live: the
+  allocator reads it too). Each of the six conditions with a − b = −1, 0 and 1, a pair
+  selected, a constant compared: 8 compiled probes, 113 of 113 right, 45 scene checks
+  pixel exact.
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

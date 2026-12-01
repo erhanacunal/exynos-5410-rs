@@ -41,6 +41,7 @@ use core::fmt;
 
 use exynos_5410_usse::{Inst, Op};
 
+pub use exynos_5410_usse::Cond;
 pub use ir::{Builder, Loc, MAX_OUTPUTS, MAX_VALUES, Ty, Value};
 
 /// The most instructions a program has.

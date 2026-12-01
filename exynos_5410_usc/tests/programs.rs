@@ -5,7 +5,7 @@
 //!     cargo test -p exynos_5410_usc --target host-tuple
 
 use exynos_5410_usc::{Builder, Error, Loc, Program, Ty};
-use exynos_5410_usse::assemble;
+use exynos_5410_usse::{Cond, assemble};
 
 fn compile(b: &Builder) -> Program {
     b.compile().unwrap_or_else(|e| panic!("{e}"))
@@ -273,4 +273,51 @@ fn fewest_copies() {
     let fl = b.sub(x, f);
     b.output(Loc::o(0), fl);
     listing(&compile(&b), "vfrc.skipinv r0, pa0, pa0\nvadd.skipinv o0, -r0, pa0\n");
+}
+
+/// A select: a test of a − b into p0, else, then where p0 holds (the old value kept: else's
+/// registers are the result's, here the output's). `vadd`'s test takes −b in a register (pa1
+/// is odd: copied), a constant negated in its bits.
+#[test]
+fn select() {
+    let mut b = Builder::new();
+    let x = b.primary(0, Ty::Float(1));
+    let y = b.primary(1, Ty::Float(1));
+    let c = b.primary(2, Ty::Float(2));
+    let k = b.float(&[0.5, 3.0]);
+    let v = b.select(Cond::Lt, x, y, c, k);
+    b.output(Loc::o(0), v);
+    listing(
+        &compile(&b),
+        "xor.skipinv r0, pa1, #0x80000000
+vadd.skipinv.tlt _, p0, pa0, r0.xxxx
+mov.skipinv o0, c12
+limm.skipinv o1, #0x40400000
+p0 mov.skipinv o0, pa2
+p0 mov.skipinv o1, pa3
+",
+    );
+    let mut b = Builder::new();
+    let x = b.primary(0, Ty::Float(1));
+    let h = b.float(&[0.5]);
+    let s = b.less(x, h);
+    b.output(Loc::o(0), s);
+    listing(
+        &compile(&b),
+        "limm.skipinv r0, #0xbf000000
+vadd.skipinv.tlt _, p0, pa0, r0.xxxx
+mov.skipinv o0, c0
+p0 mov.skipinv o0, c2
+",
+    );
+    // Constants on both sides: folded.
+    let mut b = Builder::new();
+    let (one, two) = (b.float(&[1.0]), b.float(&[2.0]));
+    let s = b.select(Cond::Ge, one, two, one, two);
+    b.output(Loc::o(0), s);
+    listing(
+        &compile(&b),
+        "limm.skipinv o0, #0x40000000
+",
+    );
 }

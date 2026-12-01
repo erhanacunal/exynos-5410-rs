@@ -11,7 +11,7 @@
 
 use std::fmt::Write;
 
-use exynos_5410_usc::{Builder, Loc, Program, Ty, Value};
+use exynos_5410_usc::{Builder, Cond, Loc, Program, Ty, Value};
 
 /// The temporaries and instructions a probe may have (`sgx_render`'s `PROBE_TEMPS`,
 /// `PROBE_INSTRUCTIONS`).
@@ -50,6 +50,36 @@ fn f(b: &mut Builder, v: &[f32]) -> Value {
 /// The result to pa0.
 fn out(b: &mut Builder, v: Value) {
     b.output(Loc::pa(0), v);
+}
+
+/// `cond` on a − b for a − b = −1, 0 and 1 (a 1.5, 2.5, 3.5; b 2.5): 1.0, 2.0 and 4.0 where it
+/// holds, summed.
+fn conditions(b: &mut Builder, cond: Cond) -> u32 {
+    let y = f(b, &[2.5]);
+    let zero = b.float(&[0.0]);
+    let mut sum = zero;
+    let mut expected = 0.0f32;
+    for (k, x) in [1.5f32, 2.5, 3.5].into_iter().enumerate() {
+        let xv = f(b, &[x]);
+        let w = (1 << k) as f32;
+        let wv = f(b, &[w]);
+        let v = b.select(cond, xv, y, wv, zero);
+        sum = b.add(sum, v);
+        let d = x - 2.5;
+        let holds = match cond {
+            Cond::Gt => d > 0.0,
+            Cond::Ge => d >= 0.0,
+            Cond::Eq => d == 0.0,
+            Cond::Lt => d < 0.0,
+            Cond::Le => d <= 0.0,
+            Cond::Ne => d != 0.0,
+        };
+        if holds {
+            expected += w;
+        }
+    }
+    out(b, sum);
+    expected.to_bits()
 }
 
 const PROBES: &[Probe] = &[
@@ -244,6 +274,37 @@ const PROBES: &[Probe] = &[
             let e: Vec<f32> = (0..4).map(|i| d[i] + a[i]).collect();
             let g: Vec<f32> = (0..4).map(|i| e[i] * d[i]).collect();
             ((0..4).map(|i| g[3 - i] + e[i]).sum::<f32>()).to_bits()
+        },
+    },
+    Probe { name: "usc: select, a gt b (a − b = −1, 0, 1: 1, 2, 4 where it holds)", build: |b| conditions(b, Cond::Gt) },
+    Probe { name: "usc: select, a ge b (a − b = −1, 0, 1: 1, 2, 4 where it holds)", build: |b| conditions(b, Cond::Ge) },
+    Probe { name: "usc: select, a eq b (a − b = −1, 0, 1: 1, 2, 4 where it holds)", build: |b| conditions(b, Cond::Eq) },
+    Probe { name: "usc: select, a lt b (a − b = −1, 0, 1: 1, 2, 4 where it holds)", build: |b| conditions(b, Cond::Lt) },
+    Probe { name: "usc: select, a le b (a − b = −1, 0, 1: 1, 2, 4 where it holds)", build: |b| conditions(b, Cond::Le) },
+    Probe { name: "usc: select, a ne b (a − b = −1, 0, 1: 1, 2, 4 where it holds)", build: |b| conditions(b, Cond::Ne) },
+    Probe {
+        name: "usc: select of a pair (then: 2.0, 0.25), its lanes summed",
+        build: |b| {
+            let (x, y) = (f(b, &[0.75]), f(b, &[0.5]));
+            let (t, e) = (f(b, &[2.0, 0.25]), f(b, &[8.0, 16.0]));
+            let s = b.select(Cond::Gt, x, y, t, e);
+            let (s0, s1) = (b.comp(s, 0), b.comp(s, 1));
+            let a = b.add(s0, s1);
+            out(b, a);
+            (2.0f32 + 0.25).to_bits()
+        },
+    },
+    Probe {
+        name: "usc: less than a constant (0.375 < 0.5: 1.0, 0.75 < 0.5: 0.0), summed",
+        build: |b| {
+            let (x, y) = (f(b, &[0.375]), f(b, &[0.75]));
+            let h = b.float(&[0.5]);
+            let (l, m) = (b.less(x, h), b.less(y, h));
+            let two = b.float(&[2.0]);
+            let m2 = b.mul(m, two);
+            let a = b.add(l, m2);
+            out(b, a);
+            1.0f32.to_bits()
         },
     },
 ];

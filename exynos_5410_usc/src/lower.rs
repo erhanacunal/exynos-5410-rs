@@ -17,7 +17,7 @@
 //! instructions is written in place by them, when they take the output's bank and nothing in
 //! between reads or writes those registers.
 
-use exynos_5410_usse::{Bank, Inst, MAX_ARGS, Mods, Op, Operand, PackFormat, Swizzle, encode};
+use exynos_5410_usse::{Bank, Chan, Cond, Inst, MAX_ARGS, Mods, Op, Operand, PackFormat, Pred, Swizzle, Test, encode};
 
 use crate::ir::{Builder, Loc, MAX_VALUES, Node, Ty, Value};
 use crate::{Error, MAX_INSTS, Program};
@@ -133,6 +133,9 @@ struct MInst {
     /// The registers each in-place operand covers from its number.
     width: [u8; MAX_ARGS],
     dead: bool,
+    /// A predicated instruction's destination: where it does not run, the value there stays,
+    /// so it is read too.
+    keeps: Ref,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -223,6 +226,9 @@ struct Lower<'b> {
     /// it, the part, and its copies (instructions).
     parts: [(u16, u8, u16, usize, usize); 32],
     nparts: usize,
+    /// The predicate and the test of the instruction [`Lower::select`] makes (not of its
+    /// copies).
+    ctl: (Pred, Option<Test>),
 }
 
 /// An operand as tried: the encoder's operand and its virtual register.
@@ -329,7 +335,9 @@ impl<'b> Lower<'b> {
                     if hi > o + wide || !even(&s, o) {
                         continue;
                     }
-                    let Some((op, mut r)) = reg(&s, o) else { return false };
+                    let Some((op, mut r)) = reg(&s, o) else {
+                        return false;
+                    };
                     let rel = lanes.map(|l| l.map(|c| c - o));
                     for c in lanes.iter().flatten() {
                         r.comps |= 1 << c;
@@ -347,7 +355,9 @@ impl<'b> Lower<'b> {
                     if o > c || !even(&s, o) {
                         continue;
                     }
-                    let Some((op, mut r)) = reg(&s, o) else { return false };
+                    let Some((op, mut r)) = reg(&s, o) else {
+                        return false;
+                    };
                     r.comps |= 1 << c;
                     if f((mods(op, &s).comp(c - o), r, 2)) {
                         return true;
@@ -368,7 +378,9 @@ impl<'b> Lower<'b> {
                     let n = HW_CONSTANTS.iter().position(|p| p.is_some_and(|p| p[0] == v[c as usize]));
                     return n.is_some_and(|n| f((Operand::new(Bank::Const, n as u32), NOREF, 0)));
                 }
-                let Some((op, mut r)) = reg(&s, c) else { return false };
+                let Some((op, mut r)) = reg(&s, c) else {
+                    return false;
+                };
                 r.comps |= 1 << c;
                 f((op, r, 1))
             }
@@ -377,7 +389,9 @@ impl<'b> Lower<'b> {
                 if !s.plain() || b != a + 1 || !even(&s, a) {
                     return false;
                 }
-                let Some((op, mut r)) = reg(&s, a) else { return false };
+                let Some((op, mut r)) = reg(&s, a) else {
+                    return false;
+                };
                 r.comps |= 3 << a;
                 f((op, r, 2))
             }
@@ -385,7 +399,12 @@ impl<'b> Lower<'b> {
     }
 
     fn inst(&self, op: Op, mods: Mods, ops: &[Operand]) -> Inst {
-        Inst::new(op, ops).with(mods)
+        let mut i = match self.ctl.1 {
+            Some(t) => Inst::new_test(op, t, ops),
+            None => Inst::new(op, ops),
+        };
+        i.pred = self.ctl.0;
+        i.with(mods)
     }
 
     fn encodes(&self, op: Op, mods: Mods, ch: &[Choice]) -> bool {
@@ -420,11 +439,7 @@ impl<'b> Lower<'b> {
                 failing |= 1 << k;
             }
         }
-        if failing == 0 && self.encodes(op, mods, &chosen[..specs.len()]) {
-            Ok(chosen)
-        } else {
-            Err(failing.max(1))
-        }
+        if failing == 0 && self.encodes(op, mods, &chosen[..specs.len()]) { Ok(chosen) } else { Err(failing.max(1)) }
     }
 
     fn push(&mut self, op: Op, mods: Mods, n: usize, ch: &[Choice; MAX_ARGS]) -> Result<(), Error> {
@@ -437,7 +452,8 @@ impl<'b> Lower<'b> {
         for k in 0..n {
             (ops[k], refs[k], width[k]) = ch[k];
         }
-        self.insts[self.n] = MInst { inst: self.inst(op, mods, &ops[..n]), refs, width, dead: false };
+        let keeps = if self.ctl.0 != Pred::None && refs[0].def { Ref { def: false, ..refs[0] } } else { NOREF };
+        self.insts[self.n] = MInst { inst: self.inst(op, mods, &ops[..n]), refs, width, dead: false, keeps };
         self.n += 1;
         Ok(())
     }
@@ -466,6 +482,8 @@ impl<'b> Lower<'b> {
                 Err(_) => {}
             }
         }
+        // The copies run always, and test nothing.
+        let ctl = core::mem::replace(&mut self.ctl, (Pred::None, None));
         for k in 0..n {
             if first >> k & 1 != 0
                 && let Some(src) = s[k].src()
@@ -474,6 +492,7 @@ impl<'b> Lower<'b> {
                 s[k] = s[k].with_src(self.copy(src, int)?);
             }
         }
+        self.ctl = ctl;
         match self.fit(op, mods, &s[..n]) {
             Ok(ch) => self.push(op, mods, n, &ch),
             Err(_) => Err(Error::Encode(op)),
@@ -570,6 +589,9 @@ impl<'b> Lower<'b> {
                 s @ Src { base: Base::Float(c), .. } => Src { base: Base::Float(c.map(|x| x & 0x7fff_ffff)), ..s },
                 s => Src { abs: true, neg: false, ..s },
             },
+            Node::Select(cond, a, b, t, e) if self.fold_test(cond, a, b).is_some() => {
+                self.src(if self.fold_test(cond, a, b) == Some(true) { t } else { e })
+            }
             _ => match self.fold(node, n) {
                 Some(c) => Src::at(Base::Float(c), n),
                 None => {
@@ -581,6 +603,23 @@ impl<'b> Lower<'b> {
         };
         self.srcs[k] = Some(src);
         Ok(())
+    }
+
+    /// Whether a − b meets `cond`, if both are constants: a − b in `f32`, as `vadd` computes it.
+    fn fold_test(&self, cond: Cond, a: Value, b: Value) -> Option<bool> {
+        let at = |v: Value| match self.src(v) {
+            s @ Src { base: Base::Float(c), .. } => Some(f32::from_bits(c[s.comp(0) as usize])),
+            _ => None,
+        };
+        let d = at(a)? - at(b)?;
+        Some(match cond {
+            Cond::Gt => d > 0.0,
+            Cond::Ge => d >= 0.0,
+            Cond::Eq => d == 0.0,
+            Cond::Lt => d < 0.0,
+            Cond::Le => d <= 0.0,
+            Cond::Ne => d != 0.0,
+        })
     }
 
     /// `node`'s value if it is an operation on float constants that the host computes as the
@@ -623,12 +662,26 @@ impl<'b> Lower<'b> {
         Some(out)
     }
 
+    /// Component `j` of `src` (plain) into component `k` of `d`: a `mov`, or a constant the
+    /// hardware does not have by `limm`.
+    fn put(&mut self, s: Mods, d: u16, k: u8, src: Src, j: u8) -> Result<(), Error> {
+        match src.base {
+            Base::Float(c)
+                if !HW_CONSTANTS.iter().any(|p| p.is_some_and(|p| p[0] == c[src.comp(j as usize) as usize])) =>
+            {
+                let bits = Spec::Fixed(Operand::imm(c[src.comp(j as usize) as usize]), 0);
+                self.select(Op::Limm, s, &[dest(d, k), bits], &[])
+            }
+            Base::Imm(v) => self.select(Op::Limm, s, &[dest(d, k), Spec::Fixed(Operand::imm(v), 0)], &[]),
+            _ => self.select(Op::Mov, s, &[dest(d, k), Spec::Word(src, j)], &[]),
+        }
+    }
+
     fn compute(&mut self, node: Node, n: u8, d: u16) -> Result<(), Error> {
         let s = Mods::SKIPINV;
-        let pairs = |n: u8| (0..n.div_ceil(2)).map(move |h| (2 * h, if 2 * h + 1 < n { Some(2 * h + 1) } else { None }));
-        let vec = |src: Src, (l0, l1): (u8, Option<u8>)| {
-            Spec::Vec(src, [Some(l0), l1])
-        };
+        let pairs =
+            |n: u8| (0..n.div_ceil(2)).map(move |h| (2 * h, if 2 * h + 1 < n { Some(2 * h + 1) } else { None }));
+        let vec = |src: Src, (l0, l1): (u8, Option<u8>)| Spec::Vec(src, [Some(l0), l1]);
         let half = |(l0, l1): (u8, Option<u8>)| {
             let two = l1.is_some();
             Spec::Dest { vreg: d, off: l0, mask: if two { 3 } else { 1 }, comps: if two { 3 << l0 } else { 1 << l0 } }
@@ -677,16 +730,38 @@ impl<'b> Lower<'b> {
                         self.nparts += 1;
                     }
                     for j in 0..ps.n {
-                        match ps.base {
-                            Base::Float(c) if !HW_CONSTANTS.iter().any(|p| p.is_some_and(|p| p[0] == c[ps.comp(j as usize) as usize])) => {
-                                let bits = Spec::Fixed(Operand::imm(c[ps.comp(j as usize) as usize]), 0);
-                                self.select(Op::Limm, s, &[dest(d, k), bits], &[])?;
-                            }
-                            _ => self.select(Op::Mov, s, &[dest(d, k), Spec::Word(ps, j)], &[])?,
-                        }
+                        self.put(s, d, k, ps, j)?;
                         k += 1;
                     }
                 }
+            }
+            Node::Select(cond, a, b, t, e) => {
+                let int = self.b.ty(t) == Some(Ty::Int);
+                let (a, b) = (self.src(a), self.src(b));
+                let (mut t, mut e) = (self.src(t), self.src(e));
+                for x in [&mut t, &mut e] {
+                    if !x.plain() {
+                        *x = self.copy(*x, int)?;
+                    }
+                }
+                // p0 = a − b meets the condition (channel x), then else, and where p0 holds, then.
+                let one = |x: Src| Spec::Vec(x, [Some(0), None]);
+                let nb = match b.base {
+                    Base::Float(c) => Src { base: Base::Float(c.map(|x| x ^ 0x8000_0000)), ..b },
+                    _ => Src { neg: !b.neg, ..b },
+                };
+                self.ctl = (Pred::None, Some(Test { cond, chan: Chan::C0 }));
+                let test = [Spec::Fixed(Operand::discard(), 0), Spec::Fixed(Operand::p(0), 0), one(a), one(nb)];
+                let r = self.select(Op::Vadd, s, &test, &[]);
+                self.ctl = (Pred::None, None);
+                r?;
+                for j in 0..n {
+                    self.put(s, d, j, e, j)?;
+                }
+                self.ctl = (Pred::P0, None);
+                let r = (0..n).try_for_each(|j| self.put(s, d, j, t, j));
+                self.ctl = (Pred::None, None);
+                r?;
             }
             Node::Unpack(a) => {
                 let a = self.src(a);
@@ -820,7 +895,7 @@ impl<'b> Lower<'b> {
                 self.insts[j].dead = true;
                 continue;
             }
-            for r in m.refs.iter().filter(|r| r.vreg != NO && !r.def) {
+            for r in m.refs.iter().chain([&m.keeps]).filter(|r| r.vreg != NO && !r.def) {
                 read[r.vreg as usize] |= r.comps;
             }
         }
@@ -835,7 +910,7 @@ impl<'b> Lower<'b> {
             if m.dead {
                 continue;
             }
-            for r in m.refs.iter().filter(|r| r.vreg != NO) {
+            for r in m.refs.iter().chain([&m.keeps]).filter(|r| r.vreg != NO) {
                 let at = 2 * j as u32 + r.def as u32;
                 for c in 0..4 {
                     if r.comps >> c & 1 != 0 {
@@ -880,11 +955,17 @@ impl<'b> Lower<'b> {
             let mut nh = 0;
             for m in self.insts[..self.n].iter().filter(|m| !m.dead && m.inst.op == Op::Mov) {
                 let (d, s) = (m.refs[0], m.refs[1]);
-                if d.vreg as usize != v || s.vreg == NO || !done[s.vreg as usize] || self.vregs[s.vreg as usize].fixed.is_some() {
+                if d.vreg as usize != v
+                    || s.vreg == NO
+                    || !done[s.vreg as usize]
+                    || self.vregs[s.vreg as usize].fixed.is_some()
+                {
                     continue;
                 }
                 let at = self.vregs[s.vreg as usize].phys + s.off as u32;
-                let Some(base) = at.checked_sub(d.off as u32) else { continue };
+                let Some(base) = at.checked_sub(d.off as u32) else {
+                    continue;
+                };
                 if base % align != 0 || base + size > TEMPS {
                     continue;
                 }
@@ -926,7 +1007,9 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
     let blank = Inst::new(Op::Mov, &[]);
     let mut l = Lower {
         b,
-        insts: [MInst { inst: blank, refs: [NOREF; MAX_ARGS], width: [0; MAX_ARGS], dead: false }; MAX_INSTS],
+        insts: [MInst { inst: blank, refs: [NOREF; MAX_ARGS], width: [0; MAX_ARGS], dead: false, keeps: NOREF };
+            MAX_INSTS],
+        ctl: (Pred::None, None),
         n: 0,
         vregs: [VReg { n: 0, size: 0, align: 1, fixed: None, phys: 0 }; MAX_VREGS],
         nv: 0,
@@ -962,6 +1045,7 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
                 need(d);
             }
             Node::Vec(p, n) => p[..n as usize].iter().for_each(|&v| need(v)),
+            Node::Select(_, a, c, t, e) => [a, c, t, e].into_iter().for_each(need),
         }
     }
     for k in 0..b.len {
@@ -993,7 +1077,13 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
         let i = l.realize(m, true);
         // A copy onto itself (copies coalesced by the allocation) goes.
         let (d, s) = (i.args[0], i.args[1]);
-        if i.op == Op::Mov && i.pred == exynos_5410_usse::Pred::None && d.bank == s.bank && d.num == s.num && !s.neg && !s.abs {
+        if i.op == Op::Mov
+            && i.pred == exynos_5410_usse::Pred::None
+            && d.bank == s.bank
+            && d.num == s.num
+            && !s.neg
+            && !s.abs
+        {
             continue;
         }
         let w = encode(&i).map_err(|_| Error::Encode(i.op))?;

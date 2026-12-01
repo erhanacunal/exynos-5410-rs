@@ -358,7 +358,9 @@ GPUs took teams years). Phases, each a stopping point:
   core 0 is held by the firmware for switching with A15 core 0.
   Done: the A7s' clock (KPLL) and `vdd_kfc` from `kfc_asv_volt_info` (`kfcfreq`, `kfc_test`,
   README): 200-1200 MHz, each confirmed by the running cores; 950 mV at SBOOT's 600 MHz
-  against its 1.0 V. Not measured: what the A7s draw or how warm they run at each rate.
+  against its 1.0 V. Their cost by rate (`kfc_test` `e`, README): by battery sag, energy per
+  cycle flat to 800 MHz, then 1.38 times at 1000 and 1.73 at 1200 (V²); +3 °C at most after
+  30 s at 1200 MHz. In milliwatts only with a known current to calibrate the sag against.
   Not yet: A15 rates above 800 MHz (now possible: the ASV table has their voltages, raised
   before the clock), the A7s
   with caches (the CCI's snoops, or cache maintenance at each hand-over), the TMU's interrupts instead of polling, the

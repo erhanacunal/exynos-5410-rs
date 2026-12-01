@@ -83,7 +83,8 @@ cite its files.
 - `kfc_test/`: the Cortex-A7 cluster as SBOOT left it (power, KPLL, `vdd_kfc`, the SYSRAM boot
   words, the CCI), then its cores started from the keyboard, each reporting its ID registers,
   cache sizes and its clock every 10 ms; `a` starts cores 1-3, turns voltage scaling on and
-  sweeps every A7 rate up and down, each confirmed by the running cores' cycle counters
+  sweeps every A7 rate up and down, each confirmed by the running cores' cycle counters; `e`
+  measures the A7s' cost at each rate by the battery's voltage sag and the temperature sensors
 - `ext4_test/`: ext4 on USERDATA (`exynos_5410_ext4`, over the user's `ext4_rs`): what it holds, the
   first-run format after the `F` key, mount, a counter and an 8 MiB file written and read back
 - `emmc_test/`: reads the eMMC: status, `EXT_CSD`, the GPT, a checksum of each partition's start
@@ -472,6 +473,19 @@ core 1 started in 269 us
   voltage at each. A change takes 76-78 µs when only S changes or KPLL relocks from above
   MPLL, 320-350 µs with a relock above 600 MHz (the voltage first when rising), 580 µs with a
   relock below MPLL (800 MHz's voltage held meanwhile, then lowered again).
+- The A7s' cost (`e`, on battery, A15s at 200 MHz and 900 mV): cores 1-3 alternate between a
+  register-only multiply-add loop and `wfe` every 3 s, six times per rate; the cell's voltage
+  (MAX17048, 78 µV a bit) sags with the extra current. Busy less idle, so without leakage, in
+  battery sag (proportional to power, by the unknown battery and board resistance):
+  200 MHz 950 mV 2.45 mV, 400 MHz 5.91, 600 MHz 1.0 V 8.78, 600 MHz 950 mV 8.32, 800 MHz
+  1012.5 mV 12.54, 1000 MHz 1125 mV 19.07, 1200 MHz 1250 mV 28.65. Per GHz, against 600 MHz at
+  950 mV: 1.14 times at 800, 1.38 at 1000, 1.73 at 1200, as the voltage squared predicts
+  (1.14, 1.40, 1.73): dynamic power, C V² f. 950 mV against SBOOT's 1.0 V at 600 MHz: 5 % less
+  (the square gives 10 %; the cycles spread ±1 mV). The idle cores ran no blocks, the busy ones
+  the expected count; `CRATE` did not follow (the gauge's model filters it).
+- The hottest sensor after 30 s busy, against 20 s idle (about 44-47 °C): no change at 200,
+  +1 °C from 400 to 800 MHz, +2 at 1000, +3 at 1200. The sensors are not by the A7s: all four
+  rise together, by 1-3 °C.
 
 `emmc_test`:
 

@@ -15,8 +15,12 @@
 //! scaling on, the sweep), `r` restart, `d` download mode (both with SBOOT's voltage back).
 //!
 //! A started A7 core writes to its mailbox: word 0 `0xA7A7_000n`, 1 `MIDR`, 2 `MPIDR`, 3
-//! `CLIDR`, 4 and 5 `CCSIDR` of L1 D and L2, then for ever: word 6 its clock in MHz measured by
-//! its cycle counter against the MCT over 10 ms, word 7 the count of those measurements.
+//! `CLIDR`, 4 and 5 `CCSIDR` of L1 D and L2, then for ever: a block of register-only work
+//! ([`energy::spin`], 3-20 ms by the rate), word 6 its clock in MHz measured over the block by
+//! its cycle counter against the MCT, word 7 the count of blocks. While the A15s post
+//! [`energy::MODE_IDLE`] in word 8 it waits in `wfe` instead.
+//!
+//! `e` measures what the A7s cost at each rate ([`energy`]).
 
 #![no_std]
 #![no_main]
@@ -28,6 +32,8 @@ use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::s2mps11::{BUCK_KFC, REG_B6CTRL1, S2mps11};
 use exynos_5410_rs::kfc::{self, Route};
 use exynos_5410_rs::{BootArgs, console, cpu, kfcfreq, mmu, print, println};
+
+mod energy;
 
 exynos_5410_rs::entry!(main);
 
@@ -68,7 +74,7 @@ fn main(_args: BootArgs) -> ! {
     println!("kfcfreq::init: {:?} MHz ceiling; registers {:x?}", kfcfreq::init(), kfcfreq::registers());
 
     println!(
-        "\nkfc_test ready. Keys: p power, 0-3 start by pen, 4-7 start by switch, w-z power off, m mailboxes, i state, r restart, d download"
+        "\nkfc_test ready. Keys: p power, 0-3 start by pen, 4-7 start by switch, w-z power off, m mailboxes, i state, v scaling, s sweep, a all, e energy, r restart, d download"
     );
     let uart = console::uart();
     loop {
@@ -98,6 +104,10 @@ fn main(_args: BootArgs) -> ! {
             b'i' => print_state("now"),
             b'v' => toggle_scaling(&asv),
             b's' => sweep(mct),
+            b'e' => {
+                energy::run(mct, &asv);
+                println!("kfc_test energy done");
+            }
             b'a' => {
                 for core in 1..4 {
                     if !kfc::is_online(core) {
@@ -244,7 +254,7 @@ fn print_mailboxes(mct: Mct) {
 }
 
 /// Runs on an A7 core, MMU and data cache off: reports, then counts.
-fn little(core: usize) -> ! {
+pub(crate) fn little(core: usize) -> ! {
     let mailbox = kfc::mailbox(core);
     mailbox.write(1, cpu::read_midr());
     mailbox.write(2, cpu::read_mpidr());
@@ -254,11 +264,18 @@ fn little(core: usize) -> ! {
     mailbox.write(0, 0xA7A7_0000 | core as u32);
     let mct = Mct::new();
     cpu::start_cycle_counter();
+    energy::enable_event_stream();
     let mut count: u32 = 0;
     loop {
-        let begin = cpu::read_cycle_counter();
-        mct.delay_ms(10);
-        mailbox.write(6, cpu::read_cycle_counter().wrapping_sub(begin) / 10_000);
+        if mailbox.take(energy::WORD_MODE) == energy::MODE_IDLE {
+            cpu::wfe();
+            continue;
+        }
+        let cycles = cpu::read_cycle_counter();
+        let begin = mct.micros();
+        energy::spin(energy::SPIN_ITERATIONS);
+        let micros = (mct.micros() - begin).max(1) as u32;
+        mailbox.write(6, cpu::read_cycle_counter().wrapping_sub(cycles) / micros);
         count = count.wrapping_add(1);
         mailbox.write(7, count);
     }

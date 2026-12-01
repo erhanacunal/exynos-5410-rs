@@ -233,6 +233,8 @@ GPUs took teams years). Phases, each a stopping point:
 - `gpu_render_test` does not answer `r` (or anything on the UART) once it has printed its
   done line, even after a clean run (2026-11-30, four times): the phone has to be restarted
   by hand. Find where it waits (the key loop, the interrupts it left on).
+  2026-12-01: with the test's SVC stack at 64 KiB (16 KiB overflowed), it answered `r` after
+  each of seven runs: the overflow may have been the cause. Close it if it stays so.
 
 - GPU render: the render itself (5 ms for 1080 x 1920) is now almost all of a frame. Where it
   goes (the background object's copy of the whole source, the three cores' split) is the

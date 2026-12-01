@@ -259,10 +259,17 @@ GPUs took teams years). Phases, each a stopping point:
    8. Done: constants a loop loads (in blocks and loops in it too) loaded once before the
       outermost loop, found by lowering once and lowering again (the plain program kept if
       that runs out of temporaries). Measured: 142 of 142 probes, 45 scene checks.
-   9. Next: `vdp`. Measured (11 probes): its products are not rounded and its sum is
-      rounded once (ties up), so a dot by it is not bit for bit today's `vmul`/`vmad` one;
-      four lanes need `vdp4` in a dual-issue pair (A from an internal register), two lanes
-      `vdp` with A's next two registers finite.
+   9. Done: `dot` of three or four floats by `vdp3`/`vdp4` in two dual-issue pairs (`vmov4
+      i0, a + frcp d, i1`, then `vdp4 d, i0, b + frcp i1, i2`): 2 instructions, not 4.
+      Measured first (11 probes): the products not rounded, the sum rounded once (ties up),
+      so it may differ from products then sums in the last bit; always lowered so, the same
+      expression gives the same bits in every program. A negated first source's sign put on
+      the second, sources out of reach (an odd register) copied, once if the same. Measured:
+      161 of 161 probes (8 new: three lanes, a sign, the rounding, a block, two dots, a loop,
+      a normalize; the result at an odd register), 45 scene checks pixel exact. Two-lane dots
+      stay products and a sum (`vdp`'s second source a pair: A's next registers would have
+      to be finite).
+  10. Next: to be planned.
 
 ## Open items, smaller
 

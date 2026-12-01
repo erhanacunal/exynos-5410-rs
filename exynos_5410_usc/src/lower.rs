@@ -17,6 +17,11 @@
 //! instructions is written in place by them, when they take the output's bank and nothing in
 //! between reads or writes those registers.
 //!
+//! **Dot products** of three or four floats are two dual-issue pairs: `vmov4 i0, a` (its
+//! other operation a `frcp` into the result's register, written again next), then `vdp4 d,
+//! i0, b` (its other a `frcp` into i1). Their sources are read four registers from an even
+//! number; a negated first source's sign goes on the second.
+//!
 //! **Constants in loops.** A constant a loop's body loads (`limm`) is loaded before the
 //! outermost loop instead, once: the program is lowered once to find them, then again with
 //! them loaded there (unless that runs out of temporaries).
@@ -34,7 +39,9 @@
 //! in it lives to the loop's branch back, as the next turn reads it again; what a loop reads is
 //! live at its end.
 
-use exynos_5410_usse::{Bank, Chan, Cond, Inst, MAX_ARGS, Mods, Op, Operand, PackFormat, Pred, Swizzle, Test, encode};
+use exynos_5410_usse::{
+    Bank, Chan, Cond, Inst, MAX_ARGS, Mods, Op, Operand, PackFormat, Pred, Second, Swizzle, Test, encode,
+};
 
 use crate::ir::{Builder, Loc, MAX_CARRIED, MAX_VALUES, Node, Ty, Value};
 use crate::{Error, MAX_INSTS, Program};
@@ -49,7 +56,7 @@ const NO: u16 = u16::MAX;
 const IDENTITY: [u8; 4] = [0, 1, 2, 3];
 
 /// Where a source's components are.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Base {
     /// In place, from this register.
     Fixed(Bank, u32),
@@ -393,11 +400,27 @@ impl<'b> Lower<'b> {
     fn realize_with(&self, m: &MInst, phys: bool, odd: u16) -> Inst {
         let mut i = m.inst;
         let n = i.operands().len();
-        for k in 0..MAX_ARGS {
-            i.args[k] = self.place(i.args[k], m.refs[k], phys);
-            if odd != NO && m.refs[k].vreg == odd {
-                i.args[k].num += 1;
+        let at = |o: Operand, r: Ref| {
+            let mut o = self.place(o, r, phys);
+            if odd != NO && r.vreg == odd {
+                o.num += 1;
             }
+            o
+        };
+        // A dual-issue pair's second operation: its operands' references after the first's.
+        if let Some(mut sec) = i.second {
+            let ns = sec.operands().len();
+            for (j, o) in sec.args.iter_mut().enumerate().take(ns) {
+                *o = at(*o, m.refs.get(n + j).copied().unwrap_or(NOREF));
+            }
+            for k in 0..n {
+                i.args[k] = at(i.args[k], m.refs[k]);
+            }
+            i.second = Some(sec);
+            return i;
+        }
+        for k in 0..MAX_ARGS {
+            i.args[k] = at(i.args[k], m.refs[k]);
         }
         let vector = matches!(i.op, Op::Vadd | Op::Vmul | Op::Vmin | Op::Vmax | Op::Vmad | Op::Vfrc);
         let complex = matches!(i.op, Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp);
@@ -1212,6 +1235,111 @@ impl<'b> Lower<'b> {
 
     /// Component `j` of `src` (plain) into component `k` of `d`: a `mov`, or a constant the
     /// hardware does not have by `limm`.
+    /// `s`'s `lanes` components read in place as a dual-issue pair's vector source (four
+    /// registers from its number, `-` allowed if `neg`), if they are a register's, in order.
+    fn in_place(&self, s: Src, lanes: u8, neg: bool) -> Option<(Operand, Ref)> {
+        let l = lanes as usize;
+        if s.abs || (s.neg && !neg) || s.n != lanes || s.swz[..l] != IDENTITY[..l] {
+            return None;
+        }
+        let mut o = match s.base {
+            Base::V(v) if v != NO => {
+                return Some((
+                    Operand { neg: s.neg, ..Operand::r(0) },
+                    Ref { vreg: v, off: 0, comps: (1 << lanes) - 1, def: false },
+                ));
+            }
+            Base::Fixed(bank, n) => Operand::new(bank, n),
+            _ => return None,
+        };
+        o.neg = s.neg;
+        Some((o, NOREF))
+    }
+
+    /// An instruction as it is, its operands' references (a dual-issue pair's second
+    /// operation's after the first's).
+    fn push_inst(&mut self, inst: Inst, refs: [Ref; MAX_ARGS], width: [u8; MAX_ARGS]) -> Result<(), Error> {
+        if self.n == MAX_INSTS {
+            return Err(Error::Full);
+        }
+        let keeps = if self.ctl.0 != Pred::None && refs[0].def { Ref { def: false, ..refs[0] } } else { NOREF };
+        let mut inst = inst;
+        inst.pred = self.ctl.0;
+        self.insts[self.n] = MInst { inst, refs, width, dead: false, keeps };
+        self.n += 1;
+        Ok(())
+    }
+
+    /// `d` = a · b of `lanes` (3 or 4) floats, by two dual-issue pairs: a into the internal
+    /// register i0 (`vmov4`; its second operation, a `frcp` of i1, writes `d`, which the next
+    /// instruction writes again), then `vdp4 d, i0, b` (its second a `frcp` into i1, which
+    /// nothing reads). Each pair reads four registers from a source's number (three lanes:
+    /// the fourth unread); a source not read so in place is copied to a temporary first.
+    fn dot(&mut self, lanes: u8, a: Src, b: Src, d: u16) -> Result<(), Error> {
+        let (mov, dp) = if lanes == 4 { (Op::Vmov4, Op::Vdp4) } else { (Op::Vmov3, Op::Vdp3) };
+        let s = Mods::SKIPINV;
+        let i = |n: u32| Operand::new(Bank::Internal, n);
+        let frcp =
+            |d: Operand, x: Operand| Some(Second { op: Op::Frcp, args: [d, x, Operand::imm(0), Operand::imm(0)] });
+        let out = Ref { vreg: d, off: 0, comps: 1, def: true };
+        let pair = |l: &Self, a: (Operand, Ref), b: (Operand, Ref)| {
+            let mut first = Inst::new(mov, &[i(0), a.0]).with(s);
+            first.second = frcp(Operand::r(0), i(1));
+            let mut then = Inst::new(dp, &[Operand::r(0), i(0), b.0]).with(s);
+            then.second = frcp(i(1), i(2));
+            let m1 = MInst {
+                inst: first,
+                refs: [NOREF, a.1, out, NOREF, NOREF],
+                width: [0, 4, 1, 0, 0],
+                dead: false,
+                keeps: NOREF,
+            };
+            let m2 = MInst {
+                inst: then,
+                refs: [out, NOREF, b.1, NOREF, NOREF],
+                width: [1, 0, 4, 0, 0],
+                dead: false,
+                keeps: NOREF,
+            };
+            let ok = encode(&l.realize(&m1, false)).is_ok() && encode(&l.realize(&m2, false)).is_ok();
+            ok.then_some((m1, m2))
+        };
+        // The products the same either way: the one not read in place second (where it may
+        // be negated), and a's sign on b.
+        let (a, mut b) = if self.in_place(a, lanes, false).is_none() && self.in_place(b, lanes, false).is_some() {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        let a = if a.neg && !a.abs && !b.abs {
+            b.neg = !b.neg;
+            Src { neg: false, ..a }
+        } else {
+            a
+        };
+        // Sources not read in place copied (one copy if they are the same); then, if the pair
+        // does not encode (a register out of its reach), those from other banks too.
+        let same = |x: Src, y: Src| x.base == y.base && x.swz == y.swz && x.n == y.n && x.abs == y.abs;
+        let mut srcs = [a, b];
+        for round in 0..2 {
+            let shared = same(srcs[0], srcs[1]) && !srcs[0].neg;
+            for k in 0..2 {
+                let x = srcs[k];
+                let fixed = !matches!(x.base, Base::V(_));
+                if self.in_place(x, lanes, k == 1).is_none() || (round == 1 && fixed) {
+                    srcs[k] = if k == 1 && shared { Src { neg: x.neg, ..srcs[0] } } else { self.copy(x, false)? };
+                }
+            }
+            let a = self.in_place(srcs[0], lanes, false).ok_or(Error::Encode(dp))?;
+            let b = self.in_place(srcs[1], lanes, true).ok_or(Error::Encode(dp))?;
+            if let Some((m1, m2)) = pair(self, a, b) {
+                self.push_inst(m1.inst, m1.refs, m1.width)?;
+                return self.push_inst(m2.inst, m2.refs, m2.width);
+            }
+        }
+        Err(Error::Encode(dp))
+    }
+
     fn put(&mut self, s: Mods, d: u16, k: u8, src: Src, j: u8) -> Result<(), Error> {
         match src.base {
             Base::Float(c)
@@ -1255,6 +1383,14 @@ impl<'b> Lower<'b> {
                 for h in pairs(n) {
                     self.select(Op::Vmad, s, &[half(h), vec(a, h), vec(b, h), vec(c, h)], &[(1, 2)])?;
                 }
+            }
+            Node::Dot(a, b) => {
+                let lanes = match self.b.ty(a) {
+                    Some(Ty::Float(k)) => k,
+                    _ => 4,
+                };
+                let (a, b) = (self.src(a), self.src(b));
+                self.dot(lanes, a, b, d)?;
             }
             Node::Frac(a) => {
                 let a = self.src(a);

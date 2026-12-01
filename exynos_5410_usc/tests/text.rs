@@ -282,3 +282,41 @@ p0 br #-8
 "
     );
 }
+
+/// Dot products of three and four by dual-issue pairs: the first source into i0 (the pair's
+/// `frcp` writing the result's register, written again next), then `vdp`; a negated first
+/// source's sign on the second; one copy of a source both read and out of reach (pa1, odd).
+#[test]
+fn dots() {
+    let listing = |src: &str| parse(src).unwrap().compile().unwrap().to_string();
+    assert_eq!(
+        listing("let a = pa0: vec4; let b = sa0: vec4; pa0 = dot(a, b);"),
+        "vmov4.skipinv i0, pa0 + frcp pa0, i1
+vdp4.skipinv pa0, i0, sa0 + frcp i1, i2
+"
+    );
+    assert_eq!(
+        listing("let a = pa0: vec3; let b = sa4: vec3; pa0 = dot(a, b) + 1.0;"),
+        "vmov3.skipinv i0, pa0 + frcp r0, i1
+vdp3.skipinv r0, i0, sa4 + frcp i1, i2
+vadd.skipinv pa0.x, r0.xxxx, c1.yyyy
+"
+    );
+    assert_eq!(
+        listing("let a = pa0: vec4; pa0 = dot(-a, a);"),
+        "vmov4.skipinv i0, pa0 + frcp r0, i1
+vdp4.skipinv r0, i0, -pa0 + frcp i1, i2
+mov.skipinv pa0, r0
+"
+    );
+    assert_eq!(
+        listing("let a = pa1: vec4; pa0 = dot(a, a);"),
+        "mov.skipinv r0, pa1
+mov.skipinv r1, pa2
+mov.skipinv r2, pa3
+mov.skipinv r3, pa4
+vmov4.skipinv i0, r0 + frcp pa0, i1
+vdp4.skipinv pa0, i0, r0 + frcp i1, i2
+"
+    );
+}

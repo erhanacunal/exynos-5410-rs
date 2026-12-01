@@ -549,6 +549,107 @@ const PROBES: &[Probe] = &[
         },
     },
     Probe {
+        name: "usc text: dot of three (vdp3; (1, 2, 3).(16, 32, 64): 272)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let a = vec(1.0, 2.0, 3.0) + z;
+                 let b = vec(16.0, 32.0, 64.0) + z;
+                 pa0 = dot(a, b);",
+            );
+            272.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: dot of a negated (its sign on b: -336)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let a = vec(1.0, 2.0, 3.0, 0.5) + z;
+                 let b = vec(16.0, 32.0, 64.0, 128.0) + z;
+                 pa0 = dot(-a, b);",
+            );
+            (-336.0f32).to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: dot rounded as vdp (once: 2^-11 + 2^-24; by products, 2^-11 + 2^-23)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let a = vec(1.000244140625, 1.0, 0.0, 0.0) + z;
+                 let b = vec(1.000244140625, -1.0, 0.0, 0.0) + z;
+                 pa0 = dot(a, b);",
+            );
+            0x3a00_0400
+        },
+    },
+    Probe {
+        name: "usc text: dot in a block (1, 2, 3, 4) squared where 0.25 < 0.5: 30",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let a = vec(1.0, 2.0, 3.0, 4.0) + z;
+                 let x = z + 0.25;
+                 let d = if x < 0.5 { dot(a, a) } else x;
+                 pa0 = d;",
+            );
+            30.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: two dots (i0 written again): 11 + 2 x 5.3125",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let a = vec(1.0, 2.0, 3.0, 4.0) + z;
+                 let b = vec(0.5, 0.25, 2.0, 1.0) + z;
+                 pa0 = dot(a, b) + dot(b, b) * 2.0;",
+            );
+            21.625f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: a dot by a single float after it (11 x 5: 55; pairs' y)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let a = vec(1.0, 2.0, 3.0, 4.0) + z;
+                 let b = vec(0.5, 0.25, 2.0, 1.0) + z;
+                 pa0 = dot(a, b) * (z + 5.0);",
+            );
+            55.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: dots summed in a loop (3 turns of 30: 90)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let a = vec(1.0, 2.0, 3.0, 4.0) + z;
+                 let s = z;
+                 let i = z;
+                 while i < 3.0 {
+                     s = s + dot(a, a);
+                     i = i + 1.0;
+                 }
+                 pa0 = s;",
+            );
+            90.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: normalize of three ((3, 0, 4): 0.6, 0, 0.8 packed)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let n = normalize(vec(3.0, 0.0, 4.0) + z);
+                 pa0 = pack(vec(n, 1.0));",
+            );
+            bytes([0.6, 0.0, 0.8, 1.0])
+        },
+    },
+    Probe {
         name: "usc: less than a constant (0.375 < 0.5: 1.0, 0.75 < 0.5: 0.0), summed",
         build: |b| {
             let (x, y) = (f(b, &[0.375]), f(b, &[0.75]));

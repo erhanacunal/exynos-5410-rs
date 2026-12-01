@@ -411,7 +411,10 @@ From `gpu_render_test`'s probes 71–89 (constants into registers, the result re
   (`vmul` then `vadd`: 2^-11 + 2^-23); (2^24, 1, 1, −2^24)·1: 2 (in floats 0); (2^60, 1,
   −2^60)·1: 0; (1, 2^-24)·1: 1 + 2^-23 (a tie, up); (−1, −1, −1, −1)·0: −0. `vdp3` leaves w
   out (an infinite w gives 272, not NaN). A paired `vdp4` to r0 writes r0 only. So a dot by
-  `vdp` is not bit for bit the `vmul`/`vmad` one. Probes 102 to 112.
+  `vdp` is not bit for bit the `vmul`/`vmad` one. Probes 102 to 112. A paired `vdp4` or
+  `vdp3` writes an odd register as well (r7, read back as `r6.yyyy`); `vdp3` reads neither
+  source's w (B's w the unused result of the pair before, the dot right). The compiler's
+  `dot` (probes 152 to 159).
 - **Rounding.** `vadd` to the nearest, ties to even (1 + 2^-24: 1.0). `vmul` to the nearest,
   ties up ((1 + 2^-12)^2: 1 + 2^-11 + 2^-23, not to even; 1 + 2^-12 + 2^-13 + 2^-25, not a
   tie: 1 + 2^-12 + 2^-13). `vmad` is not fused: its product rounded as `vmul`'s, then its

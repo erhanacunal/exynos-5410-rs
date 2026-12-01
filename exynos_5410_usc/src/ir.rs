@@ -79,6 +79,9 @@ pub(crate) enum Node {
     Float(Op, Value, Value),
     /// a × b + c.
     Mad(Value, Value, Value),
+    /// The dot product of two vectors of three or four floats (`vdp3`, `vdp4`): the products
+    /// not rounded, the sum rounded once.
+    Dot(Value, Value),
     /// x − floor(x).
     Frac(Value),
     /// `vrcp`, `vrsq`, `vlog`, `vexp`, a component at a time.
@@ -132,7 +135,7 @@ impl Node {
                 ([a, p, p, p], 1)
             }
             Node::Unpack(a) | Node::Pack(a) | Node::Sample2d(a, _) | Node::Else(a) => ([a, p, p, p], 1),
-            Node::Float(_, a, b) | Node::Int(_, a, b) | Node::If(_, a, b) => ([a, b, p, p], 2),
+            Node::Float(_, a, b) | Node::Int(_, a, b) | Node::If(_, a, b) | Node::Dot(a, b) => ([a, b, p, p], 2),
             Node::Mad(a, b, c) | Node::EndIf(a, b, c) => ([a, b, c, p], 3),
             Node::Select(_, a, b, c, d) => ([a, b, c, d], 4),
             Node::Vec(v, n) => (v, n as usize),
@@ -486,10 +489,17 @@ impl Builder {
         }
     }
 
-    /// The dot product.
+    /// The dot product: of three or four floats each, by `vdp` (the products not rounded,
+    /// the sum rounded once, ties up: it may differ from [`mul`](Self::mul) then
+    /// [`sum`](Self::sum) in the last bit); else the products summed.
     pub fn dot(&mut self, a: Value, b: Value) -> Value {
-        let p = self.mul(a, b);
-        self.sum(p)
+        match (self.floats(a), self.floats(b)) {
+            (Some(n @ (3 | 4)), Some(m)) if n == m => self.push(Node::Dot(a, b), Ty::Float(1)),
+            _ => {
+                let p = self.mul(a, b);
+                self.sum(p)
+            }
+        }
     }
 
     /// The vector scaled to length 1.

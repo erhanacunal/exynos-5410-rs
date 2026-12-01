@@ -779,6 +779,12 @@ core 1 started in 269 us
   loads by `limm` is loaded once before the outermost loop, the same instructions but fewer
   run (a block in a loop: 10.0 and −3.0 no longer loaded each turn). 142 of 142 probes, 45
   scene checks pixel exact.
+- `vdp`'s arithmetic measured (11 probes): the products not rounded, the sum wider than a
+  float but not exact, rounded once, ties up; `vdp3` leaves w out. The compiler's `dot` of
+  three or four floats by it, in two dual-issue pairs (the first source into `i0` by
+  `vmov4`, then `vdp4`; each pair's other operation a `frcp` whose result is unused): 2
+  instructions where products and sums took 4, possibly differing from them in the last
+  bit, always lowered the same way. 161 of 161 probes, 45 scene checks pixel exact.
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

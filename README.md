@@ -768,6 +768,13 @@ core 1 started in 269 us
   16 × red taken down by 1, against ceil worked out without it, 4 off the test where wrong):
   45 scene checks pixel exact, so a predicated branch back is taken pixel by pixel too (the
   scene renders in 7.5 ms, not 6.5). A negated hardware constant (`-c1`) read as its negation.
+- The compiler's single floats two to a register pair: one at an odd register is written by
+  a vector instruction's lane y (its sources' lane y reading what lane x did) and read as
+  `r0.yyyy`, a complex instruction's source as `r0.y`. Allowed where each instruction on it
+  encodes so; the program kept with or without, the fewer instructions then temporaries.
+  142 of 142 probes (the loops with four carried values in 5 and 7 temporaries, not 9; the
+  select probes in 4, not 7), the predicate scenes' loop programs in 3: 45 scene checks pixel
+  exact.
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

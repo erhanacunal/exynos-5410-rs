@@ -17,6 +17,12 @@
 //! instructions is written in place by them, when they take the output's bank and nothing in
 //! between reads or writes those registers.
 //!
+//! **Single floats** are made in a pair's first register, at an even number. Where every
+//! instruction that reads or writes one encodes with it at an odd number (a pair's second
+//! register: a vector instruction writes lane y and reads its sources' lane y there, a source
+//! is read through the pair below with `.y`), the allocator may put it there, so that two
+//! share a pair. A program is compiled both ways; the fewer instructions, then temporaries.
+//!
 //! **Loops.** A loop is a body and a branch back to its start while its test holds (after a
 //! test that skips it, for a `while` loop). Each value carried round it has a register: its
 //! initial value copied there before the loop, the next turn's at the end (or computed there in
@@ -299,6 +305,8 @@ struct Lower<'b> {
     needed: [bool; MAX_VALUES],
     /// The products computed by the sum that reads them ([`compile`]).
     fused: [bool; MAX_VALUES],
+    /// The integer virtual registers.
+    int: [bool; MAX_VREGS],
 }
 
 /// An operand as tried: the encoder's operand and its virtual register.
@@ -314,6 +322,7 @@ impl<'b> Lower<'b> {
             Ty::Int => (1, 1),
         };
         self.vregs[self.nv] = VReg { n: ty.regs(), size, align, fixed: None, phys: 0 };
+        self.int[self.nv] = ty == Ty::Int;
         self.nv += 1;
         Ok(self.nv as u16 - 1)
     }
@@ -339,9 +348,60 @@ impl<'b> Lower<'b> {
     }
 
     fn realize(&self, m: &MInst, phys: bool) -> Inst {
+        self.realize_with(m, phys, NO)
+    }
+
+    /// Whether `v` is a single float in a temporary.
+    fn single(&self, v: u16) -> bool {
+        let r = &self.vregs[v as usize];
+        r.n == 1 && r.fixed.is_none() && (r.align == 2 || r.size == 1) && !self.int[v as usize]
+    }
+
+    /// The instruction as encoded, `odd` (a virtual register, or `NO`) placed one register on
+    /// (to try it at an odd number). A single float at an odd register is read and written
+    /// through the pair below it: a vector instruction writing it writes lane y, its sources'
+    /// lane y reading what their lane x did; a vector source reads `.y` for `.x`, a complex
+    /// instruction's source the component after.
+    fn realize_with(&self, m: &MInst, phys: bool, odd: u16) -> Inst {
         let mut i = m.inst;
+        let n = i.operands().len();
         for k in 0..MAX_ARGS {
             i.args[k] = self.place(i.args[k], m.refs[k], phys);
+            if odd != NO && m.refs[k].vreg == odd {
+                i.args[k].num += 1;
+            }
+        }
+        let vector = matches!(i.op, Op::Vadd | Op::Vmul | Op::Vmin | Op::Vmax | Op::Vmad | Op::Vfrc);
+        let complex = matches!(i.op, Op::Vrcp | Op::Vrsq | Op::Vlog | Op::Vexp);
+        if !vector && !complex {
+            return i;
+        }
+        let moved: [bool; MAX_ARGS] = core::array::from_fn(|k| {
+            let r = m.refs[k];
+            k < n && r.vreg != NO && i.args[k].bank == Bank::Temp && i.args[k].num % 2 == 1 && self.single(r.vreg)
+        });
+        let lanes = |o: &Operand| core::array::from_fn::<u8, 4, _>(|l| (o.swizzle.0 >> (3 * l) & 7) as u8);
+        if moved[0] && m.refs[0].def && i.args[0].mask == 1 {
+            i.args[0].num -= 1;
+            i.args[0].mask = 2;
+            if vector {
+                for o in &mut i.args[1..n] {
+                    let mut l = lanes(o);
+                    l[1] = l[0];
+                    o.swizzle = Swizzle::new(l);
+                }
+            }
+        }
+        for (k, o) in i.args.iter_mut().enumerate().take(n).skip(1) {
+            if !moved[k] || m.refs[k].def {
+                continue;
+            }
+            o.num -= 1;
+            if vector {
+                o.swizzle = Swizzle::new(lanes(o).map(|c| if c == 0 { 1 } else { c }));
+            } else {
+                o.comp += 1;
+            }
         }
         i
     }
@@ -1364,6 +1424,24 @@ impl<'b> Lower<'b> {
         }
     }
 
+    /// The single floats that may go at odd registers: each instruction reading or writing
+    /// one encodes with it there.
+    fn odd_singles(&mut self) {
+        for v in 0..self.nv as u16 {
+            if !self.single(v) {
+                continue;
+            }
+            let ok = self.insts[..self.n]
+                .iter()
+                .filter(|m| !m.dead && m.refs.iter().chain([&m.keeps]).any(|r| r.vreg == v))
+                .all(|m| encode(&self.realize_with(m, false, v)).is_ok());
+            if ok {
+                let r = &mut self.vregs[v as usize];
+                (r.size, r.align) = (1, 1);
+            }
+        }
+    }
+
     /// Registers for the temporaries; how many there are.
     fn allocate(&mut self) -> Result<u32, Error> {
         // Each component's first write and last read: an instruction j reads at 2j, writes at
@@ -1484,11 +1562,22 @@ fn swizzle(s: Swizzle) -> Spec {
     Spec::Fixed(Operand::new(Bank::Swizzle, s.0 as u32), 0)
 }
 
-/// [`Builder::compile`].
+/// [`Builder::compile`]: single floats at even registers only, and where they may be at odd
+/// ones too; the program with the fewer instructions, then temporaries (and the one that
+/// encodes, if only one does).
 pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
     if let Some(e) = b.error {
         return Err(e);
     }
+    let even = compile_with(b, false);
+    match (even, compile_with(b, true)) {
+        (Ok(e), Ok(o)) if (o.len, o.temps) < (e.len, e.temps) => Ok(o),
+        (Err(_), o @ Ok(_)) => o,
+        (e, _) => e,
+    }
+}
+
+fn compile_with(b: &Builder, odd: bool) -> Result<Program, Error> {
     let blank = Inst::new(Op::Mov, &[]);
     let mut l = Lower {
         b,
@@ -1507,6 +1596,7 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
         ncarried: 0,
         needed: [false; MAX_VALUES],
         fused: [false; MAX_VALUES],
+        int: [false; MAX_VREGS],
         n: 0,
         vregs: [VReg { n: 0, size: 0, align: 1, fixed: None, phys: 0 }; MAX_VREGS],
         nv: 0,
@@ -1611,6 +1701,9 @@ pub(crate) fn compile(b: &Builder) -> Result<Program, Error> {
         }
     }
     l.dead_code();
+    if odd {
+        l.odd_singles();
+    }
     let temps = l.allocate()?;
     let mut p = Program::empty(temps);
     // Each instruction's place in the program (the dead and the copies onto themselves gone).

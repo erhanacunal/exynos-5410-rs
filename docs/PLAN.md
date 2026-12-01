@@ -250,10 +250,14 @@ GPUs took teams years). Phases, each a stopping point:
       ranges into a loop to its branch back, a loop's constant compared loaded before it,
       negated hardware constants read as `-cN`. Measured: 140 of 140 probes, the branch scenes
       with a loop of 1 to 16 turns pixel by pixel, 45 scene checks pixel exact.
-   7. Next: a single float in one register, not a pair (a loop's counters and sums take a
-      pair each, so probes run out of r0..r7 at four carried values); constants loaded in a
-      loop moved before it (only the end test's are); `vdp` where its next registers are
-      known finite.
+   7. Done: a single float in one register: the allocator may put it at an odd number (a
+      pair's second register, written by lane y, read as `.y`) where every instruction on it
+      encodes so; each program compiled with and without, the fewer instructions then
+      temporaries. Measured: 142 of 142 probes (18 with 1 to 3 fewer temporaries, the
+      four-carried-value loops that needed 9 now in 5 and 7), the branch cores in 3 not 5,
+      45 scene checks pixel exact.
+   8. Next: constants loaded in a loop moved before it (only the end test's are); `vdp`
+      where its next registers are known finite.
 
 ## Open items, smaller
 

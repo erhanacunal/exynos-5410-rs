@@ -322,7 +322,8 @@ p0 mov.skipinv o0, c2
 }
 
 /// A block: the test, the else value, a branch over the block where the test fails (`!p0`),
-/// the block, its value; the branch goes past it.
+/// the block, its value; the branch goes past it. Its two single floats share a pair (r0's
+/// second register written by lane y, read as `.yyyy`).
 #[test]
 fn if_block() {
     let mut b = Builder::new();
@@ -341,8 +342,8 @@ fn if_block() {
 mov.skipinv o0, pa1
 !p0 br #5
 vrcp.skipinv r0, pa0
-vlog.skipinv r2, pa0
-vadd.skipinv r0.x, r0.xxxx, r2.xxxx
+vlog.skipinv r0.y, pa0
+vadd.skipinv r0.x, r0.xxxx, r0.yyyy
 mov.skipinv o0, r0
 ",
     );
@@ -384,9 +385,9 @@ mov.skipinv r0, pa1
 vadd.skipinv.tgt _, p0, r0, c0.xxxx
 mov.skipinv r0, pa1
 !p0 br #4
-mov.skipinv r2, pa1
-vlog.skipinv r2, r2
-mov.skipinv r0, r2
+mov.skipinv r1, pa1
+vlog.skipinv r0.y, r0.y
+mov.skipinv r0, r1
 mov.skipinv o0, r0
 ",
     );
@@ -441,16 +442,16 @@ fn while_loop() {
         &compile(&b),
         "vadd.skipinv.tgt _, p0, pa2, -c2.xxxx
 mov.skipinv r0, pa0
-mov.skipinv r2, pa1
-mov.skipinv r4, pa2
+mov.skipinv r1, pa1
+mov.skipinv r2, pa2
 !p0 br #7
-vadd.skipinv r4.x, -c1.yyyy, r4.xxxx
-vadd.skipinv.tgt _, p0, r4, -c2.xxxx
-mov.skipinv r6, r0
-mov.skipinv r0, r2
-mov.skipinv r2, r6
+vadd.skipinv r2.x, -c1.yyyy, r2.xxxx
+vadd.skipinv.tgt _, p0, r2, -c2.xxxx
+mov.skipinv r3, r0
+mov.skipinv r0, r1
+mov.skipinv r1, r3
 p0 br #-5
-vadd.skipinv o0.x, -r2.xxxx, r0.xxxx
+vadd.skipinv o0.x, -r0.yyyy, r0.xxxx
 ",
     );
 }

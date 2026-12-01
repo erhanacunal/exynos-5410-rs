@@ -463,6 +463,37 @@ const PROBES: &[Probe] = &[
         },
     },
     Probe {
+        name: "usc text: a loop in a loop counting up (3 × 4 turns: 12; single floats in pairs' y)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let s = z;
+                 let i = z;
+                 while i < 3.0 {
+                     let j = z;
+                     while j < 4.0 { s = s + 1.0; j = j + 1.0; }
+                     i = i + 1.0;
+                 }
+                 pa0 = s;",
+            );
+            12.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc text: carried in order, counting up (a, b = a + b, a three times: 74; pairs' y)",
+        build: |b| {
+            *b = parse(
+                "let z = pa0: float;
+                 let a = z + 1.0;
+                 let b = z + 2.0;
+                 let n = z;
+                 while n < 3.0 { let t = a; a = b + a; b = t; n = n + 1.0; }
+                 pa0 = a * 10.0 + b;",
+            );
+            74.0f32.to_bits()
+        },
+    },
+    Probe {
         name: "usc text: values trading places (a, b = b, a three times from 1, 2: 21)",
         build: |b| {
             *b = parse(

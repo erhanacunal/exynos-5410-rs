@@ -20,6 +20,9 @@
 //! its cycle counter against the MCT, word 7 the count of blocks. While the A15s post
 //! [`energy::MODE_IDLE`] in word 8 it waits in `wfe` instead.
 //!
+//! `8` probes the kernel's switch handshake for A7 core 0 ([`kfc::probe_switch`]), `9` the
+//! same with `WAIT_FOR_OB_L2FLUSH`; A15 core 0 stays up in both.
+//!
 //! `e` measures what the A7s cost at each rate ([`energy`]).
 
 #![no_std]
@@ -104,6 +107,16 @@ fn main(_args: BootArgs) -> ! {
             b'i' => print_state("now"),
             b'v' => toggle_scaling(&asv),
             b's' => sweep(mct),
+            key @ (b'8' | b'9') => {
+                let l2_flag = key == b'9';
+                println!("probe_switch(0, WAIT_FOR_OB_L2FLUSH {}) ...", l2_flag);
+                let probe = kfc::probe_switch(0, little, l2_flag);
+                println!("probe_switch: {:x?}", probe);
+                mct.delay_ms(50);
+                print_mailboxes(mct);
+                print_state("after probe_switch");
+                println!("kfc_test probe done");
+            }
             b'e' => {
                 energy::run(mct, &asv);
                 println!("kfc_test energy done");

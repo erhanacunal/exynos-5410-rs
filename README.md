@@ -460,10 +460,18 @@ core 1 started in 269 us
   in 0.2-0.5 ms, in any order: MIDR 0x410fc072 (Cortex-A7 r0p2), MPIDR 0x8000010n, 32 KiB L1 D
   and 512 KiB L2, 600 MHz by their cycle counters. Running uncached, each stores its counter
   6-7.4 million times in 100 ms.
-- A7 core 0 never arrives: by the pen its firmware does not raise `PMU_SPARE2`; by the
-  switcher's route (`CORE_SWITCH` and SYSRAM + 0x18) it sets its GIC word to 1 and waits,
-  presumably for A15 core 0 to switch out; by the idle resume route (`C2_STATE`, `DIRECTGO`)
-  nothing either. So seven cores can run at once.
+- A7 core 0 does not arrive by the pen (its firmware does not raise `PMU_SPARE2`), by the
+  switcher's route alone (`CORE_SWITCH` and SYSRAM + 0x18: it sets its GIC word to 1 and
+  waits) or by the idle resume route (`C2_STATE`, `DIRECTGO`).
+- With the kernel's `bL_power_up` (`kfc::probe_switch`, key `8`): `SMC_CMD_SAVE(OP_TYPE_CORE,
+  SMC_POWERSTATE_SWITCH)` from A15 core 0 (it returns 0xfffffffa, its own command), boot mode
+  `CORE_SWITCH` (0x10), the core powered, the GIC word 1 after 52 µs and cleared: A7 core 0
+  reaches the entry 196 µs after power-on, MPIDR 0x80000100, 600 MHz, while A15 core 0 runs
+  on. So all eight cores can run at once.
+- With `WAIT_FOR_OB_L2FLUSH` too (0x30, the kernel's `SWITCH` without the CCI; key `9`): the GIC
+  word after 50 µs, but the core does not arrive within a second, and about a second later
+  the phone restarts into SBOOT by itself: the firmware waits for the outbound cluster's L2
+  flush (`SMC_CMD_SHUTDOWN`) and gives up.
 - The A7 table for group 3 (no offsets fused for the A7, `CHIP_ID4` 0x2b): 950 mV up to
   600 MHz, then 962.5, 1012.5, 1062.5, 1125, 1187.5 and 1250 mV for 700 to 1200 MHz.
   Scaling on at SBOOT's 600 MHz lowers `vdd_kfc` from 1.000 V to 950 mV (buck 6 ramps at

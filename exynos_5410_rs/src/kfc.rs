@@ -16,11 +16,12 @@
 //!
 //! SBOOT leaves the cluster's common block and L2 powered, its cores off, KPLL at 600 MHz and
 //! `vdd_kfc` (BUCK6) at 1.0 V. Cores 1 to 3 arrive in 0.2-0.4 ms (Cortex-A7 r0p2, 600 MHz by
-//! their cycle counters). Core 0 never does: by the pen the firmware does not raise
-//! `PMU_SPARE2`, and by the switch route it sets its GIC word and then waits, presumably for
-//! A15 core 0, whose boot words it shares, to switch out. The firmware also has an idle
-//! resume path (`C2_STATE` and the `DIRECTGO` words at SYSRAM + 0x20); core 0 did not take it
-//! either. So with the A15s, seven cores can run.
+//! their cycle counters). Core 0 does not by [`start_core`]: by the pen the firmware does not
+//! raise `PMU_SPARE2`, and by the switch route alone it sets its GIC word and waits. With the
+//! kernel's whole hand-over ([`probe_switch`]: `SMC_CMD_SAVE` from A15 core 0 first, the GIC
+//! word waited for and cleared) it arrives in 0.2 ms, so all eight cores can run. With
+//! `WAIT_FOR_OB_L2FLUSH` in its boot mode, as the kernel without CCI writes it, the firmware
+//! keeps it waiting for the A15 side's flush and restarts the phone about a second later.
 //!
 //! # Running beside the A15s
 //!
@@ -61,7 +62,16 @@ const GIC_STATE: usize = soc::SYSRAM_NS_BASE + 0x38;
 /// `SECONDARY_RESET` and `CORE_SWITCH` (`plat/cpu.h:164-168`), and `BOOT_MODE_MASK`.
 const SECONDARY_RESET: u32 = 1 << 1;
 const CORE_SWITCH: u32 = 1 << 4;
+/// `WAIT_FOR_OB_L2FLUSH`: part of `SWITCH` when the kernel is built without the CCI.
+const WAIT_FOR_OB_L2FLUSH: u32 = 1 << 5;
 const BOOT_MODE_MASK: u32 = 0x1F;
+/// `GIC_ENABLE_STATUS`: the firmware's GIC word once the inbound core is set up.
+const GIC_ENABLE_STATUS: u32 = 1;
+/// `SMC_CMD_SAVE`, `OP_TYPE_CORE`, `SMC_POWERSTATE_SWITCH` (`mach/smc.h`).
+const SMC_CMD_SAVE: u32 = -6i32 as u32;
+const OP_TYPE_CORE: u32 = 0;
+const SMC_POWERSTATE_SWITCH: u32 = 2;
+const GIC_FLAG_TIMEOUT_US: u64 = 10_000;
 
 const KPLL_CON0: usize = soc::CMU_BASE + 0x2_8100;
 const CLKSRC_KFC: usize = soc::CMU_BASE + 0x2_8200;
@@ -376,6 +386,98 @@ pub fn start_core(core: usize, entry: fn(usize) -> !, route: Route) -> Result<()
     };
     mmio::write(state_word, state_before);
     result
+}
+
+/// What [`probe_switch`] saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwitchProbe {
+    /// `SMC_CMD_SAVE`'s answer in `r0`.
+    pub save: u32,
+    /// The boot mode word written.
+    pub mode: u32,
+    /// How long the firmware took to set the core's GIC word to 1, in µs, if it did within
+    /// 10 ms.
+    pub gic_us: Option<u64>,
+    /// The GIC word last read.
+    pub gic_word: u32,
+    /// Whether and when the core reached the entry.
+    pub arrived: Result<u64, Error>,
+    /// The core's PMU status at the end.
+    pub power: u32,
+}
+
+/// The first half of the kernel's switch for A7 core `core` (`bL_power_up`), with A15 core
+/// `core` staying up: `SMC_CMD_SAVE(OP_TYPE_CORE, SMC_POWERSTATE_SWITCH)` from this core, the
+/// boot mode `CORE_SWITCH` (with `WAIT_FOR_OB_L2FLUSH` if `l2_flag`, as the kernel without CCI
+/// writes it) and the entry at SYSRAM + 0x18, the core powered, its GIC word waited for and
+/// cleared; then up to a second for the core to reach `entry`. An experiment: what the
+/// firmware does next without the outbound core's `SMC_CMD_SHUTDOWN` is unknown. Call it on
+/// A15 core `core`.
+pub fn probe_switch(core: usize, entry: fn(usize) -> !, l2_flag: bool) -> SwitchProbe {
+    let mut probe =
+        SwitchProbe { save: 0, mode: 0, gic_us: None, gic_word: 0, arrived: Err(Error::BootTimeout), power: 0 };
+    if core >= 4 {
+        probe.arrived = Err(Error::InvalidCore);
+        return probe;
+    }
+    if !matches!(cpu::core_type(), cpu::CoreType::CortexA15) || cpu::read_sctlr() & 1 == 0 {
+        probe.arrived = Err(Error::NotFromA15);
+        return probe;
+    }
+    ENTRIES.0[core].store(entry as *mut (), Ordering::Relaxed);
+    mmu::clean_dcache_range(ENTRIES.0.as_ptr() as usize, size_of::<Entries>());
+    write_uncached(&ONLINE.0[core], 0);
+    for word in &MAILBOXES[core].words {
+        write_uncached(word, 0);
+    }
+    if let Err(error) = power_cluster() {
+        probe.arrived = Err(error);
+        return probe;
+    }
+
+    // SAFETY: the kernel's call before powering an inbound core; it saves this core's secure
+    // context for the counterpart and returns.
+    probe.save = unsafe { crate::smc::call(SMC_CMD_SAVE, [OP_TYPE_CORE, SMC_POWERSTATE_SWITCH, 0]) };
+    let kfc_entry = __exynos_kfc_entry as *const () as usize as u32;
+    let state_word = CPU_STATE + 4 * core;
+    let gic_word = GIC_STATE + 4 * core;
+    let state_before = mmio::read(state_word);
+    probe.mode = (state_before & !BOOT_MODE_MASK) | CORE_SWITCH | if l2_flag { WAIT_FOR_OB_L2FLUSH } else { 0 };
+    mmio::write(SWITCH_ADDRESS, kfc_entry);
+    mmio::write(state_word, probe.mode);
+    cpu::dsb();
+
+    let mct = Mct::new();
+    mct.start();
+    let index = pmu::core_index(1, core, chipid::revision());
+    let begin = mct.micros();
+    pmu::core_power_on(index);
+    loop {
+        probe.gic_word = mmio::read(gic_word);
+        if probe.gic_word == GIC_ENABLE_STATUS {
+            probe.gic_us = Some(mct.micros() - begin);
+            mmio::write(gic_word, 0);
+            break;
+        }
+        if mct.micros() - begin > GIC_FLAG_TIMEOUT_US {
+            break;
+        }
+    }
+    loop {
+        if is_online(core) {
+            probe.arrived = Ok(mct.micros() - begin);
+            break;
+        }
+        if mct.micros() - begin > BOOT_TIMEOUT_US {
+            break;
+        }
+        cpu::sev();
+        mct.delay_us(BOOT_RETRY_US);
+    }
+    // `bL_inbound_setup`'s `clear_boot_flag(cpu, SWITCH)`.
+    mmio::write(state_word, state_before);
+    probe.power = pmu::core_power_status(index);
+    probe
 }
 
 /// Takes A7 core `core`'s power away (`exynos_core_power_control(.., 0)`) and waits up to

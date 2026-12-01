@@ -137,6 +137,7 @@ pub fn with_meshes<R>(programs: &Programs, source: &Surface, f: impl FnOnce(&[Me
             cull: Cull::None,
             layout: None,
             pixel: Some(OwnPixelProgram { shader: programs.layers[k], textures: &[], uniforms: &[] }),
+            buffers: None,
         };
         let mut meshes = [cube[0]; 1 + LAYERS.len()];
         for (k, mesh) in meshes[1..].iter_mut().enumerate() {

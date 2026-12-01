@@ -1314,3 +1314,45 @@ compiler emitted it) hung the render as soon as a texture had a mip filter, afte
 (no BIF fault). Without it, every instance samples, outside the triangle too. The compiler
 now drops `.skipinv` from every instruction up to its last sample, as the coordinates must
 be right in those instances too.
+
+## A small API, and an application on it (G3)
+
+`drivers::gpu` puts what `gpu_render_test` does by hand behind a few calls, the way a GL
+application sees it:
+
+- `Gpu::start(blobs, pixel event, region, size)`: VPLL, clocks, the power domain, init script
+  part 1, reset; the GPU's memory and page tables, the microkernel, a render context (4 MiB
+  parameter buffer), the program cache; the GPU's interrupt registered, the microkernel started
+  (24 ms).
+- `Gpu::program(vertex, pixel, varyings, blend)`: a `VertexProgram` and a `PixelShader` that go
+  together (`Code`: a core compiled on the host and its temporaries). `Gpu::vertices`,
+  `Gpu::indices`: `sgx_render::VertexBuffer` and `IndexBuffer`, in GPU memory once.
+  `Gpu::texture(width, height, Sampling, texel)`: RGBA8888, twiddled, every mip level made
+  from the one above (the rounded mean of four) when there is a mip filter.
+- `Display::new(gpu, window, framebuffer, background)`: a render target of the screen, the
+  bootloader's framebuffer and two back buffers, an output for each with the background
+  texture under every frame (`Output::with_background`: the background object samples any
+  `Texture` over the whole target, texture coordinates 0 to 1, so a 2 × 2 texture clamped and
+  bilinear is a gradient), an arena for each of two frames in flight; FIMD1's frame interrupt.
+- `Frame` (up to 16 `Draw`s: program, layout, vertex and index buffers, vertex uniforms,
+  textures, pixel uniforms, `State`: viewport, depth test, culling) and `Display::present`:
+  with two frames in flight it waits for the older, flips to it at the vertical sync and takes
+  its arena back, then builds the frame's scene and kicks it. `Display::finish` shows the rest.
+- `Matrix` (columns, as the vertex programs read them) and `sin_cos`.
+
+`sgx_render` gained what this needed: `Mesh::buffers` (vertices and indices already in GPU
+memory: nothing of them copied into a frame, the index bound checked once against the vertex
+count) and `Output::with_background`.
+
+`gpu_cube`, an application of its own on it: a cube of 24 vertices (position, normal, texture
+coordinates; 8 words each) and 36 indices, its vertex program (18 instructions) lighting each
+vertex (diffuse and ambient, the model's turn in the uniforms) into one varying of 3 floats
+(u, v, light), its pixel program (8 instructions) a trilinear sample of a 128 × 128 tiled
+texture (8 levels) times the light. A frame is one draw with 33 uniforms. Measured, three runs
+of 600 frames: 59.9 frames a second, 597 to 599 of each 600 flips one vertical sync apart
+(the one other 2 apart: most likely the report printed over the UART, about 35 ms, not
+checked), none late or missed, no frame rendered into the buffer on screen; a frame built in
+16 µs (the grid animation, which copies its vertices into every frame, took 53 to 58). The
+frame on screen after the first run: the background's top and bottom lines its two colours
+exactly, the cube 346 689 pixels around the middle of the screen. `gpu_render_test`
+unchanged: every check as before.

@@ -191,9 +191,14 @@ GPUs took teams years). Phases, each a stopping point:
      run for every instance (`.skipinv` hangs the render), so the compiler drops `.skipinv` up
      to the last sample ([gpu-render.md](gpu-render.md#textures-g3)). Not yet: the compressed
      formats (PVRTC), cube maps, float and luminance formats, the LOD bias and clamps.
-  7. Next: a small API over it (a frame of draws: program, layout, buffers, uniforms, textures,
-     state) and an application of its own: a turning lit, textured cube shown at the vertical
-     sync.
+  7. Done: a small API (`drivers::gpu`: `Gpu`, `Program`, vertex and index buffers in GPU
+     memory once, `Gpu::texture` with its mip levels, `Frame` of `Draw`s, `Display` triple
+     buffered with two frames in flight) and an application of its own on it (`gpu_cube`): a
+     turning lit, textured cube at 59.9 frames a second, flips one vertical sync apart, a frame
+     built in 16 µs ([gpu-render.md](gpu-render.md#a-small-api-and-an-application-on-it-g3)).
+     Not yet: a depth buffer across frames, several render targets (render to texture), the
+     uniforms of several draws in one burst.
+  8. Next: to be planned.
 
 **Our own shader compiler**, in steps, each usable on its own:
 

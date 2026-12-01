@@ -1436,6 +1436,7 @@ impl Triangle {
             cull: Cull::None,
             layout: None,
             pixel: None,
+            buffers: None,
         }
     }
 }
@@ -1482,6 +1483,77 @@ pub struct Mesh<'a> {
     /// other pixel side (`shading`, `colour`, `texture`, `modulate`, `own`); with a vertex
     /// program of our own (`vertex`) that writes its varyings ([`PixelShader`]).
     pub pixel: Option<OwnPixelProgram<'a>>,
+    /// Vertices and indices already in GPU memory, in the place of `layout`'s words and
+    /// `indices` (which are then not read): nothing of them is copied into the scene. With a
+    /// `layout` of the same stride, for its elements.
+    pub buffers: Option<Buffers<'a>>,
+}
+
+/// Vertices in GPU memory, put there once and drawn by any number of scenes ([`Buffers`]):
+/// words, a vertex every `stride` (one stream, interleaved, as [`Layout::words`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VertexBuffer {
+    /// The words.
+    pub buffer: Buffer,
+    /// Words from one vertex to the next.
+    pub stride: u32,
+    /// Vertices.
+    pub count: u32,
+}
+
+impl VertexBuffer {
+    /// `words`, a vertex every `stride`, in `alloc` (pages that must outlive every scene drawing
+    /// them).
+    pub fn new(alloc: &mut impl Allocator, words: &[u32], stride: u32) -> Result<VertexBuffer, Error> {
+        if stride == 0 || words.is_empty() || !words.len().is_multiple_of(stride as usize) {
+            return Err(Error::Vertex);
+        }
+        let buffer = alloc.alloc_words(GENERAL_HEAP, words, 16, sgx_mem::PLAIN)?;
+        Ok(VertexBuffer { buffer, stride, count: (words.len() / stride as usize) as u32 })
+    }
+}
+
+/// Indices in GPU memory (16-bit, two a word, as a scene's own), put there once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndexBuffer {
+    /// The indices.
+    pub buffer: Buffer,
+    /// How many: three a triangle.
+    pub count: u32,
+    /// The largest, which the vertices drawn with it must have.
+    pub max: u16,
+}
+
+impl IndexBuffer {
+    /// `indices` (whole triangles, at most [`MAX_INDICES`]) in `alloc` (pages that must
+    /// outlive every scene drawing them).
+    pub fn new(alloc: &mut impl Allocator, indices: &[u16]) -> Result<IndexBuffer, Error> {
+        if indices.is_empty() || !indices.len().is_multiple_of(3) || indices.len() > MAX_INDICES {
+            return Err(Error::Indices);
+        }
+        let buffer = index_words(alloc, indices)?;
+        let max = indices.iter().copied().max().unwrap_or(0);
+        Ok(IndexBuffer { buffer, count: indices.len() as u32, max })
+    }
+}
+
+/// [`Mesh::buffers`]: a mesh's vertices and indices in GPU memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Buffers<'a> {
+    /// The vertices, laid out by the mesh's [`Layout`] (its stride theirs).
+    pub vertices: &'a VertexBuffer,
+    /// The indices, each below the vertices' count.
+    pub indices: &'a IndexBuffer,
+}
+
+/// `indices` in GPU memory from `alloc`, 16 bits, two a word.
+fn index_words(alloc: &mut impl Allocator, indices: &[u16]) -> Result<Buffer, Error> {
+    let buffer = alloc.alloc(GENERAL_HEAP, (2 * indices.len() as u32).next_multiple_of(4), 16, sgx_mem::PLAIN)?;
+    for (i, pair) in indices.chunks(2).enumerate() {
+        let high = pair.get(1).copied().unwrap_or(0);
+        buffer.write(4 * i as u32, pair[0] as u32 | (high as u32) << 16);
+    }
+    Ok(buffer)
 }
 
 /// The most varyings a [`PixelShader`] has (GLES2's ten texture coordinates).
@@ -2144,16 +2216,34 @@ fn pds_state(secondary: &Buffer, secondary_data: u32, primary: &Buffer, primary_
 /// many there are.
 fn mesh_stream(alloc: &mut impl Allocator, programs: &Programs, mesh: &Mesh) -> Result<([u32; MESH_STREAM_WORDS], usize), Error> {
     let code = sgx_mem::PLAIN;
-    let index_count = mesh.indices.len();
     let primaries = match (&mesh.layout, &mesh.vertex) {
         (Some(layout), Some(_)) => layout.check().ok_or(Error::Vertex)?,
         (Some(_), None) => return Err(Error::Vertex),
         (None, _) => VERTEX_PRIMARIES,
     };
-    let vertex_count = mesh.layout.map_or(mesh.vertices.len(), |l| l.count());
-    if index_count == 0 || !index_count.is_multiple_of(3) || index_count > MAX_INDICES || mesh.indices.iter().any(|&i| i as usize >= vertex_count) {
-        return Err(Error::Indices);
-    }
+    let index_count = match &mesh.buffers {
+        Some(b) => {
+            if mesh.layout.is_none_or(|l| l.stride != b.vertices.stride) {
+                return Err(Error::Vertex);
+            }
+            if b.indices.max as u32 >= b.vertices.count {
+                return Err(Error::Indices);
+            }
+            b.indices.count as usize
+        }
+        None => {
+            let index_count = mesh.indices.len();
+            let vertex_count = mesh.layout.map_or(mesh.vertices.len(), |l| l.count());
+            if index_count == 0
+                || !index_count.is_multiple_of(3)
+                || index_count > MAX_INDICES
+                || mesh.indices.iter().any(|&i| i as usize >= vertex_count)
+            {
+                return Err(Error::Indices);
+            }
+            index_count
+        }
+    };
 
     // The pixel side: the program of the mesh's kind, and its secondary program: the dummy,
     // or with a texture one of the mesh's own that puts the TAG state in, or with a colour
@@ -2202,9 +2292,11 @@ fn mesh_stream(alloc: &mut impl Allocator, programs: &Programs, mesh: &Mesh) -> 
         code,
     )?;
 
-    // The vertices: x, y, z, colour, u, v; 24 bytes each (or the layout's words). The
-    // indices, 16 bits, two a word.
-    let (vertices, stride) = if let Some(layout) = &mesh.layout {
+    // The vertices: x, y, z, colour, u, v; 24 bytes each (or the layout's words, or the
+    // buffers' as they are). The indices, 16 bits, two a word.
+    let (vertices, stride) = if let Some(b) = &mesh.buffers {
+        (b.vertices.buffer, 4 * b.vertices.stride)
+    } else if let Some(layout) = &mesh.layout {
         let words = &layout.words[..layout.count() * layout.stride as usize];
         (alloc.alloc_words(GENERAL_HEAP, words, 16, sgx_mem::PLAIN)?, 4 * layout.stride)
     } else {
@@ -2215,11 +2307,10 @@ fn mesh_stream(alloc: &mut impl Allocator, programs: &Programs, mesh: &Mesh) -> 
         }
         (vertices, VERTEX_SIZE)
     };
-    let indices = alloc.alloc(GENERAL_HEAP, (2 * index_count as u32).next_multiple_of(4), 16, sgx_mem::PLAIN)?;
-    for (i, pair) in mesh.indices.chunks(2).enumerate() {
-        let high = pair.get(1).copied().unwrap_or(0);
-        indices.write(4 * i as u32, pair[0] as u32 | (high as u32) << 16);
-    }
+    let indices = match &mesh.buffers {
+        Some(b) => b.indices.buffer,
+        None => index_words(alloc, mesh.indices)?,
+    };
 
     // The PDS program that DMAs each vertex (one stream, stride 24, one element of 24 bytes to
     // attribute 0; or the layout's elements) and starts the vertex program ([`vertex_pds`]). With a transform or a vertex
@@ -2541,6 +2632,20 @@ impl Output {
         destination: &Surface,
         pixel_event: &[u8],
     ) -> Result<Output, Error> {
+        Output::with_background(alloc, programs, target, &Texture::surface(source), destination, pixel_event)
+    }
+
+    /// As [`Output::new`], with `background` sampled under the meshes in the place of a
+    /// surface: across the whole target, texture coordinates 0 to 1 (so a small texture is
+    /// stretched over it, filtered as it says).
+    pub fn with_background(
+        alloc: &mut impl Allocator,
+        programs: &Programs,
+        target: &RenderTarget,
+        background: &Texture,
+        destination: &Surface,
+        pixel_event: &[u8],
+    ) -> Result<Output, Error> {
         if pixel_event.len() != PIXEL_EVENT_SIZE {
             return Err(Error::Template);
         }
@@ -2590,7 +2695,7 @@ impl Output {
 
         // The background object: a pixel program that writes what the TAG samples from the
         // source, and the dummy secondary program before it.
-        let tag = tag_state(source);
+        let tag = background.tag_words();
         let background = alloc.alloc_words(
             PDS_PIXEL_HEAP,
             &[pixel_code(&programs.bg_use), 10, 0, 0xF800, tag[0], tag[1], tag[2], tag[3], 0x0700_01B5, 0x0704_0C02, 0x0704_1004, 0xAF00_0000],

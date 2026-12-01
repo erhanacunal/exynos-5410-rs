@@ -432,6 +432,7 @@ pub fn with_mesh<R>(test: &Test, programs: &Programs, source: &Surface, f: impl 
         cull: test.cull,
         layout,
         pixel,
+        buffers: None,
     };
     f(&[mesh])
 }

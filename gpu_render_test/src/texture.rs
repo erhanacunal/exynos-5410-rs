@@ -351,6 +351,7 @@ pub fn with_meshes<R, const T: usize>(textures: &Textures, tests: &[Test; T], f:
         cull: Cull::None,
         layout: None,
         pixel: Some(OwnPixelProgram { shader: textures.pixel, textures: &states[k], uniforms: &[] }),
+        buffers: None,
     };
     let meshes: [Mesh; T] = core::array::from_fn(mesh);
     f(&meshes)

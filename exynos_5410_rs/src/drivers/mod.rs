@@ -9,6 +9,7 @@ pub mod eint;
 pub mod fimd;
 pub mod gic;
 pub mod gpio;
+pub mod gpu;
 pub mod hsi2c;
 pub mod i2c;
 pub mod i2c_gpio;

@@ -79,6 +79,8 @@ cite its files.
   which copies a pattern the CPU draws into the bootloader's framebuffer through the texture
   unit and the pixel back end; compares every pixel. Then the first triangle over it, drawn
   through the TA's primitive path
+- `gpu_cube/`: an application on the GPU API (`drivers::gpu`, G3): a turning lit, textured
+  cube over a gradient, shown at the vertical sync, triple buffered
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART
@@ -823,6 +825,13 @@ core 1 started in 269 us
   each a rectangle whose pixel program writes the sampled word: 1 253 256 of 1 253 256 pixels
   exact against a model of the TAG (16-bit texels widened by repeating their high bits,
   weights in 64ths of a texel, levels blended in 64ths).
+- G3, a small API and an application on it ([gpu-render.md](docs/gpu-render.md#a-small-api-and-an-application-on-it-g3)):
+  `drivers::gpu` (`Gpu::start`, programs, vertex and index buffers kept in GPU memory,
+  textures with their mip levels, a `Frame` of `Draw`s, a `Display` triple buffered with two
+  frames in flight). `gpu_cube`: a lit cube with a trilinear tiled texture turning over a
+  gradient background, 59.9 frames a second, 597 to 599 of every 600 flips one vertical sync
+  apart, none late, none into the buffer on screen; 16 µs to build a frame. The frame checked
+  on screen: the background's edge lines exact, the cube in the middle.
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

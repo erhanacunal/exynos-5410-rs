@@ -45,6 +45,9 @@ cite its files.
 - `exynos_5410_usse/`: the USSE assembler (the SGX544's shader instructions, text to words
   and back), `no_std`; every encoding checked against the stock driver's own assembler
   ([docs/usse.md](docs/usse.md))
+- `exynos_5410_usc/`: the shader compiler, `no_std`: a program built in Rust value by value
+  (floats, integers, textures), compiled to USSE instructions, registers allocated; its
+  operands fitted by trying them on the assembler's encoder
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
   ATAGS, PMU core states, keys), then turns the MMU on and measures memory

@@ -208,9 +208,23 @@ GPUs took teams years). Phases, each a stopping point:
    sign-extended, `.o8` the byte − 128; the carry out of the 32-bit sum, back in as 1,
    through i0 or i1. The assembler now covers what the compiler below needs; the rest
    (`vmovc` on the GPU, `ima16`'s destination shift, flags-2 0x400) as it comes up.
-3. The compiler: a small shading language (or a Rust embedded one) to these instructions,
-   with register allocation over temporaries and pairs; checked on the phone against the
-   reference rasteriser as the hand-written programs were.
+3. The compiler (`exynos_5410_usc`), in steps:
+   1. Done: the Rust builder and its lowering (`Builder`: inputs in place, float and integer
+      operations, swizzles, `dot`/`normalize`/`mix`, textures, packs; straight-line code).
+      Operands fitted by trying their forms on `exynos_5410_usse::encode` (commutative
+      sources swapped, the rest copied to temporaries); per-component liveness, first-fit
+      registers; an output written in place by its value's instructions when nothing reads
+      those registers in between. On the host: `sgx_render`'s colour, texture and transform
+      programs compile to the hand-written words; modulate to the same instructions in other
+      temporaries.
+   2. Next: on the phone. `gpu_render_test` scenes from compiled programs (the colour
+      transform, modulate, a `normalize`/`rcp` one), pixel exact against the reference
+      rasteriser; the assumptions to measure: an instruction reads all its sources before it
+      writes (a destination on a source's registers), and a vector source's z/w (not used:
+      the compiler reads pairs only through x and y).
+   3. Then: copies coalesced (`vec` of moved components, `mov r4, r4`), constants shared,
+      the hardware constants (`c*`) for 0 and 1, `vdp`; branches and predicates (`select`,
+      comparisons); a text front end over the same builder.
 
 ## Open items, smaller
 

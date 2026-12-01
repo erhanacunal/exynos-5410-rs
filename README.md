@@ -81,6 +81,9 @@ cite its files.
   through the TA's primitive path
 - `gpu_cube/`: an application on the GPU API (`drivers::gpu`, G3): a turning lit, textured
   cube over a gradient, shown at the vertical sync, triple buffered
+- `g2d_test/`: FIMG2D, the 2D engine (`drivers::g2d`): fills, copies, rotations, scaling,
+  blending and format conversion, each checked pixel by pixel against a model and timed; then
+  a picture on the screen drawn by the engine
 - `pmic_test/`: reads the S2MPS11 over HS-I2C1, writing nothing to it: ID, power-on source,
   every LDO's mode and voltage
 - `uart_boot/`: stays in the BOOT partition and runs every new image from RAM, sent over the UART
@@ -851,6 +854,24 @@ core 1 started in 269 us
   too small once the program cache kept 112 probes (the animation stalled at its second
   frame, the render never reported): 64 KiB now. The animation: 206.1 frames a second one at
   a time, 222.1 two in flight, 59.9 shown.
+
+`g2d_test` (FIMG2D, `drivers::g2d`, programmed as the vendor kernel's `fimg2d4x_*`):
+
+- SBOOT leaves `CLKGATE_IP_G2D` all open (0xFFFFFFFF), `CLK_DIV_G2D` 0x12, and the engine's
+  System MMU (0x10A60000) off (`CTRL` 0, version 0x80000001): the engine reads and writes
+  physical addresses. After the reset `ROP4` is 0xCCCC (source copy) and `ALPHA` 0xFF.
+- 1080 × 1920 × 32 bits: a fill in 2.93 ms (2833 MB/s; 3.9 ms with the cache maintenance
+  around it, against 44.7 ms for the CPU writing pixel by pixel), a copy in 3.28 ms
+  (2530 MB/s each way; 4.8 ms with the caches, the CPU 83.5 ms). Bilinear 540 × 960 to full
+  screen in 11.9 ms. Both writes set the unused top byte of XRGB8888 to 0xFF.
+- Exact, every pixel: the fill, the copy, a 300 × 400 copy elsewhere with 8 pixels around it
+  untouched; the four quarter turns and both flips (`Rot90` puts the source's left column on
+  the top line); nearest scaling, 3 × up and 3 × down, samples the source under the
+  destination pixel's centre; RGB565 widened by repeating the top bits.
+- Blending, 256 × 256 each, exact against the kernel's rounding (`BLEND_ROUND_0`,
+  `((a + 1) b) >> 8`): premultiplied ARGB source over, a copy at global alpha 128, a
+  half-transparent solid colour over (65 536 of 65 536 each). Against `a b / 255` rounded,
+  source over is off by 1 in 69 % of the pixels.
 
 `pmic_test`:
 

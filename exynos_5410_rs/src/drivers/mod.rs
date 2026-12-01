@@ -7,6 +7,7 @@ pub mod dsim;
 pub mod dw_mmc;
 pub mod eint;
 pub mod fimd;
+pub mod g2d;
 pub mod gic;
 pub mod gpio;
 pub mod gpu;

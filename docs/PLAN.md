@@ -75,6 +75,12 @@ The UI should not wait for the GPU. Graphics in layers, each usable on its own:
    rotation, alpha blending, ROPs. Its whole driver is in the kernel and GPL, no userspace
    blob: `drivers/media/video/exynos/fimg2d/` (`fimg2d4x_hw.c`, `fimg2d4x_blt.c`,
    `fimg2d_clk.c`; about 4900 lines). This is the realistic hardware acceleration.
+   Done: `drivers::g2d` (fill, blit with format conversion, the Porter-Duff operations, global
+   alpha, scaling nearest and bilinear, rotation and flips, a clip window), `g2d_test`: every
+   case pixel exact against a model, a full-screen fill in 2.9 ms and copy in 3.3 ms
+   (README). Not yet: the interrupt (polled now), overlapping source and destination (the
+   direction registers), masks, ROPs, colour keys, the command list DMA (`DMA_*`, several blits
+   a start), YCbCr.
 
 **The PowerVR SGX544MP3** (`0x11800000`, `SGX544_BASEADDR`), what is known:
 

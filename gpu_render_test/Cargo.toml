@@ -7,3 +7,7 @@ license = "MIT"
 
 [dependencies]
 exynos_5410_rs = { path = "../exynos_5410_rs" }
+
+[build-dependencies]
+# The pixel programs and probes compiled on the host (the phone's stack is too small for it).
+exynos_5410_usc = { path = "../exynos_5410_usc" }

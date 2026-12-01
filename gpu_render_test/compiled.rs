@@ -1,0 +1,282 @@
+//! The programs `exynos_5410_usc` compiles for the test, run by `build.rs` on the host: the
+//! source of `$OUT_DIR/compiled.rs`, which `probes.rs` includes.
+//!
+//! - `COMPILED`: probes (as `probes::Probe`), each a program of constants whose result is
+//!   written to pa0, with the word expected, worked out here in `f32`. Their values are such
+//!   that the GPU's result is exact (sums and products of short binary fractions; reciprocals
+//!   and square roots only through a pack to bytes, which absorbs an ulp or two).
+//! - `COLOUR_CORE`, `MODULATE_CORE` (and their temporaries): the colour transform's and the
+//!   modulated texture's pixel programs, which replace `sgx_render`'s hand-written ones.
+
+use std::fmt::Write;
+
+use exynos_5410_usc::{Builder, Loc, Program, Ty, Value};
+
+/// The temporaries and instructions a probe may have (`sgx_render`'s `PROBE_TEMPS`,
+/// `PROBE_INSTRUCTIONS`).
+const PROBE_TEMPS: u32 = 8;
+const PROBE_INSTRUCTIONS: usize = 24;
+
+fn compile(name: &str, b: &Builder) -> Program {
+    b.compile().unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// 0.0..1.0 to a byte as `vpcku8f32.scale` does it (measured: rounded to the nearest, ties to
+/// even, clamped).
+fn byte(x: f32) -> u32 {
+    (x.clamp(0.0, 1.0) * 255.0).round_ties_even() as u32
+}
+
+fn bytes(v: [f32; 4]) -> u32 {
+    byte(v[0]) | byte(v[1]) << 8 | byte(v[2]) << 16 | byte(v[3]) << 24
+}
+
+struct Probe {
+    name: &'static str,
+    /// Builds the program, its result to pa0; gives the word expected.
+    build: fn(&mut Builder) -> u32,
+}
+
+fn f(b: &mut Builder, v: &[f32]) -> Value {
+    b.float(v)
+}
+
+/// The result to pa0.
+fn out(b: &mut Builder, v: Value) {
+    b.output(Loc::pa(0), v);
+}
+
+const PROBES: &[Probe] = &[
+    Probe {
+        name: "usc: mad of a pair by a single float (broadcast)",
+        build: |b| {
+            let (a, s, c) = (f(b, &[1.5, 2.0]), f(b, &[3.0]), f(b, &[0.25, 0.5]));
+            let m = b.mad(a, s, c);
+            let y = b.comp(m, 1);
+            out(b, y);
+            (2.0f32 * 3.0 + 0.5).to_bits()
+        },
+    },
+    Probe {
+        name: "usc: sub (vadd's sources swapped, the first negated)",
+        build: |b| {
+            let (a, c) = (f(b, &[5.0, 7.0]), f(b, &[1.5, 2.25]));
+            let d = b.sub(a, c);
+            let y = b.comp(d, 1);
+            out(b, y);
+            (7.0f32 - 2.25).to_bits()
+        },
+    },
+    Probe {
+        name: "usc: dot of four",
+        build: |b| {
+            let (a, c) = (f(b, &[1.0, 2.0, 3.0, 4.0]), f(b, &[0.5, 0.25, 2.0, 1.0]));
+            let d = b.dot(a, c);
+            out(b, d);
+            11.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc: a destination on its source's registers, lanes crossed (x)",
+        build: |b| {
+            let (a, c) = (f(b, &[2.0, 3.0]), f(b, &[5.0, 7.0]));
+            let yx = b.swizzle(a, "yx");
+            let m = b.mul(yx, c);
+            let x = b.comp(m, 0);
+            out(b, x);
+            15.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc: a destination on its source's registers, lanes crossed (y)",
+        build: |b| {
+            let (a, c) = (f(b, &[2.0, 3.0]), f(b, &[5.0, 7.0]));
+            let yx = b.swizzle(a, "yx");
+            let m = b.mul(yx, c);
+            let y = b.comp(m, 1);
+            out(b, y);
+            14.0f32.to_bits()
+        },
+    },
+    Probe {
+        name: "usc: pack of four (0.5 a tie, to even)",
+        build: |b| {
+            let v = f(b, &[0.0, 0.5, 1.0, 0.25]);
+            let p = b.pack_unorm8(v);
+            out(b, p);
+            bytes([0.0, 0.5, 1.0, 0.25])
+        },
+    },
+    Probe {
+        name: "usc: unpack, scale, pack",
+        build: |b| {
+            let t = b.int(0x0080_ff40);
+            let u = b.unpack_unorm8(t);
+            let q = f(b, &[0.25]);
+            let m = b.mul(u, q);
+            let p = b.pack_unorm8(m);
+            out(b, p);
+            let c = [0x40, 0xff, 0x80, 0].map(|x| x as f32 / 255.0 * 0.25);
+            bytes(c)
+        },
+    },
+    Probe {
+        name: "usc: normalize (3, 4), packed",
+        build: |b| {
+            let v = f(b, &[3.0, 4.0]);
+            let n = b.normalize(v);
+            let one = f(b, &[1.0, 0.0]);
+            let c = b.vec(&[n, one]);
+            let p = b.pack_unorm8(c);
+            out(b, p);
+            bytes([0.6, 0.8, 1.0, 0.0])
+        },
+    },
+    Probe {
+        name: "usc: rcp, rsq, log2, exp2, packed",
+        build: |b| {
+            let v = f(b, &[4.0, 16.0, 0.5, -2.0]);
+            let (x, y, z, w) = (b.comp(v, 0), b.comp(v, 1), b.comp(v, 2), b.comp(v, 3));
+            let r = b.rcp(x);
+            let s = b.rsq(y);
+            let l = b.log2(z);
+            let l = b.neg(l);
+            let e = b.exp2(w);
+            let c = b.vec(&[r, s, l, e]);
+            let p = b.pack_unorm8(c);
+            out(b, p);
+            bytes([0.25, 0.25, 1.0, 0.25])
+        },
+    },
+    Probe {
+        name: "usc: fract and floor",
+        build: |b| {
+            let v = f(b, &[-1.25, 2.75]);
+            let fr = b.fract(v);
+            let fl = b.floor(v);
+            let s = b.add(fr, fl);
+            let x = b.comp(fr, 0);
+            let y = b.comp(fl, 1);
+            let sy = b.comp(s, 1);
+            let a = b.mul(x, y);
+            let a = b.add(a, sy);
+            out(b, a);
+            (0.75f32 * 2.0 + 2.75).to_bits()
+        },
+    },
+    Probe {
+        name: "usc: clamp, min, max, abs",
+        build: |b| {
+            let v = f(b, &[1.75, -0.5, 0.25]);
+            let (lo, hi) = (f(b, &[0.0]), f(b, &[1.0]));
+            let c = b.clamp(v, lo, hi);
+            let w = f(b, &[-3.0]);
+            let a = b.abs(w);
+            let s = b.sum(c);
+            let r = b.mad(s, a, s);
+            out(b, r);
+            ((1.0f32 + 0.0 + 0.25) * 4.0).to_bits()
+        },
+    },
+    Probe {
+        name: "usc: mix, packed",
+        build: |b| {
+            let (x, y) = (f(b, &[0.0, 1.0]), f(b, &[1.0, 0.5]));
+            let t = f(b, &[0.25]);
+            let m = b.mix(x, y, t);
+            let rest = f(b, &[0.5, 0.375]);
+            let c = b.vec(&[m, rest]);
+            let p = b.pack_unorm8(c);
+            out(b, p);
+            bytes([0.25, 0.875, 0.5, 0.375])
+        },
+    },
+    Probe {
+        name: "usc: integers: shl, and, not, add16, mul16",
+        build: |b| {
+            let a = b.int(0x0012_0034);
+            let eight = b.int(8);
+            let s = b.shl(a, eight);
+            let m = b.int(0x00ff_ff00);
+            let x = b.and(s, m);
+            let n = b.not(x);
+            let k = b.int(0x0003_0002);
+            let p = b.mul16(n, k);
+            let q = b.add16(p, a);
+            out(b, q);
+            let n = !((0x0012_0034u32 << 8) & 0x00ff_ff00);
+            let lane = |w: u32, s: u32| (w >> s & 0xffff) as u16;
+            let mul = |s| lane(n, s).wrapping_mul(lane(0x0003_0002, s)).wrapping_add(lane(0x0012_0034, s)) as u32;
+            mul(0) | mul(16) << 16
+        },
+    },
+    Probe {
+        name: "usc: eight floats live at once (registers reused)",
+        build: |b| {
+            let a = f(b, &[1.0, 2.0, 3.0, 4.0]);
+            let c = f(b, &[0.5, 0.5, 0.5, 0.5]);
+            let d = b.mul(a, c);
+            let e = b.add(d, a);
+            let g = b.mul(e, d);
+            let h = b.swizzle(g, "wzyx");
+            let k = b.add(h, e);
+            let s = b.sum(k);
+            out(b, s);
+            let (a, d) = ([1.0f32, 2.0, 3.0, 4.0], [0.5f32, 1.0, 1.5, 2.0]);
+            let e: Vec<f32> = (0..4).map(|i| d[i] + a[i]).collect();
+            let g: Vec<f32> = (0..4).map(|i| e[i] * d[i]).collect();
+            ((0..4).map(|i| g[3 - i] + e[i]).sum::<f32>()).to_bits()
+        },
+    },
+];
+
+/// The colour transform: the iterated colour (pa0..pa3) × scale (sa0..sa3) + bias
+/// (sa4..sa7), packed over pa0.
+fn colour() -> Program {
+    let mut b = Builder::new();
+    let colour = b.primary(0, Ty::Float(4));
+    let scale = b.secondary(0, Ty::Float(4));
+    let bias = b.secondary(4, Ty::Float(4));
+    let c = b.mad(colour, scale, bias);
+    let p = b.pack_unorm8(c);
+    b.output(Loc::pa(0), p);
+    compile("colour", &b)
+}
+
+/// The modulated texture: the texel at pa4, pa5 (state sa0..sa3) as floats, times the colour
+/// (pa0..pa3), packed over pa0.
+fn modulate() -> Program {
+    let mut b = Builder::new();
+    let colour = b.primary(0, Ty::Float(4));
+    let uv = b.primary(4, Ty::Float(2));
+    let texel = b.sample2d(uv, 0);
+    let t = b.unpack_unorm8(texel);
+    let c = b.mul(t, colour);
+    let p = b.pack_unorm8(c);
+    b.output(Loc::pa(0), p);
+    compile("modulate", &b)
+}
+
+fn words(s: &mut String, name: &str, p: &Program) {
+    writeln!(s, "/// Compiled:\n///\n{}", p.to_string().lines().map(|l| format!("///     {l}\n")).collect::<String>()).unwrap();
+    writeln!(s, "pub const {name}_CORE: [u32; {}] = {:#010x?};", p.words().len(), p.words()).unwrap();
+    writeln!(s, "pub const {name}_TEMPS: u32 = {};\n", p.temps()).unwrap();
+}
+
+/// `compiled.rs`.
+pub fn source() -> String {
+    let mut s = String::from("// Written by build.rs (compiled.rs) from exynos_5410_usc's output.\n\n");
+    writeln!(s, "/// The probes `build.rs` compiled.\npub const COMPILED: [Probe; {}] = [", PROBES.len()).unwrap();
+    for p in PROBES {
+        let mut b = Builder::new();
+        let expected = (p.build)(&mut b);
+        let program = compile(p.name, &b);
+        assert!(program.temps() <= PROBE_TEMPS, "{}: {} temporaries\n{program}", p.name, program.temps());
+        assert!(program.insts().len() <= PROBE_INSTRUCTIONS, "{}: too long\n{program}", p.name);
+        writeln!(s, "    Probe {{ name: {:?}, code: {:?}, expected: {:#010x} }},", p.name, program.to_string(), expected).unwrap();
+    }
+    s.push_str("];\n\n");
+    words(&mut s, "COLOUR", &colour());
+    words(&mut s, "MODULATE", &modulate());
+    s
+}

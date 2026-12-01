@@ -1369,8 +1369,20 @@ pub struct Programs {
     probe_count: usize,
 }
 
+/// The pixel programs [`Programs::replace_core`] replaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Core {
+    /// The colour transform's ([`COLOUR_PIXEL_CORE`]), flat and Gouraud.
+    Colour,
+    /// The modulated texture's ([`MODULATE_PIXEL_CORE`]).
+    Modulate,
+}
+
+/// The most instructions a core of [`Programs::replace_core`] has.
+const CORE_INSTRUCTIONS: usize = 32;
+
 /// The most probes [`Programs::add_probes`] keeps.
-pub const MAX_PROBES: usize = 80;
+pub const MAX_PROBES: usize = 112;
 /// The most instructions a probe's code has.
 const PROBE_INSTRUCTIONS: usize = 24;
 /// The temporaries a probe may use: r0..r7 (with two primaries, as [`BITWISE_PRIMARIES`]).
@@ -1458,6 +1470,33 @@ impl Programs {
         pixel[at] = pixel_program(a, &words, &[flat], INTEGER_TEMPS, BITWISE_PRIMARIES)?;
         pixel[at + 1] = pixel_program(a, &words, &[gouraud], INTEGER_TEMPS, BITWISE_PRIMARIES)?;
         Ok(Programs { dummy_pixel, dummy_vertex, secondary, terminate_use, sa_update, pt_off, bg_use, pixel, vertex, emit, probes: [first; MAX_PROBES], probe_count: 0 })
+    }
+
+    /// Replaces the pixel programs of `kind` with `core` (USSE words, `temps` temporaries) after
+    /// `phas`, and the clear's `mov o0, pa0` after it: the same inputs (the iterated colour as
+    /// four floats in pa0..pa3; with the texture its coordinates in pa4, pa5 and the TAG state
+    /// in sa0..sa3; the transform's uniforms in sa0..sa7), the packed result in pa0. In
+    /// `memory` (pages that must outlive every scene drawing them).
+    pub fn replace_core(&mut self, memory: &mut Memory, kind: Core, core: &[u32], temps: u32) -> Result<(), Error> {
+        let mut code = [0; 2 * CORE_INSTRUCTIONS + 4];
+        if core.len() > 2 * CORE_INSTRUCTIONS || core.len() % 2 != 0 {
+            return Err(Error::Probe);
+        }
+        let n = core.len();
+        code[..2].copy_from_slice(&PHAS);
+        code[2..2 + n].copy_from_slice(core);
+        code[2 + n..4 + n].copy_from_slice(&CLEAR_PIXEL_CODE[2..]);
+        let code = &code[..4 + n];
+        let a = &mut Packed::new(memory);
+        let (flat, gouraud) = (Shading::Flat.iterator(), Shading::Gouraud.iterator());
+        match kind {
+            Core::Colour => {
+                self.pixel[2] = pixel_program(a, code, &[flat | FLOAT_ITERATION], temps, 4)?;
+                self.pixel[3] = pixel_program(a, code, &[gouraud | FLOAT_ITERATION], temps, 4)?;
+            }
+            Core::Modulate => self.pixel[5] = pixel_program(a, code, &MODULATE_ITERATORS, temps, 6)?,
+        }
+        Ok(())
     }
 
     /// Adds a probe for each of `cores` (USSE text: constants into r0..r7, the result into

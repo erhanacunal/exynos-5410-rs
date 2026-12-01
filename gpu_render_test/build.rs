@@ -2,6 +2,9 @@
 //! them: copied from `firmware/sgx/` at the workspace root (written by `tools/sgx_blobs.py` from `libsrv_init.so` and `libsrv_um.so`
 //! and ignored by git: they are Imagination's), or empty files if they are not there, so the
 //! test still builds and says what is missing.
+//!
+//! And the programs `exynos_5410_usc` compiles (`compiled.rs`): on the host, since the
+//! compiler's tables do not fit the phone's stack.
 
 use std::{env, fs, path::PathBuf};
 
@@ -41,4 +44,12 @@ fn main() {
         let bytes = fs::read(&source).unwrap_or_default();
         fs::write(out.join(name), bytes).expect("write into OUT_DIR");
     }
+
+    println!("cargo:rerun-if-changed=../exynos_5410_usc/src");
+    println!("cargo:rerun-if-changed=../exynos_5410_usse/src");
+    println!("cargo:rerun-if-changed=compiled.rs");
+    fs::write(out.join("compiled.rs"), compiled::source()).expect("write compiled.rs");
 }
+
+#[path = "compiled.rs"]
+mod compiled;

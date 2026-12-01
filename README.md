@@ -737,6 +737,17 @@ core 1 started in 269 us
   values between instructions; a vector from the unified store is four F32 registers (two
   of halves with `.f16`); `frsq` and `flog` are 2 ulp off, the others exact. All 45 scene
   checks still pixel exact.
+- The shader compiler (`exynos_5410_usc`), on the GPU: programs built in Rust and compiled on
+  the host (`gpu_render_test`'s `build.rs`). The colour transform and the modulated texture
+  drawn by compiled pixel programs instead of the hand-written ones: every scene check pixel
+  exact (45 of 45). 14 compiled probes (a broadcast `vmad`, a subtraction by swapped
+  sources, a dot product, a pack, unpack and scale, `normalize`, `rcp`/`rsq`/`log2`/`exp2`,
+  fract and floor, clamp, mix, the integer ones, eight floats live with registers reused):
+  85 of 85 probes right. Measured on the way: an instruction reads its sources before it
+  writes, lanes crossed included (`vmul r0, r0.yxwz, r2`). The test's SVC stack, 16 KiB, was
+  too small once the program cache kept 112 probes (the animation stalled at its second
+  frame, the render never reported): 64 KiB now. The animation: 206.1 frames a second one at
+  a time, 222.1 two in flight, 59.9 shown.
 
 `pmic_test`:
 

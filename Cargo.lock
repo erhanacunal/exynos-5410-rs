@@ -101,6 +101,7 @@ name = "gpu_render_test"
 version = "0.1.0"
 dependencies = [
  "exynos_5410_rs",
+ "exynos_5410_usc",
 ]
 
 [[package]]

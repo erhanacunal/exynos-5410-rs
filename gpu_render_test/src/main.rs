@@ -57,7 +57,7 @@ use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::sgx::{self, BifFault};
 use exynos_5410_rs::drivers::sgx_mem::{self, Arena, Buffer, Memory, Packed};
 use exynos_5410_rs::drivers::sgx_mmu::{self, GENERAL_HEAP, Mmu, PDS_PIXEL_HEAP, PDS_VERTEX_HEAP};
-use exynos_5410_rs::drivers::sgx_render::{self, DepthBuffer, DepthPass, Output, Programs, RenderContext, RenderTarget, Scene, Status, Surface};
+use exynos_5410_rs::drivers::sgx_render::{self, Core, DepthBuffer, DepthPass, Output, Programs, RenderContext, RenderTarget, Scene, Status, Surface};
 use exynos_5410_rs::drivers::sgx_uk::{self, Blobs, Microkernel};
 use exynos_5410_rs::drivers::sgx_render::Mesh;
 use exynos_5410_rs::{BootArgs, console, irq, mmu, print, println, soc};
@@ -360,6 +360,10 @@ fn build(memory: &mut Memory, fb: &exynos_5410_rs::drivers::fimd::Framebuffer, w
     let depth = sgx_render::create_depth(memory, &target).map_err(|_| "depth buffer")?;
     let status = memory.alloc(GENERAL_HEAP, 16, 0x10, sgx_mem::CONSISTENT).map_err(|_| "status")?;
     let mut programs = Programs::new(memory).map_err(|_| "programs")?;
+    // The colour transform's and the modulated texture's pixel programs as compiled
+    // (`compiled.rs`), not as written by hand.
+    programs.replace_core(memory, Core::Colour, &probes::COLOUR_CORE, probes::COLOUR_TEMPS).map_err(|_| "colour core")?;
+    programs.replace_core(memory, Core::Modulate, &probes::MODULATE_CORE, probes::MODULATE_TEMPS).map_err(|_| "modulate core")?;
     let codes = probes::PROBES.map(|p| p.code);
     programs.add_probes(memory, &codes).map_err(|_| "probes")?;
     // Every scene of the tests, packed: they stay for the keys to render again.

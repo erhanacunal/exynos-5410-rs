@@ -26,6 +26,7 @@ use exynos_5410_rs::drivers::sgx_render::{Depth, Mesh, OwnPixel, Shading, Vertex
 
 /// A probe: what it tests, its code (constants into r0..r7, the result into pa0), and the
 /// word pa0 should hold.
+#[derive(Clone, Copy)]
 pub struct Probe {
     pub name: &'static str,
     pub code: &'static str,
@@ -35,7 +36,21 @@ pub struct Probe {
 /// Probes a scene.
 pub const PER_SCENE: usize = 16;
 
-pub const PROBES: [Probe; 71] = [
+/// Every probe: the hand-written ones, then those `build.rs` compiled ([`COMPILED`]).
+pub const PROBES: [Probe; HAND.len() + COMPILED.len()] = {
+    let mut all = [HAND[0]; HAND.len() + COMPILED.len()];
+    let mut k = 0;
+    while k < all.len() {
+        all[k] = if k < HAND.len() { HAND[k] } else { COMPILED[k - HAND.len()] };
+        k += 1;
+    }
+    all
+};
+
+// The compiled probes (`COMPILED`) and pixel programs, from `build.rs`.
+include!(concat!(env!("OUT_DIR"), "/compiled.rs"));
+
+const HAND: [Probe; 71] = [
     Probe {
         name: "vpckf16f32 1.0, -2.0 into lanes x, y",
         code: "limm.skipinv r0, #0x3f800000\nlimm.skipinv r1, #0xc0000000\nlimm.skipinv pa0, #0\nvpckf16f32.skipinv pa0.xy, r0, r2, xyzw",

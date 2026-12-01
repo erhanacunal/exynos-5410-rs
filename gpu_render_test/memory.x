@@ -10,3 +10,6 @@ MEMORY
 {
     RAM : ORIGIN = 0x40008000, LENGTH = 4M
 }
+
+/* The test keeps the whole GPU state (program cache, scenes, probes) on the stack. */
+__svc_stack_size = 64K;

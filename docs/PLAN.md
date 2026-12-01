@@ -217,12 +217,14 @@ GPUs took teams years). Phases, each a stopping point:
       those registers in between. On the host: `sgx_render`'s colour, texture and transform
       programs compile to the hand-written words; modulate to the same instructions in other
       temporaries.
-   2. Next: on the phone. `gpu_render_test` scenes from compiled programs (the colour
-      transform, modulate, a `normalize`/`rcp` one), pixel exact against the reference
-      rasteriser; the assumptions to measure: an instruction reads all its sources before it
-      writes (a destination on a source's registers), and a vector source's z/w (not used:
-      the compiler reads pairs only through x and y).
-   3. Then: copies coalesced (`vec` of moved components, `mov r4, r4`), constants shared,
+   2. Done: on the phone. Compiled on the host by `gpu_render_test`'s `build.rs` (the
+      compiler's tables do not fit the phone's stack); the colour transform's and the
+      modulated texture's pixel programs replaced by compiled ones (`Programs::replace_core`),
+      every scene pixel exact; 14 compiled probes right. An instruction reads its sources
+      before it writes, lanes crossed included (measured). A vector source is four F32
+      registers (probes 33, 34): the compiler could read z, w through a pair too, but reads
+      pairs through x, y only.
+   3. Next: copies coalesced (`vec` of moved components, `mov r4, r4`), constants shared,
       the hardware constants (`c*`) for 0 and 1, `vdp`; branches and predicates (`select`,
       comparisons); a text front end over the same builder.
 

@@ -60,6 +60,22 @@ bootloader left it first, then after our own setup) and has keys for each action
      On the first run it is formatted as ext4 by this code (the user's decision; it erases
      Android's data there).
    - Still never write to the eMMC until the user agrees to it.
+4. **Audio: the WM5102 codec.** The GT-I9500 has a Wolfson WM5102 ("Arizona",
+   `CONFIG_SND_SOC_ADONISUNIV_WM5102`), controlled over SPI2 and clock master on AIF1, which
+   connects to I2S0 of the audio subsystem; its master clock MCLK1 is the 24 MHz crystal on
+   `CLKOUT` (`board-universal5410-audio-w.c`, `mach-exynos5-audio.c`,
+   `sound/soc/samsung/adonisuniv_wm5102.c`, `sound/soc/codecs/wm5102.c`, `arizona.c`,
+   `drivers/mfd/arizona-core.c`, `wm5102-tables.c`). Steps:
+   - done: SPI2 and the codec's power-up, ID 0x5102 rev 2, register reads and writes
+     (`drivers::{spi, wm5102}`, `audio_test`, README);
+   - the codec's boot: the revision's register patch (`wm5102_patch`: rev 0 takes
+     `wm5102_reva_patch`, later ones `wm5102_revb_patch`; the `case 0` has no `break`, so
+     every revision gets rev B's, as ours, rev 2, would anyway), the crystal out on `CLKOUT`
+     (`PMU_DEBUG`), FLL1 from MCLK1 to `rate × 512` for SYSCLK, AIF1 as master, I2S, 16 bits;
+   - I2S0 as slave, polled: a sine to the speaker (SPKOUTL, the codec's own class-D);
+   - DMA (I2S0's own IDMA or `pdma`), volume and mute, the headphones (HPOUT1);
+   - later: headset detection and its buttons, the microphones (AIF1 transmit), the Audience
+     ES325 on I2C.
 
 ## Graphics: 2D first, the GPU as a research track
 

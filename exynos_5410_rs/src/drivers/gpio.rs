@@ -26,6 +26,9 @@ pub const GPX3: Bank = Bank::at(soc::GPX0_BASE + 0x60);
 /// function 3, `mach-exynos/setup-hs-i2c1.c`). Bank offsets: the order of
 /// `exynos5410_gpios_RT` in `drivers/gpio/gpio-samsung.c`, 0x20 apart.
 pub const GPA2: Bank = Bank::at(soc::GPIO_RT_BASE + 0x40);
+/// GPB1, "right top" +0x80: SPI2, the audio codec's bus, clock on pin 1, chip select pin 2,
+/// data pins 3 and 4 (function 5, `mach-exynos/setup-spi.c` `s3c64xx_spi2_cfg_gpio`).
+pub const GPB1: Bank = Bank::at(soc::GPIO_RT_BASE + 0x80);
 /// GPB2, "right top" +0xA0: pin 0 is PWM timer 0's output TOUT0 (function 2), the vibration
 /// motor's PWM (`GPIO_VIBTONE_PWM`, `gpio-exynos5410-3g-rev00.h:44`).
 pub const GPB2: Bank = Bank::at(soc::GPIO_RT_BASE + 0xA0);

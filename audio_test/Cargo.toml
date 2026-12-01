@@ -1,0 +1,9 @@
+[package]
+name = "audio_test"
+version = "0.1.0"
+edition = "2024"
+description = "Brings the WM5102 audio codec up over SPI2 and reads its registers from the console"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }

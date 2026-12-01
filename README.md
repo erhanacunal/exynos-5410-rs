@@ -46,6 +46,9 @@ cite its files.
   - `wifi`: WiFi from nothing to a joined network in one call: the chip's firmware started at
     the fastest SDIO clock that loads it, a scan, a WPA2-PSK join (`uart_boot` and
     `standby_test` use it)
+  - `drivers::{spi, wm5102}`: the SPI master (polled, the chip select a GPIO, its clock from the
+    crystal) and the WM5102 audio codec on SPI2: power-up through `LDOENA` and `/RESET`, its ID,
+    revision and boot, register reads and writes
   - `heap` (feature `heap`): the global allocator, TLSF (`rlsf`) over the region `link.x`
     reserves after the stacks (`__heap_size` in `memory.x`), behind a lock all cores share
   - `embassy` (feature `embassy`): async tasks with Embassy, an executor per core, the
@@ -106,6 +109,9 @@ cite its files.
   how much of it in `wfi`, how long each worker stood still, and the RTC against the MCT;
   `wifi` joins the network first (the firmware built in from `firmware/wifi/`), takes a lease
   and answers pings, then joins again after each standby
+- `audio_test/`: the WM5102 codec's bus (SPI2), clock and pins as SBOOT left them, then its
+  power-up (ID, revision, boot) and a dump of its first registers; keys to power it down and
+  up, and a write read back
 - `kfc_test/`: the Cortex-A7 cluster as SBOOT left it (power, KPLL, `vdd_kfc`, the SYSRAM boot
   words), then its cores started from the keyboard, each reporting its ID registers,
   cache sizes and its clock every 10 ms; `a` starts cores 1-3, turns voltage scaling on and
@@ -578,6 +584,21 @@ core 1 started in 269 us
   in reset, and the PC's pings went unanswered from the moment standby began. Standby 23.3 s,
   94 % in `wfi`, cores parked all of it. Joined again in 3.9 s, the same address in 2.2 s,
   pings answered again.
+
+`audio_test` (the WM5102 codec on SPI2, `drivers::{spi, wm5102}`):
+
+- As SBOOT leaves it: the codec's supply, LDO2, on at 1.8 V; SPI2's registers all zero, its
+  pins GPB1(1-4) inputs; the codec's `/RESET` (GPJ2(1)), `LDOENA` (GPJ1(5)) and interrupt
+  (GPJ1(4)) inputs with a pull-down: the codec held in reset, its DCVDD off. `sclk_spi2`'s source 7
+  (EPLL), ratio 1.
+- `Wm5102::power_up`: `sclk_spi2` from the crystal (ratio 2), a 6 MHz bus in mode 0; `/RESET`
+  low, `LDOENA` high, 1.5 ms, `/RESET` high, 1 ms: register 0 reads 0x5102, the revision 2
+  (rev C), `BOOT_DONE_STS` set at the first poll. 2.7 ms in all.
+- Registers 0x00-0x1F: 0x08 (`CTRL_IF_SPI_CFG_1`) 0x0019, 0x09 0x0001, 0x1B-0x1E 0xFFFF,
+  0xFFFF, 0xEC1E, 0xFFFF, the rest 0. Register 0x681 (a mixer gain, default 0x0080) written
+  0x0082 and back to 0x0080, each read back the same.
+- Powered down (`/RESET` and `LDOENA` low) the ID reads 0; powered up again, 0x5102 rev 2 in
+  2.7 ms.
 
 `emmc_test`:
 

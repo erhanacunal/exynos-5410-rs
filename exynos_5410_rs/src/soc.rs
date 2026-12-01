@@ -67,6 +67,11 @@ pub const MMC0_BASE: usize = 0x1220_0000;
 /// `CLKGATE_IP_PERIC` bit 24 (`clock-exynos5410.c`, "timers").
 pub const PWM_BASE: usize = 0x12DD_0000;
 
+/// SPI channel 2, the audio codec's control bus. `map.h:161` `EXYNOS5_PA_SPI2`; bus clock
+/// `aclk_66` gated in `CLKGATE_IP_PERIC` bit 18, serial clock `sclk_spi2`
+/// (`clock-exynos5410.c`).
+pub const SPI2_BASE: usize = 0x12D4_0000;
+
 /// UART0 to UART3: `map.h:553-556` `EXYNOS5_PA_UART0`..`3`, 0x10000 apart (`map.h:22`).
 pub const UART_BASES: [usize; 4] = [0x12C0_0000, 0x12C1_0000, 0x12C2_0000, 0x12C3_0000];
 /// UART2, the console: `CONFIG_S3C_LOWLEVEL_UART_PORT=2` and `console=ttySAC2,115200n8` in the

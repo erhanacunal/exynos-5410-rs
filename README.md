@@ -876,6 +876,17 @@ core 1 started in 269 us
   the same results and times (fill 2.93 ms, copy 3.27 ms), 1047 interrupts for 1047 blits,
   none unhandled or spurious. 1000 fills of 16 × 16 in 20.1 ms: 20 µs each with the cache
   maintenance, 6 µs of it the engine's start to its interrupt.
+- Command lists (`Batch`, the format of mainline's `exynos_drm_g2d.c`: a count, the
+  register pairs, the next list's address right after them; one blit a list). 1000 fills of
+  16 × 16 in one batch: recorded in 0.73 ms, run in 1.30 ms (1.09 ms of engine, about 1.1 µs
+  a fill), 2.0 ms against 20.4 ms one at a time, every pixel right. One start runs at most
+  256 linked lists (the count of lists done in `DMA_STATUS` is 8 bits; a chain of 1000
+  stopped after 256), so a batch is started every 256 lists, an interrupt each. A link put at
+  the end of the list's 1 KiB instead of right after its pairs is not followed: the run
+  stops after the first list. A scene of 21 fills and blits (scaled, rotated, blended, a
+  translucent colour, a clip window, a blit that reads what an earlier one in the batch
+  wrote), 540 × 960: 518 400 of 518 400 pixels the same as drawn blit by blit; 3.3 ms
+  batched against 4.2 ms.
 
 `pmic_test`:
 

@@ -11,6 +11,9 @@
 //! - scaling up and down, nearest and bilinear;
 //! - blending (source over, global alpha, a solid colour over), RGB565 to XRGB8888.
 //!
+//! - batches of command lists: 1000 small fills in one start, and a scene of fills, scaled,
+//!   rotated and blended blits drawn both ways, compared pixel by pixel.
+//!
 //! Then a picture on the screen, made by the engine, the panel at 10 % brightness.
 //!
 //! Keys afterwards: `r` restart, `d` download mode.
@@ -20,7 +23,7 @@
 
 use exynos_5410_rs::drivers::dsim::Dsim;
 use exynos_5410_rs::drivers::fimd::Window;
-use exynos_5410_rs::drivers::g2d::{self, Blit, Format, G2d, Op, Rect, Rotation, Scaling, Surface};
+use exynos_5410_rs::drivers::g2d::{self, Batch, Blit, Format, G2d, Op, Rect, Rotation, Scaling, Surface};
 use exynos_5410_rs::drivers::mct::{LocalTimer, Mct};
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::s6e8fa0::{self, Brightness, aid};
@@ -247,6 +250,7 @@ fn main(_args: BootArgs) -> ! {
     scaling(&g, &a, &b);
     blending(&g, &a, &b, &c, &d);
     picture(&g, &a, &c, &mct);
+    batches(&g, &a, &b, &c, &mct);
 
     // Many small blits: the interrupt's cost shows against the work.
     let before = g2d::interrupts();
@@ -272,6 +276,147 @@ fn main(_args: BootArgs) -> ! {
         irq::spurious()
     );
     done()
+}
+
+/// Where a scene is drawn: straight by the engine, or recorded into a batch.
+trait Target {
+    fn fill(&mut self, dst: &Surface, rect: Rect, color: u32) -> Result<(), g2d::Error>;
+    fn blit(
+        &mut self,
+        src: Option<(&Surface, Rect)>,
+        color: u32,
+        dst: &Surface,
+        rect: Rect,
+        blit: &Blit,
+    ) -> Result<(), g2d::Error>;
+}
+
+impl Target for &G2d {
+    fn fill(&mut self, dst: &Surface, rect: Rect, color: u32) -> Result<(), g2d::Error> {
+        G2d::fill(self, dst, rect, color)
+    }
+    fn blit(
+        &mut self,
+        src: Option<(&Surface, Rect)>,
+        color: u32,
+        dst: &Surface,
+        rect: Rect,
+        blit: &Blit,
+    ) -> Result<(), g2d::Error> {
+        G2d::blit(self, src, color, dst, rect, blit)
+    }
+}
+
+impl Target for Batch {
+    fn fill(&mut self, dst: &Surface, rect: Rect, color: u32) -> Result<(), g2d::Error> {
+        Batch::fill(self, dst, rect, color)
+    }
+    fn blit(
+        &mut self,
+        src: Option<(&Surface, Rect)>,
+        color: u32,
+        dst: &Surface,
+        rect: Rect,
+        blit: &Blit,
+    ) -> Result<(), g2d::Error> {
+        Batch::blit(self, src, color, dst, rect, blit)
+    }
+}
+
+/// A scene into `dst` (540 × 960): bands, the pattern scaled both ways, the overlay rotated and
+/// blended, a translucent colour, a clipped blit, and a copy of a part drawn earlier in it.
+/// Returns the fills and blits.
+fn scene(t: &mut impl Target, a: &Surface, c: &Surface, dst: &Surface) -> Result<u32, g2d::Error> {
+    let mut n = 0;
+    for i in 0..12 {
+        t.fill(dst, Rect::new(0, i * 80, 540, 80), 0x0010_2030 + i * 0x0010_0804)?;
+        n += 1;
+    }
+    let bilinear = Blit { scaling: Scaling::Bilinear, ..Blit::COPY };
+    t.blit(Some((a, Rect::new(0, 0, 400, 300))), 0, dst, Rect::new(20, 20, 260, 200), &bilinear)?;
+    t.blit(Some((a, Rect::new(100, 100, 50, 40))), 0, dst, Rect::new(300, 20, 220, 180), &Blit::COPY)?;
+    n += 2;
+    for (i, rotation) in [Rotation::None, Rotation::Rot90, Rotation::Rot180, Rotation::Rot270].into_iter().enumerate() {
+        let blit = Blit { op: Op::SrcOver, rotation, ..Blit::COPY };
+        let r = Rect::new(10 + (i as u32 % 2) * 270, 250 + (i as u32 / 2) * 270, 256, 256);
+        t.blit(Some((c, c.rect())), 0, dst, r, &blit)?;
+        n += 1;
+    }
+    t.blit(None, 0x8040_2000, dst, Rect::new(50, 300, 440, 300), &Blit::op(Op::SrcOver))?;
+    let clipped = Blit { op: Op::SrcOver, clip: Some(Rect::new(0, 800, 300, 100)), global_alpha: 200, ..Blit::COPY };
+    t.blit(Some((c, c.rect())), 0, dst, Rect::new(100, 700, 256, 256), &clipped)?;
+    // Reads what the blits above wrote.
+    t.blit(Some((dst, Rect::new(0, 0, 540, 240))), 0, dst, Rect::new(0, 800, 540, 160), &bilinear)?;
+    Ok(n + 3)
+}
+
+fn batches(g: &G2d, a: &Surface, b: &Surface, c: &Surface, mct: &Mct) {
+    let mut batch = g.batch(MEMORY + 6 * SLOT, SLOT / 4);
+    println!("batches: room for {} fills or blits", batch.capacity());
+
+    // 1000 small fills, one start.
+    let _ = g.fill(b, b.rect(), 0);
+    let fill = |i: u32| Rect::new((i % 60) * 16, (i / 60) * 16, 16, 16);
+    let begin = mct.micros();
+    for i in 0..1000 {
+        if let Err(e) = batch.fill(b, fill(i), 0x0001_0000 + i) {
+            println!("recording fill {}: {:?}", i, e);
+            return;
+        }
+    }
+    let recorded = mct.micros() - begin;
+    let before = g2d::interrupts();
+    let begin = mct.micros();
+    let result = g.run_batch(&mut batch);
+    let run = mct.micros() - begin;
+    match result {
+        Ok(()) => println!(
+            "1000 fills of 16x16 in a batch: recorded in {} us, run in {} us (engine {} us), {} interrupts (a start every 256 lists); DMA_STATUS {:#010x}",
+            recorded,
+            run,
+            g.engine_us(),
+            g2d::interrupts() - before,
+            g.dma_status()
+        ),
+        Err(e) => {
+            println!("batch of fills: {:?}, DMA_STATUS {:#010x}", e, g.dma_status());
+            return;
+        }
+    }
+    let bad = check("batch fills", b, Rect::new(0, 0, 960, 272), true, |x, y| {
+        let i = (y / 16) * 60 + x / 16;
+        if i < 1000 { 0x0001_0000 + i } else { 0 }
+    });
+    verdict("batch fills", bad, 960 * 272);
+
+    // The same scene both ways.
+    let e = Surface::new(MEMORY + 4 * SLOT, 540, 960, Format::Xrgb8888);
+    let f = Surface::new(MEMORY + 5 * SLOT, 540, 960, Format::Xrgb8888);
+    let begin = mct.micros();
+    let direct = scene(&mut &*g, a, c, &e);
+    let direct_us = mct.micros() - begin;
+    let begin = mct.micros();
+    let recorded = scene(&mut batch, a, c, &f);
+    let record_us = mct.micros() - begin;
+    let result = recorded.and_then(|n| g.run_batch(&mut batch).map(|()| n));
+    let run_us = mct.micros() - begin - record_us;
+    match (direct, result) {
+        (Ok(n), Ok(_)) => {
+            println!(
+                "scene of {} fills and blits: one at a time {} us; batched, recorded in {} us, run in {} us (engine {} us)",
+                n,
+                direct_us,
+                record_us,
+                run_us,
+                g.engine_us()
+            );
+            let bad = check("scene", &f, f.rect(), false, |x, y| get(&e, x, y));
+            verdict("batched scene against the one drawn blit by blit", bad, 540 * 960);
+            let distinct = (0..960).step_by(97).filter(|&y| get(&e, 270, y) != get(&e, 0, 0)).count();
+            println!("  ({} of 10 sampled lines differ from the corner: the scene is not blank)", distinct);
+        }
+        (d, r) => println!("scene: direct {:?}, batched {:?}", d.err(), r.err()),
+    }
 }
 
 fn report(g: &G2d, name: &str, result: Result<(), g2d::Error>) {

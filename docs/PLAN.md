@@ -80,8 +80,8 @@ The UI should not wait for the GPU. Graphics in layers, each usable on its own:
    case pixel exact against a model, a full-screen fill in 2.9 ms and copy in 3.3 ms
    (README). Done: the end of a blit by its interrupt, waited for in `wfi` (README).
    Not yet: overlapping source and destination (the
-   direction registers), masks, ROPs, colour keys, the command list DMA (`DMA_*`, several blits
-   a start), YCbCr.
+   direction registers), masks, ROPs, colour keys, YCbCr.
+   Done: the command list DMA (`Batch`): 1000 small fills in 2.0 ms instead of 20.4 (README).
 
 **The PowerVR SGX544MP3** (`0x11800000`, `SGX544_BASEADDR`), what is known:
 

@@ -30,6 +30,7 @@ pub mod sgx_uk;
 pub mod usse;
 pub mod sdio;
 pub mod synaptics;
+pub mod tmu;
 pub mod touchkey;
 pub mod uart;
 pub mod vibrator;

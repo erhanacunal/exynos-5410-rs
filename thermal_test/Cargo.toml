@@ -1,0 +1,9 @@
+[package]
+name = "thermal_test"
+version = "0.1.0"
+edition = "2024"
+description = "Reads the SoC's temperature sensors, steps the A15 clock down and up, and throttles it by temperature"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }

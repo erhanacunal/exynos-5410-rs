@@ -347,8 +347,12 @@ GPUs took teams years). Phases, each a stopping point:
 - Whether the ELVSS base (`0xB6`, second byte) reads the same after our own panel power-on as
   after SBOOT's (measured only after SBOOT: 0x0A).
 - Power and heat: idle the other cores (they are SBOOT's), gate the clocks SBOOT leaves on that
-  nothing uses, maybe lower the CPU clock. The phone gets warm in long tests; the user powers it
-  off between them, so this waits.
+  nothing uses. The phone gets warm in long tests; the user powers it off between them.
+  Done: the temperature sensors, the A15 clock from 200 MHz to SBOOT's 800, and a governor that
+  throttles by temperature (`drivers::tmu`, `cpufreq`, `thermal`, `thermal_test`, README).
+  Not yet: lowering `vdd_arm` with the clock (the kernel's ASV table; the real power saving),
+  rates above 800 MHz (need a higher voltage), the A7 cluster (KPLL), the TMU's interrupts
+  instead of polling, the governor from a timer interrupt.
 
 ## Done
 

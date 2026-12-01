@@ -29,6 +29,9 @@ cite its files.
   - `drivers::display`: the whole display from reset in one call, with a brightness level,
     and with its PMIC supplies off and on
   - `drivers::{hsi2c, s2mps11}`: the HS-I2C master (polled) and the S2MPS11 PMIC on HS-I2C1
+  - `drivers::tmu`, `cpufreq`, `thermal`: the four temperature sensors in °C, the A15
+    cluster's clock set from 200 MHz up to the rate SBOOT left (the voltage untouched), and a
+    governor that lowers the clock at temperature trips and raises it again as the chip cools
   - `drivers::{i2c, synaptics}`: the I2C master (polled) and the Synaptics RMI4 touch screen on
     I2C0 (supplies, PDT scan, F01, F12 finger slots)
   - `drivers::{i2c_gpio, touchkey}`: a bit-banged I2C master and the Cypress touch keys (menu,
@@ -66,6 +69,9 @@ cite its files.
 - `vibe_test/`: sets the vibration motor up and buzzes it from the console: short, long, a
   pattern, the strength in steps
 - `battery_test/`: reads the fuel gauge and the charger every 5 s, writing nothing
+- `thermal_test/`: the temperature sensors and the A15 clock as SBOOT left them, a sweep of
+  every allowed rate measured by the cycle counter, all four cores under load, and the governor
+  with trips just above the temperature it starts at
 - `ext4_test/`: ext4 on USERDATA (`exynos_5410_ext4`, over the user's `ext4_rs`): what it holds, the
   first-run format after the `F` key, mount, a counter and an 8 MiB file written and read back
 - `emmc_test/`: reads the eMMC: status, `EXT_CSD`, the GPT, a checksum of each partition's start
@@ -396,6 +402,26 @@ core 1 started in 269 us
   fast charge 466 mA, input limit 500 mA, termination 4.35 V.
 - With a cable plugged in, within 5 s: `cable 1`, fast charge in constant current
   (`CHG_DTLS` 1), and the cell's voltage up from 4092 to 4196 mV with the charge current.
+
+`thermal_test`:
+
+- SBOOT leaves the four sensors (TMU0-3, `0x10060000` + 16 KiB each) set up but stopped
+  (`TMU_CON` 0x10608802, core off), thresholds of its own, interrupts off, the current code 0.
+  Their fused trims (`TRIMINFO`) are 52, 52, 41 and 47, all within 16-76, so the kernel's
+  fallback of 55 is not used. Started as the kernel starts them (`TMU_CON` 0x10609503), they
+  read 48-56 °C idle at 800 MHz, the sensors a few degrees apart.
+- The A15 clock as SBOOT left it: APLL M 200, P 3, S 1 (800 MHz), `CLK_DIV_CPU0` 0x03550020
+  (the kernel's 800 MHz dividers), `vdd_arm` (BUCK2) 1.000 V, above the kernel's 925 mV for
+  800 MHz. That rate is the ceiling: going higher needs a higher voltage, which this crate does
+  not set.
+- Each rate from 800 down to 200 MHz and back, as `exynos5410_set_frequency_CA15` changes it:
+  60-75 µs a step (each step relocks APLL), the cycle counter's rate equal to the
+  registers' every time.
+- The governor (trips 2, 4 and 6 °C above the 56 °C it started at, hysteresis 3, read every
+  100 ms), all four cores busy for 30 s: 600 MHz after 0.1 s at 58 °C, 400 MHz at 60 °C after
+  6.3 s, then steady at 58 °C. With the load off (cores 1-3 in `wfe`, core 0 still polling):
+  600 MHz at 57 °C, 800 at 55 °C 17 s later. At 800 MHz and 1.0 V a full load only warms the
+  chip by 2-4 °C, so the kernel's own trips (80 °C and up) are far away at this rate.
 
 `emmc_test`:
 

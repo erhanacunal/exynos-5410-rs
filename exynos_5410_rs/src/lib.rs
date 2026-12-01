@@ -46,6 +46,7 @@ pub mod chipid;
 pub mod clock;
 pub mod console;
 pub mod cpu;
+pub mod cpufreq;
 pub mod crypto;
 pub mod crc32;
 pub mod drivers;
@@ -61,6 +62,7 @@ pub mod smc;
 pub mod smp;
 pub mod wpa;
 pub mod soc;
+pub mod thermal;
 
 mod mmio;
 

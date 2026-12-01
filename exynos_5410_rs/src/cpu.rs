@@ -341,6 +341,16 @@ pub fn sev() {
     }
 }
 
+/// Waits for an event (`wfe`): until a [`sev`] from another core, an interrupt, or a spurious
+/// wake-up, so callers check their condition again. The core idles meanwhile.
+#[inline]
+pub fn wfe() {
+    // SAFETY: `wfe` only suspends this core until the next event; it touches no memory.
+    unsafe {
+        asm!("wfe", options(nomem, nostack, preserves_flags));
+    }
+}
+
 /// Masks IRQ and FIQ, then waits for interrupts forever.
 pub fn halt() -> ! {
     // SAFETY: masking interrupts touches only CPSR.I/F; nothing here relies on them.

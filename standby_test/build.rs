@@ -1,6 +1,11 @@
-//! Puts `memory.x` on the linker search path.
+//! Puts `memory.x` on the linker search path, and the WiFi chip's firmware, NVRAM and network
+//! where `net.rs` includes them: copied from `firmware/wifi/` at the workspace root (ignored by
+//! git: Broadcom's files are not in the repository), or empty files if they are not there, when
+//! the `wifi` command says so.
 
 use std::{env, fs, path::PathBuf};
+
+const FILES: [&str; 3] = ["bcmdhd_sta.bin", "nvram_net.txt", "network.txt"];
 
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
@@ -8,4 +13,10 @@ fn main() {
     println!("cargo:rustc-link-search={}", out.display());
     println!("cargo:rerun-if-changed=memory.x");
     println!("cargo:rerun-if-changed=build.rs");
+    let folder = PathBuf::from("../firmware/wifi");
+    for name in FILES {
+        let source = folder.join(name);
+        println!("cargo:rerun-if-changed={}", source.display());
+        fs::write(out.join(name), fs::read(&source).unwrap_or_default()).expect("write into OUT_DIR");
+    }
 }

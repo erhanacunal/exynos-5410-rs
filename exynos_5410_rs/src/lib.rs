@@ -69,6 +69,7 @@ pub mod smc;
 pub mod smp;
 pub mod standby;
 pub mod switcher;
+pub mod wifi;
 pub mod wpa;
 pub mod soc;
 pub mod thermal;

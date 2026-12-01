@@ -29,15 +29,15 @@
 //! The MMU and caches are on while this runs; [`crate::start`] turns them off before the jump.
 //! No interrupts: everything is polled.
 
-use exynos_5410_rs::drivers::bcm4335::{self, Activity, Bcm4335, Bss, Error};
-use exynos_5410_rs::drivers::dw_mmc::DwMmc;
+use exynos_5410_rs::drivers::bcm4335::{self, Activity, Bcm4335};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::wifi_device::WifiDevice;
 use exynos_5410_rs::wpa::Supplicant;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use exynos_5410_rs::{console, crypto, println};
+use exynos_5410_rs::wifi::{self, JoinError, Joined};
+use exynos_5410_rs::{console, println};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet, SocketStorage};
 use smoltcp::socket::{dhcpv4, tcp};
 use smoltcp::time::{Duration, Instant};
@@ -51,13 +51,7 @@ static NETWORK: &str = include_str!(concat!(env!("OUT_DIR"), "/network.txt"));
 
 /// The name given to DHCP (option 12).
 pub const HOSTNAME: &str = "exynos5410";
-/// The card clocks tried, with whether each needs EPLL: as `wifi_test`.
-const RATES: [(u32, bool); 2] = [(50_000_000, true), (12_000_000, false)];
-const EPLL_INTO_HOST_HZ: u32 = 100_000_000;
-const SCAN_TIMEOUT_MS: u64 = 15_000;
-const JOIN_TIMEOUT_MS: u64 = 10_000;
 const DHCP_TIMEOUT_MS: u64 = 15_000;
-const RSN_MAX: usize = 64;
 
 const HTTP_PORT: u16 = 80;
 /// Room for a body in flight: the window offered to the sender.
@@ -88,21 +82,6 @@ pub struct Settings {
     passphrase: String,
 }
 
-/// A name and passphrase from `wifi.txt`: `ssid=` and `password=` lines (`#` comments), or
-/// the two on two lines.
-fn parse_network(text: &str) -> Option<(String, String)> {
-    let lines = || text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#'));
-    let keyed = |key: &str| lines().find_map(|line| line.strip_prefix(key).map(str::trim));
-    let (ssid, passphrase) = match (keyed("ssid="), keyed("password=")) {
-        (Some(ssid), Some(passphrase)) => (ssid, passphrase),
-        _ => {
-            let mut plain = lines();
-            (plain.next()?, plain.next()?)
-        }
-    };
-    (!ssid.is_empty() && (8..=63).contains(&passphrase.len())).then(|| (String::from(ssid), String::from(passphrase)))
-}
-
 /// One file of `system/`, else the build's copy; `None` if neither has it.
 fn file(name: &str, built_in: &'static [u8]) -> Option<&'static [u8]> {
     match storage::read_file(name) {
@@ -126,7 +105,8 @@ pub fn settings() -> Option<Settings> {
     let firmware = file(storage::FIRMWARE_FILE, FIRMWARE);
     let nvram = file(storage::NVRAM_FILE, NVRAM);
     let network = file(storage::WIFI_FILE, NETWORK.as_bytes())
-        .and_then(|text| parse_network(core::str::from_utf8(text).ok()?));
+        .and_then(|text| wifi::parse_network(core::str::from_utf8(text).ok()?))
+        .map(|(ssid, passphrase)| (String::from(ssid), String::from(passphrase)));
     match (firmware, nvram, network) {
         (Some(firmware), Some(nvram), Some((ssid, passphrase))) => Some(Settings { firmware, nvram, ssid, passphrase }),
         (firmware, nvram, network) => {
@@ -156,98 +136,26 @@ fn report(activity: Activity) {
     println!("uart_boot: WiFi {:?}", activity);
 }
 
-/// Powers the chip and starts its firmware, at the fastest clock that loads it.
-fn chip(settings: &Settings) -> Option<Bcm4335> {
-    for (hz, from_epll) in RATES {
-        let host = if from_epll { DwMmc::wifi().with_epll(EPLL_INTO_HOST_HZ) } else { DwMmc::wifi() };
-        bcm4335::power_off();
-        Mct::new().delay_ms(50);
-        bcm4335::power_on();
-        let loaded = Bcm4335::start(host, hz, true).and_then(|(mut chip, _)| {
-            chip.attach()?;
-            chip.load_firmware(settings.firmware, settings.nvram)?;
-            Ok(chip)
-        });
-        match loaded {
-            Ok(mut chip) => match chip.start_firmware() {
-                Ok(_) => {
-                    println!("uart_boot: WiFi firmware running, SDIO at {} Hz", hz);
-                    return Some(chip);
-                }
-                Err(error) => println!("uart_boot: WiFi firmware start ERROR {:?}", error),
-            },
-            Err(error) => println!("uart_boot: WiFi at {} Hz: {:?}", hz, error),
-        }
-    }
-    bcm4335::power_off();
-    None
-}
-
-/// The strongest access point of the network in a scan, with its RSN element.
-fn find_network(chip: &mut Bcm4335, ssid: &str) -> Result<Option<(Bss, [u8; RSN_MAX], usize)>, Error> {
-    chip.prepare_radio()?;
-    let mut best: Option<(Bss, [u8; RSN_MAX], usize)> = None;
-    chip.scan(SCAN_TIMEOUT_MS, |bss, rsn| {
-        let named = &bss.ssid[..usize::from(bss.ssid_length)] == ssid.as_bytes();
-        if named && rsn.len() <= RSN_MAX && best.is_none_or(|(b, _, _)| bss.rssi > b.rssi) {
-            let mut copy = [0; RSN_MAX];
-            copy[..rsn.len()].copy_from_slice(rsn);
-            best = Some((*bss, copy, rsn.len()));
-        }
-    })?;
-    Ok(best)
-}
-
 /// Brings WiFi up and serves HTTP and the UART until an image starts. Returns if WiFi does not
 /// come up, for the UART alone.
 pub fn run(settings: &Settings, args: &exynos_5410_rs::BootArgs) {
     let (ssid, passphrase) = (settings.ssid.as_str(), settings.passphrase.as_str());
     let begin = Mct::new().micros();
-    let Some(mut chip) = chip(settings) else { return };
-    let own = match chip.mac_address() {
-        Ok(mac) => mac,
+    let joined = match wifi::join(settings.firmware, settings.nvram, ssid, passphrase, report) {
+        Ok(joined) => joined,
+        Err(JoinError::NotFound) => {
+            println!("uart_boot: WiFi: \"{}\" not in the scan", ssid);
+            return;
+        }
         Err(error) => {
             println!("uart_boot: WiFi ERROR {:?}", error);
-            bcm4335::power_off();
             return;
         }
     };
-    let target = match find_network(&mut chip, ssid) {
-        Ok(Some(target)) => target,
-        Ok(None) => {
-            println!("uart_boot: WiFi: \"{}\" not in the scan", ssid);
-            bcm4335::power_off();
-            return;
-        }
-        Err(error) => {
-            println!("uart_boot: WiFi scan ERROR {:?}", error);
-            bcm4335::power_off();
-            return;
-        }
-    };
-    let (bss, rsn, rsn_length) = target;
-    let key = crypto::wpa_key(passphrase.as_bytes(), ssid.as_bytes());
-    let pool = crypto::Hmac::new(&own).sign(&[
-        &Mct::new().micros().to_le_bytes(),
-        &bss.rssi.to_le_bytes(),
-        &rsn[..rsn_length],
-        &chip.frames_read().to_le_bytes(),
-    ]);
-    let mut nonce = [0; 32];
-    crypto::prf(&pool, b"Init Counter", &Mct::new().micros().to_le_bytes(), &mut nonce);
-    let Some(mut supplicant) = Supplicant::new(key, own, bss.bssid, &rsn[..rsn_length], nonce) else {
-        println!("uart_boot: WiFi: the access point asks for what this cannot do");
-        bcm4335::power_off();
-        return;
-    };
-    if let Err(error) = chip.connect(ssid.as_bytes(), &mut supplicant, JOIN_TIMEOUT_MS, report) {
-        println!("uart_boot: WiFi join ERROR {:?}", error);
-        bcm4335::power_off();
-        return;
-    }
+    let Joined { mut chip, mut supplicant, mac, bss, sdio_hz, seed, .. } = joined;
+    println!("uart_boot: WiFi firmware running, SDIO at {} Hz", sdio_hz);
     println!("uart_boot: WiFi joined \"{}\", channel {}, {} dBm", ssid, bss.channel, bss.rssi);
-    let seed = u64::from_le_bytes([nonce[0], nonce[1], nonce[2], nonce[3], nonce[4], nonce[5], nonce[6], nonce[7]]);
-    serve(&mut chip, &mut supplicant, own, seed, begin, args);
+    serve(&mut chip, &mut supplicant, mac, seed, begin, args);
     bcm4335::power_off();
 }
 

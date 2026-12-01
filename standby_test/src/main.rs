@@ -17,6 +17,11 @@
 //! - Console: `set YYYY-MM-DD HH:MM:SS` sets the clock (UTC) and reads it back; `read` or an
 //!   empty line reads it; `r` restart, `d` download mode.
 //!
+//! - Console `wifi`: joins the network of `firmware/wifi/network.txt` with the firmware built
+//!   in from there, takes a DHCP lease and answers pings; a short press of the power key then
+//!   goes into standby with the chip running (it is held in reset), and the network is joined
+//!   again afterwards, round after round ([`net`]).
+//!
 //! Nothing is written to the clock without a `set` command.
 
 #![no_std]
@@ -40,6 +45,8 @@ use exynos_5410_rs::input::{Config, EventKind, Input, Phase};
 use exynos_5410_rs::standby::{self, Options, PowerButton, Press, Screen};
 use exynos_5410_rs::time::DateTime;
 use exynos_5410_rs::{BootArgs, console, cpufreq, irq, mmu, print, println, smp, soc};
+
+mod net;
 
 exynos_5410_rs::entry!(main);
 
@@ -142,8 +149,9 @@ fn restart(mode: BootMode) -> ! {
     pmu::restart(mode)
 }
 
-fn command(rtc: Rtc, mct: Mct, line: &[u8]) {
+fn command(rtc: Rtc, mct: Mct, line: &[u8], button: &mut PowerButton, screen: Screen, input: &mut Input) {
     match line {
+        b"wifi" => net::session(rtc, mct, button, screen, input),
         b"" | b"read" => {
             show(rtc, mct);
         }
@@ -160,12 +168,12 @@ fn command(rtc: Rtc, mct: Mct, line: &[u8]) {
                 }
                 show(rtc, mct);
             }
-            None => println!("? r, d, read, set YYYY-MM-DD HH:MM:SS"),
+            None => println!("? r, d, read, wifi, set YYYY-MM-DD HH:MM:SS"),
         },
     }
 }
 
-fn standby_once(rtc: Rtc, mct: Mct, button: &mut PowerButton, screen: Screen, input: &mut Input) {
+pub(crate) fn standby_once(rtc: Rtc, mct: Mct, button: &mut PowerButton, screen: Screen, input: &mut Input) {
     let rtc_before = show(rtc, mct);
     println!("Workers before (rounds, longest gap in ms): {:?}", workers());
     println!("WiFi pins before: {:?}", bcm4335::pin_state());
@@ -262,7 +270,7 @@ fn main(_args: BootArgs) -> ! {
 
     let mut button = PowerButton::new();
     println!(
-        "standby_test ready. Power key: short press standby, long press power off. Console: set YYYY-MM-DD HH:MM:SS, read, r, d"
+        "standby_test ready. Power key: short press standby, long press power off. Console: set YYYY-MM-DD HH:MM:SS, read, wifi, r, d"
     );
     print!("> ");
     let uart = console::uart();
@@ -307,7 +315,7 @@ touch {} {:?} at {}, {}",
             match byte {
                 b'\r' | b'\n' => {
                     println!();
-                    command(rtc, mct, &line[..length]);
+                    command(rtc, mct, &line[..length], &mut button, screen, &mut input);
                     length = 0;
                     print!("> ");
                 }

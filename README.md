@@ -43,6 +43,9 @@ cite its files.
     (`Input::suspend`/`resume`) off with their supplies, WiFi held in reset, cores 1-3 parked
     by a software interrupt, the A15s at 200 MHz, core 0 in `wfi` with only the power key's
     interrupt enabled; short and long presses told apart
+  - `wifi`: WiFi from nothing to a joined network in one call: the chip's firmware started at
+    the fastest SDIO clock that loads it, a scan, a WPA2-PSK join (`uart_boot` and
+    `standby_test` use it)
   - `heap` (feature `heap`): the global allocator, TLSF (`rlsf`) over the region `link.x`
     reserves after the stacks (`__heap_size` in `memory.x`), behind a lock all cores share
   - `embassy` (feature `embassy`): async tasks with Embassy, an executor per core, the
@@ -100,7 +103,9 @@ cite its files.
 - `standby_test/`: reads the RTC (and sets it from the console's `set YYYY-MM-DD HH:MM:SS`),
   shows our own buffer at 10% brightness, runs the touch screen and keys and a worker on each
   of cores 1-3, and goes into standby on a short press of the power key, reporting how long,
-  how much of it in `wfi`, how long each worker stood still, and the RTC against the MCT
+  how much of it in `wfi`, how long each worker stood still, and the RTC against the MCT;
+  `wifi` joins the network first (the firmware built in from `firmware/wifi/`), takes a lease
+  and answers pings, then joins again after each standby
 - `kfc_test/`: the Cortex-A7 cluster as SBOOT left it (power, KPLL, `vdd_kfc`, the SYSRAM boot
   words), then its cores started from the keyboard, each reporting its ID registers,
   cache sizes and its clock every 10 ms; `a` starts cores 1-3, turns voltage scaling on and
@@ -566,8 +571,13 @@ core 1 started in 269 us
   90 % in `wfi`, one wake-up; the display back in 420 ms, the touch screen and keys in 313 ms,
   both answering touches and the menu and back keys afterwards. The RTC moved 16 s against
   the MCT's 16.047. WiFi: `WLAN_EN` read low before standby as after, since `uart_boot` puts
-  the chip in reset before it starts an application; turning off a running chip in standby
-  is not measured yet.
+  the chip in reset before it starts an application.
+- With WiFi running (`standby_test` `wifi`): joined in 4.0 s (50 MHz SDIO, channel 11), the
+  lease in 2.1 s, pings from the PC answered (2-6 ms). Before standby `WLAN_EN` high and the
+  SDIO pins on their function (2); after it `WLAN_EN` low and the pins inputs: the chip held
+  in reset, and the PC's pings went unanswered from the moment standby began. Standby 23.3 s,
+  94 % in `wfi`, cores parked all of it. Joined again in 3.9 s, the same address in 2.2 s,
+  pings answered again.
 
 `emmc_test`:
 

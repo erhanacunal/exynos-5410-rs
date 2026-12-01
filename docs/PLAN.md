@@ -379,10 +379,11 @@ GPUs took teams years). Phases, each a stopping point:
 - Heap, Embassy, RTC, standby (done, README): next for them, async drivers (the UART's
   receive, EINT pins, I2C and the eMMC awaited on their interrupts, as the 4412 crate has),
   the RTC's alarm (ALARM0, the PMIC's interrupt line) to wake from standby, standby on the
-  A7s (`switcher`) with the A15 cluster off, WiFi in standby measured with the chip running
-  (and kept connected in the firmware's power save instead, with its host-wake line), cores
+  A7s (`switcher`) with the A15 cluster off, WiFi kept connected through standby in the
+  firmware's power save instead of off (its host-wake line), cores
   powered off instead of parked. Done: the touch screen and keys, WiFi held in reset and
-  cores 1-3 parked, all inside `standby::enter` (README).
+  cores 1-3 parked, all inside `standby::enter` (README); WiFi measured with the chip running
+  and joined again after (`wifi::join`, README).
 
 ## Done
 

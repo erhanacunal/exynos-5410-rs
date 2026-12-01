@@ -259,7 +259,10 @@ GPUs took teams years). Phases, each a stopping point:
    8. Done: constants a loop loads (in blocks and loops in it too) loaded once before the
       outermost loop, found by lowering once and lowering again (the plain program kept if
       that runs out of temporaries). Measured: 142 of 142 probes, 45 scene checks.
-   9. Next: `vdp` where its next registers are known finite.
+   9. Next: `vdp`. Measured (11 probes): its products are not rounded and its sum is
+      rounded once (ties up), so a dot by it is not bit for bit today's `vmul`/`vmad` one;
+      four lanes need `vdp4` in a dual-issue pair (A from an internal register), two lanes
+      `vdp` with A's next two registers finite.
 
 ## Open items, smaller
 

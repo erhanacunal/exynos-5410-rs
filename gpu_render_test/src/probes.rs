@@ -50,7 +50,7 @@ pub const PROBES: [Probe; HAND.len() + COMPILED.len()] = {
 // The compiled probes (`COMPILED`) and pixel programs, from `build.rs`.
 include!(concat!(env!("OUT_DIR"), "/compiled.rs"));
 
-const HAND: [Probe; 102] = [
+const HAND: [Probe; 113] = [
     Probe {
         name: "vpckf16f32 1.0, -2.0 into lanes x, y",
         code: "limm.skipinv r0, #0x3f800000\nlimm.skipinv r1, #0xc0000000\nlimm.skipinv pa0, #0\nvpckf16f32.skipinv pa0.xy, r0, r2, xyzw",
@@ -851,6 +851,169 @@ limm.skipinv r7, #0x3f800400
 vmul.skipinv r4, r0, r6
 mov.skipinv pa0, r4",
         expected: 0x3f80_0c00,
+    },    Probe {
+        name: "vdp4 i0, r4 (B four registers from the unified store): (1, 2, 3, 0.5).(16, 32, 64, 128) 336",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+limm.skipinv r4, #0x41800000
+limm.skipinv r5, #0x42000000
+limm.skipinv r6, #0x42800000
+limm.skipinv r7, #0x43000000
+vmov4.skipinv i0, r0 + frcp r2, i1.x
+vdp4.skipinv r0, i0, r4 + frcp i1, i2.x
+mov.skipinv pa0, r0",
+        expected: 0x43a8_0000,
+    },
+    Probe {
+        name: "vdp4 i0, -r4: -336",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+limm.skipinv r4, #0x41800000
+limm.skipinv r5, #0x42000000
+limm.skipinv r6, #0x42800000
+limm.skipinv r7, #0x43000000
+vmov4.skipinv i0, r0 + frcp r2, i1.x
+vdp4.skipinv r0, i0, -r4 + frcp i1, i2.x
+mov.skipinv pa0, r0",
+        expected: 0xc3a8_0000,
+    },
+    Probe {
+        name: "vdp4 rounding: (1 + 2^-12, 1).(1 + 2^-12, -1): exact, 2^-11 + 2^-24 (vmul then vadd: 2^-11 + 2^-23)",
+        code: "limm.skipinv r0, #0x3f800800
+limm.skipinv r1, #0x3f800000
+limm.skipinv r2, #0x00000000
+limm.skipinv r3, #0x00000000
+limm.skipinv r4, #0x3f800800
+limm.skipinv r5, #0xbf800000
+limm.skipinv r6, #0x00000000
+limm.skipinv r7, #0x00000000
+vmov4.skipinv i0, r0 + frcp r2, i1.x
+vdp4.skipinv r0, i0, r4 + frcp i1, i2.x
+mov.skipinv pa0, r0",
+        expected: 0x3a00_0400,
+    },
+    Probe {
+        name: "vdp4 order: (2^24, 1, 1, -2^24).1: exact 2 (in order 0, pairs 1)",
+        code: "limm.skipinv r0, #0x4b800000
+limm.skipinv r1, #0x3f800000
+limm.skipinv r2, #0x3f800000
+limm.skipinv r3, #0xcb800000
+limm.skipinv r4, #0x3f800000
+limm.skipinv r5, #0x3f800000
+limm.skipinv r6, #0x3f800000
+limm.skipinv r7, #0x3f800000
+vmov4.skipinv i0, r0 + frcp r2, i1.x
+vdp4.skipinv r0, i0, r4 + frcp i1, i2.x
+mov.skipinv pa0, r0",
+        expected: 0x4000_0000,
+    },
+    Probe {
+        name: "vdp4 zero's sign: (-1, -1, -1, -1).0: four -0 products, -0",
+        code: "limm.skipinv r0, #0xbf800000
+limm.skipinv r1, #0xbf800000
+limm.skipinv r2, #0xbf800000
+limm.skipinv r3, #0xbf800000
+limm.skipinv r4, #0x00000000
+limm.skipinv r5, #0x00000000
+limm.skipinv r6, #0x00000000
+limm.skipinv r7, #0x00000000
+vmov4.skipinv i0, r0 + frcp r2, i1.x
+vdp4.skipinv r0, i0, r4 + frcp i1, i2.x
+mov.skipinv pa0, r0",
+        expected: 0x8000_0000,
+    },
+    Probe {
+        name: "vdp3: w left out (a.w infinite): (1, 2, 3).(16, 32, 64) 272",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x7f800000
+limm.skipinv r4, #0x41800000
+limm.skipinv r5, #0x42000000
+limm.skipinv r6, #0x42800000
+limm.skipinv r7, #0x00000000
+vmov4.skipinv i0, r0 + frcp r2, i1.x
+vdp3.skipinv r0, i0, r4 + frcp i1, i2.x
+mov.skipinv pa0, r0",
+        expected: 0x4388_0000,
+    },
+    Probe {
+        name: "vdp rounding (not paired): (1 + 2^-12, 1).(1 + 2^-12, -1): exact, 2^-11 + 2^-24",
+        code: "limm.skipinv r0, #0x3f800800
+limm.skipinv r1, #0x3f800000
+limm.skipinv r2, #0x00000000
+limm.skipinv r3, #0x00000000
+limm.skipinv r4, #0x3f800800
+limm.skipinv r5, #0xbf800000
+limm.skipinv r6, #0x00000000
+limm.skipinv r7, #0x00000000
+vdp.skipinv r0, r0, r4
+mov.skipinv pa0, r0",
+        expected: 0x3a00_0400,
+    },
+    Probe {
+        name: "vdp4 rounding a tie: (1, 2^-24).1: up, 1 + 2^-23 (vadd: to even, 1.0)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x33800000
+limm.skipinv r2, #0x00000000
+limm.skipinv r3, #0x00000000
+limm.skipinv r4, #0x3f800000
+limm.skipinv r5, #0x3f800000
+limm.skipinv r6, #0x00000000
+limm.skipinv r7, #0x00000000
+vmov4.skipinv i0, r0 + frcp r2, i1.x
+vdp4.skipinv r0, i0, r4 + frcp i1, i2.x
+mov.skipinv pa0, r0",
+        expected: 0x3f80_0001,
+    },
+    Probe {
+        name: "vdp4 rounding past a tie: (1, 2^-24, 2^-30).1: 1 + 2^-23 if the bits below are kept",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x33800000
+limm.skipinv r2, #0x30800000
+limm.skipinv r3, #0x00000000
+limm.skipinv r4, #0x3f800000
+limm.skipinv r5, #0x3f800000
+limm.skipinv r6, #0x3f800000
+limm.skipinv r7, #0x00000000
+vmov4.skipinv i0, r0 + frcp r2, i1.x
+vdp4.skipinv r0, i0, r4 + frcp i1, i2.x
+mov.skipinv pa0, r0",
+        expected: 0x3f80_0001,
+    },
+    Probe {
+        name: "vdp4 width: (2^60, 1, -2^60).1: 0, the 1 lost (the sum not exact)",
+        code: "limm.skipinv r0, #0x5d800000
+limm.skipinv r1, #0x3f800000
+limm.skipinv r2, #0xdd800000
+limm.skipinv r3, #0x00000000
+limm.skipinv r4, #0x3f800000
+limm.skipinv r5, #0x3f800000
+limm.skipinv r6, #0x3f800000
+limm.skipinv r7, #0x00000000
+vmov4.skipinv i0, r0 + frcp r2, i1.x
+vdp4.skipinv r0, i0, r4 + frcp i1, i2.x
+mov.skipinv pa0, r0",
+        expected: 0x0000_0000,
+    },
+    Probe {
+        name: "vdp4 r0 in a pair: x only (r1 keeps 2.0)",
+        code: "limm.skipinv r0, #0x3f800000
+limm.skipinv r1, #0x40000000
+limm.skipinv r2, #0x40400000
+limm.skipinv r3, #0x3f000000
+limm.skipinv r4, #0x41800000
+limm.skipinv r5, #0x42000000
+limm.skipinv r6, #0x42800000
+limm.skipinv r7, #0x43000000
+vmov4.skipinv i0, r0 + frcp r2, i1.x
+vdp4.skipinv r0, i0, r4 + frcp i1, i2.x
+mov.skipinv pa0, r1",
+        expected: 0x4000_0000,
     },
 ];
 

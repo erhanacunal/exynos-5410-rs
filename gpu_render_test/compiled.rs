@@ -276,12 +276,30 @@ const PROBES: &[Probe] = &[
             ((0..4).map(|i| g[3 - i] + e[i]).sum::<f32>()).to_bits()
         },
     },
-    Probe { name: "usc: select, a gt b (a − b = −1, 0, 1: 1, 2, 4 where it holds)", build: |b| conditions(b, Cond::Gt) },
-    Probe { name: "usc: select, a ge b (a − b = −1, 0, 1: 1, 2, 4 where it holds)", build: |b| conditions(b, Cond::Ge) },
-    Probe { name: "usc: select, a eq b (a − b = −1, 0, 1: 1, 2, 4 where it holds)", build: |b| conditions(b, Cond::Eq) },
-    Probe { name: "usc: select, a lt b (a − b = −1, 0, 1: 1, 2, 4 where it holds)", build: |b| conditions(b, Cond::Lt) },
-    Probe { name: "usc: select, a le b (a − b = −1, 0, 1: 1, 2, 4 where it holds)", build: |b| conditions(b, Cond::Le) },
-    Probe { name: "usc: select, a ne b (a − b = −1, 0, 1: 1, 2, 4 where it holds)", build: |b| conditions(b, Cond::Ne) },
+    Probe {
+        name: "usc: select, a gt b (a − b = −1, 0, 1: 1, 2, 4 where it holds)",
+        build: |b| conditions(b, Cond::Gt),
+    },
+    Probe {
+        name: "usc: select, a ge b (a − b = −1, 0, 1: 1, 2, 4 where it holds)",
+        build: |b| conditions(b, Cond::Ge),
+    },
+    Probe {
+        name: "usc: select, a eq b (a − b = −1, 0, 1: 1, 2, 4 where it holds)",
+        build: |b| conditions(b, Cond::Eq),
+    },
+    Probe {
+        name: "usc: select, a lt b (a − b = −1, 0, 1: 1, 2, 4 where it holds)",
+        build: |b| conditions(b, Cond::Lt),
+    },
+    Probe {
+        name: "usc: select, a le b (a − b = −1, 0, 1: 1, 2, 4 where it holds)",
+        build: |b| conditions(b, Cond::Le),
+    },
+    Probe {
+        name: "usc: select, a ne b (a − b = −1, 0, 1: 1, 2, 4 where it holds)",
+        build: |b| conditions(b, Cond::Ne),
+    },
     Probe {
         name: "usc: select of a pair (then: 2.0, 0.25), its lanes summed",
         build: |b| {
@@ -344,15 +362,13 @@ const PROBES: &[Probe] = &[
 
 /// The colour transform: the iterated colour (pa0..pa3) × scale (sa0..sa3) + bias
 /// (sa4..sa7), packed over pa0.
+/// The colour transform's program, from text.
 fn colour() -> Program {
-    let mut b = Builder::new();
-    let colour = b.primary(0, Ty::Float(4));
-    let scale = b.secondary(0, Ty::Float(4));
-    let bias = b.secondary(4, Ty::Float(4));
-    let c = b.mad(colour, scale, bias);
-    let p = b.pack_unorm8(c);
-    b.output(Loc::pa(0), p);
-    compile("colour", &b)
+    text(
+        "colour",
+        "let colour = pa0: vec4;          // the iterated colour
+         pa0 = pack(mad(colour, sa0: vec4, sa4: vec4));",
+    )
 }
 
 /// The modulated texture: the texel at pa4, pa5 (state sa0..sa3) as floats, times the colour
@@ -370,20 +386,24 @@ fn branch(cond: Cond) -> Program {
     compile("branch", &b)
 }
 
+/// The modulated texture's program, from text.
 fn modulate() -> Program {
-    let mut b = Builder::new();
-    let colour = b.primary(0, Ty::Float(4));
-    let uv = b.primary(4, Ty::Float(2));
-    let texel = b.sample2d(uv, 0);
-    let t = b.unpack_unorm8(texel);
-    let c = b.mul(t, colour);
-    let p = b.pack_unorm8(c);
-    b.output(Loc::pa(0), p);
-    compile("modulate", &b)
+    text(
+        "modulate",
+        "let texel = unpack(sample(pa4: vec2, 0));
+         pa0 = pack(texel * pa0: vec4);",
+    )
+}
+
+/// The program `src` (the text front end's) compiles to.
+fn text(name: &str, src: &str) -> Program {
+    let b = exynos_5410_usc::parse(src).unwrap_or_else(|e| panic!("{name}: {e}"));
+    compile(name, &b)
 }
 
 fn words(s: &mut String, name: &str, p: &Program) {
-    writeln!(s, "/// Compiled:\n///\n{}", p.to_string().lines().map(|l| format!("///     {l}\n")).collect::<String>()).unwrap();
+    writeln!(s, "/// Compiled:\n///\n{}", p.to_string().lines().map(|l| format!("///     {l}\n")).collect::<String>())
+        .unwrap();
     writeln!(s, "pub const {name}_CORE: [u32; {}] = {:#010x?};", p.words().len(), p.words()).unwrap();
     writeln!(s, "pub const {name}_TEMPS: u32 = {};\n", p.temps()).unwrap();
 }
@@ -398,7 +418,14 @@ pub fn source() -> String {
         let program = compile(p.name, &b);
         assert!(program.temps() <= PROBE_TEMPS, "{}: {} temporaries\n{program}", p.name, program.temps());
         assert!(program.insts().len() <= PROBE_INSTRUCTIONS, "{}: too long\n{program}", p.name);
-        writeln!(s, "    Probe {{ name: {:?}, code: {:?}, expected: {:#010x} }},", p.name, program.to_string(), expected).unwrap();
+        writeln!(
+            s,
+            "    Probe {{ name: {:?}, code: {:?}, expected: {:#010x} }},",
+            p.name,
+            program.to_string(),
+            expected
+        )
+        .unwrap();
     }
     s.push_str("];\n\n");
     words(&mut s, "COLOUR", &colour());
@@ -407,13 +434,27 @@ pub fn source() -> String {
     writeln!(s, "pub const BRANCH_CORES: [(&[u32], u32); {}] = [", Cond::ALL.len()).unwrap();
     for cond in Cond::ALL {
         let p = branch(cond);
-        writeln!(s, "    // {cond:?}:
-{}    (&{:#010x?}, {}),", p.to_string().lines().map(|l| format!("    //     {l}
-")).collect::<String>(), p.words(), p.temps()).unwrap();
+        writeln!(
+            s,
+            "    // {cond:?}:
+{}    (&{:#010x?}, {}),",
+            p.to_string()
+                .lines()
+                .map(|l| format!(
+                    "    //     {l}
+"
+                ))
+                .collect::<String>(),
+            p.words(),
+            p.temps()
+        )
+        .unwrap();
     }
-    s.push_str("];
+    s.push_str(
+        "];
 
-");
+",
+    );
     words(&mut s, "MODULATE", &modulate());
     s
 }

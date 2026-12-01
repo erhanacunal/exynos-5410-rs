@@ -247,6 +247,14 @@ impl Builder {
         self.push(Node::ConstI(v), Ty::Int)
     }
 
+    /// `v`'s integer if it is an integer constant.
+    pub(crate) fn int_value(&self, v: Value) -> Option<u32> {
+        match self.nodes.get(v.0 as usize)?.0 {
+            Node::ConstI(x) if (v.0 as usize) < self.len => Some(x),
+            _ => None,
+        }
+    }
+
     // Components.
 
     /// The components of `v` named by `s` (`x y z w`, or `r g b a`), one to four of them.

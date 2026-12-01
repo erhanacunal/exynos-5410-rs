@@ -46,7 +46,7 @@ cite its files.
   and back), `no_std`; every encoding checked against the stock driver's own assembler
   ([docs/usse.md](docs/usse.md))
 - `exynos_5410_usc/`: the shader compiler, `no_std`: a program built in Rust value by value
-  (floats, integers, textures), compiled to USSE instructions, registers allocated; its
+  or written as text (floats, integers, textures, selects, `if` blocks), compiled to USSE instructions, registers allocated; its
   operands fitted by trying them on the assembler's encoder
 - `hello_world/`: console echo
 - `cpu_test/`: reports what SBOOT left (entry mode, load address, cluster, NSACR, caches, timers,
@@ -747,6 +747,9 @@ core 1 started in 269 us
   skipped, a constant loaded in the skipped one used after), `c0` in a test, and the six
   predicate scenes' branch programs compiled: 115 of 115 probes, 45 scene checks pixel exact.
   The animation's rate moved with where the programs sit (197.9 to 205.9 frames a second).
+- The compiler's text front end (`exynos_5410_usc::parse`): `let c = mad(pa0: vec4, sa0:
+  vec4, sa4: vec4); pa0 = pack(c);`. The colour and modulate programs on the GPU come from
+  it (the same words as built in Rust).
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

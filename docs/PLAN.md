@@ -231,11 +231,14 @@ GPUs took teams years). Phases, each a stopping point:
       written in place with it; the order of a commutative instruction's sources with the
       fewest to copy; dead code dropped; z and w read in place where the instruction reads
       four registers. Measured: 105 of 105 probes, every scene pixel exact.
-   4. Partly done: `select(cond, a, b, then, else)` and `less`, by a test into p0 and
-      predicated moves; constants compared fold. Blocks: `begin_if`/`end_if`, a branch over
-      the block where the test fails; the predicate scenes' branch programs compiled.
-      Measured: 115 of 115 probes, every scene pixel exact. Next: the text front end over the
-      same builder; blocks in blocks, `else` blocks, loops. Smaller: `vdp` (measure what it sums), the
+   4. Done: `select(cond, a, b, then, else)` and `less`, by a test into p0 and predicated
+      moves; constants compared fold. Blocks: `begin_if`/`end_if`, a branch over the block
+      where the test fails; the predicate scenes' branch programs compiled. Measured: 115 of
+      115 probes, every scene pixel exact. The text front end (`parse`, `src/text.rs`): lets,
+      inputs, outputs, operators, swizzles, calls, `select`, `if … { … } else …`; the colour
+      and modulate programs `gpu_render_test` runs are written in it (the same words).
+   5. Next: blocks in blocks and `else` blocks, loops; `vdp`; the two-source instructions'
+      second source width for temporaries; folding `mad` if the GPU rounds it twice. Smaller: `vdp` (measure what it sums), the
       two-source instructions' second source width for temporaries, folding `mad` if the GPU
       rounds it twice.
 

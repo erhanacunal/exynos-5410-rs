@@ -25,7 +25,9 @@
 //! before the program's end, and gives the hardware the temporaries it uses
 //! ([`Program::temps`]). Values are floats (one to four, a register each) or 32-bit integers;
 //! inputs are read in place (primary and secondary attributes), outputs written in place.
-//! The code is straight-line (no branches yet).
+//! Blocks ([`Builder::begin_if`]) branch over their code where their test fails.
+//!
+//! Programs may also be written as text ([`parse`]: the [`text`] module's syntax).
 //!
 //! How operations become instructions, and registers are found, is in [`lower`]'s
 //! documentation (the module is private: `src/lower.rs`).
@@ -36,6 +38,7 @@
 
 mod ir;
 mod lower;
+pub mod text;
 
 use core::fmt;
 
@@ -43,6 +46,7 @@ use exynos_5410_usse::{Inst, Op};
 
 pub use exynos_5410_usse::Cond;
 pub use ir::{Builder, Loc, MAX_OUTPUTS, MAX_VALUES, Ty, Value};
+pub use text::parse;
 
 /// The most instructions a program has.
 pub const MAX_INSTS: usize = 128;
@@ -65,6 +69,8 @@ pub enum Error {
     /// A block's value used outside it (but through [`Builder::end_if`]), a block in a block,
     /// or an `end_if` without a `begin_if`.
     Block,
+    /// Text [`parse`] does not take, at this byte.
+    Syntax(u32),
 }
 
 impl fmt::Display for Error {
@@ -77,6 +83,7 @@ impl fmt::Display for Error {
             Error::Encode(op) => write!(f, "no form of `{}` encodes", op.name()),
             Error::Registers => f.write_str("out of temporaries"),
             Error::Block => f.write_str("a value of a block used outside it, or blocks not paired"),
+            Error::Syntax(at) => write!(f, "syntax error at byte {at}"),
         }
     }
 }

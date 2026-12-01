@@ -108,7 +108,8 @@ const DIV1: [u8; 2] = [7, 7];
 /// Why a rate or voltage was not set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// [`init`] was not called, or this core is not a Cortex-A15.
+    /// [`init`] (or [`kfcfreq::init`](crate::kfcfreq::init)) was not called, or this core is
+    /// not a Cortex-A15.
     NotInitialised,
     /// Not one of [`LEVELS`].
     UnknownRate(u32),
@@ -334,13 +335,16 @@ pub fn level_uv(mhz: u32) -> u32 {
 }
 
 /// Below 20 °C (the kernel's `COLD_TEMP`, on the coldest sensor): 75 mV more at every rate, at
-/// most 1.25 V and never above SBOOT's voltage. Sets the current rate's voltage again if this
-/// changes it.
+/// most 1.25 V and never above SBOOT's voltage; on the A7 cluster too, when
+/// [`kfcfreq`](crate::kfcfreq) scales its voltage. Sets the current rates' voltages again if
+/// this changes them.
 pub fn set_cold(cold: bool) -> Result<(), Error> {
-    if COLD.swap(cold, Ordering::Relaxed) == cold || !voltage_scaling() {
+    if COLD.swap(cold, Ordering::Relaxed) == cold {
         return Ok(());
     }
-    set_voltage(level_uv(nearest_mhz()))
+    let a15 = if voltage_scaling() { set_voltage(level_uv(nearest_mhz())) } else { Ok(()) };
+    let a7 = crate::kfcfreq::refresh_voltage();
+    a15.and(a7)
 }
 
 /// Whether [`set_cold`] holds.
@@ -420,7 +424,8 @@ fn relock(new: &Level) -> Result<(), Error> {
     wait("mout_cpu to APLL", || core_is(1))
 }
 
-fn wait(what: &'static str, done: impl Fn() -> bool) -> Result<(), Error> {
+/// Waits up to `TIMEOUT_US` for `done`.
+pub(crate) fn wait(what: &'static str, done: impl Fn() -> bool) -> Result<(), Error> {
     let mct = Mct::new();
     let begin = mct.micros();
     while !done() {

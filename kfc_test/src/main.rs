@@ -10,26 +10,29 @@
 //! Keys: `p` powers the cluster, `0`-`3` start that A7 core through the secondary cores' pen,
 //! `4`-`7` start core n - 4 the way the kernel's switcher does, `m` the mailboxes (twice,
 //! 100 ms apart, for the heartbeat's rate), `w`-`z` power A7 core 0-3 off (for one that never
-//! arrived), `i` the state again, `r` restart, `d` download mode.
+//! arrived), `i` the state again, `v` voltage scaling on or off ([`kfcfreq`]), `s` every
+//! allowed rate up and down with the running cores' measured clocks, `a` all of it (cores 1-3,
+//! scaling on, the sweep), `r` restart, `d` download mode (both with SBOOT's voltage back).
 //!
 //! A started A7 core writes to its mailbox: word 0 `0xA7A7_000n`, 1 `MIDR`, 2 `MPIDR`, 3
-//! `CLIDR`, 4 and 5 `CCSIDR` of L1 D and L2, 6 its clock in MHz measured by its cycle counter
-//! against the MCT, then counts in word 7 for ever.
+//! `CLIDR`, 4 and 5 `CCSIDR` of L1 D and L2, then for ever: word 6 its clock in MHz measured by
+//! its cycle counter against the MCT over 10 ms, word 7 the count of those measurements.
 
 #![no_std]
 #![no_main]
 
+use exynos_5410_rs::asv::Asv;
 use exynos_5410_rs::drivers::hsi2c;
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
-use exynos_5410_rs::drivers::s2mps11::S2mps11;
+use exynos_5410_rs::drivers::s2mps11::{BUCK_KFC, REG_B6CTRL1, S2mps11};
 use exynos_5410_rs::kfc::{self, Route};
-use exynos_5410_rs::{BootArgs, console, cpu, mmu, println};
+use exynos_5410_rs::{BootArgs, console, cpu, kfcfreq, mmu, print, println};
 
 exynos_5410_rs::entry!(main);
 
-/// `S2MPS11_REG_B6CTRL1`: buck 6's control register, its voltage register after it.
-const REG_B6CTRL1: u8 = 0x33;
+/// How long each rate of the sweep holds, in ms: several of the cores' 10 ms measurements.
+const HOLD_MS: u64 = 200;
 
 fn main(_args: BootArgs) -> ! {
     let mct = Mct::new();
@@ -51,6 +54,18 @@ fn main(_args: BootArgs) -> ! {
         Err(error) => println!("vdd_kfc (BUCK6): read failed: {:?}", error),
     }
     print_state("as SBOOT left it");
+
+    let asv = Asv::read();
+    println!(
+        "ASV group {} (speed group {}), A7 offsets {:?} (CHIP_ID4 {:#010x})",
+        asv.group, asv.speed_group, asv.kfc_offsets, asv.chip_id4
+    );
+    print!("A7 table (MHz:mV):");
+    for level in &kfcfreq::LEVELS {
+        print!(" {}:{}", level.mhz, asv.kfc_microvolts(level.mhz).unwrap_or(0) / 1000);
+    }
+    println!();
+    println!("kfcfreq::init: {:?} MHz ceiling; registers {:x?}", kfcfreq::init(), kfcfreq::registers());
 
     println!(
         "\nkfc_test ready. Keys: p power, 0-3 start by pen, 4-7 start by switch, w-z power off, m mailboxes, i state, r restart, d download"
@@ -81,11 +96,93 @@ fn main(_args: BootArgs) -> ! {
             }
             b'm' => print_mailboxes(mct),
             b'i' => print_state("now"),
-            b'r' => pmu::restart(BootMode::Normal),
-            b'd' => pmu::restart(BootMode::Download),
+            b'v' => toggle_scaling(&asv),
+            b's' => sweep(mct),
+            b'a' => {
+                for core in 1..4 {
+                    if !kfc::is_online(core) {
+                        println!("start_core({}): {:?}", core, kfc::start_core(core, little, Route::Pen));
+                    }
+                }
+                mct.delay_ms(50);
+                if !kfcfreq::voltage_scaling() {
+                    toggle_scaling(&asv);
+                }
+                sweep(mct);
+                println!("kfc_test auto done");
+            }
+            b'r' => {
+                println!("SBOOT's rate and voltage back: {:?}", kfcfreq::disable_voltage_scaling());
+                pmu::restart(BootMode::Normal)
+            }
+            b'd' => {
+                println!("SBOOT's rate and voltage back: {:?}", kfcfreq::disable_voltage_scaling());
+                pmu::restart(BootMode::Download)
+            }
             _ => {}
         }
     }
+}
+
+fn toggle_scaling(asv: &Asv) {
+    if kfcfreq::voltage_scaling() {
+        println!("voltage scaling off: {:?}", kfcfreq::disable_voltage_scaling());
+    } else {
+        println!("voltage scaling on: {:?}", kfcfreq::enable_voltage_scaling(asv));
+    }
+    print_vdd();
+}
+
+fn print_vdd() {
+    match S2mps11::new().buck(BUCK_KFC) {
+        Ok(buck) => println!("vdd_kfc {} uV (kfcfreq says {})", buck.microvolts, kfcfreq::kfc_microvolts()),
+        Err(error) => println!("vdd_kfc: read failed: {:?}", error),
+    }
+}
+
+/// Each allowed rate from the slowest up, then down again, back to the rate it started at:
+/// the time `set_mhz` took, the registers' rate, `vdd_kfc` read back, and each running core's
+/// own measurement after [`HOLD_MS`].
+fn sweep(mct: Mct) {
+    let start = (kfc::kfc_hz() + 500_000) / 1_000_000;
+    let mut rates = [0u32; 2 * kfcfreq::LEVELS.len() + 1];
+    let mut count = 0;
+    let ceiling = kfcfreq::ceiling_mhz();
+    for level in kfcfreq::LEVELS.iter().rev().filter(|level| level.mhz <= ceiling) {
+        rates[count] = level.mhz;
+        count += 1;
+    }
+    for level in kfcfreq::allowed().skip(1) {
+        rates[count] = level.mhz;
+        count += 1;
+    }
+    rates[count] = start;
+    count += 1;
+    println!("sweep: ceiling {} MHz, {} steps", kfcfreq::ceiling_mhz(), count);
+    for &mhz in &rates[..count] {
+        let begin = mct.micros();
+        let result = kfcfreq::set_mhz(mhz);
+        let took = mct.micros() - begin;
+        let vdd = S2mps11::new().buck(BUCK_KFC).map_or(0, |buck| buck.microvolts);
+        let before: [u32; 4] = core::array::from_fn(|core| kfc::mailbox(core).read(7));
+        mct.delay_ms(HOLD_MS);
+        print!(
+            "set {:4} MHz: {:?} in {:3} us; kfcclk {:4} MHz, vdd_kfc {:7} uV; cores:",
+            mhz,
+            result,
+            took,
+            kfc::kfc_hz() / 1_000_000,
+            vdd
+        );
+        for (core, &first) in before.iter().enumerate() {
+            let mailbox = kfc::mailbox(core);
+            if mailbox.read(0) != 0 {
+                print!(" {}:{} MHz (+{})", core, mailbox.read(6), mailbox.read(7).wrapping_sub(first));
+            }
+        }
+        println!();
+    }
+    print_vdd();
 }
 
 fn print_state(label: &str) {
@@ -157,11 +254,11 @@ fn little(core: usize) -> ! {
     mailbox.write(0, 0xA7A7_0000 | core as u32);
     let mct = Mct::new();
     cpu::start_cycle_counter();
-    let begin = cpu::read_cycle_counter();
-    mct.delay_ms(10);
-    mailbox.write(6, cpu::read_cycle_counter().wrapping_sub(begin) / 10_000);
     let mut count: u32 = 0;
     loop {
+        let begin = cpu::read_cycle_counter();
+        mct.delay_ms(10);
+        mailbox.write(6, cpu::read_cycle_counter().wrapping_sub(begin) / 10_000);
         count = count.wrapping_add(1);
         mailbox.write(7, count);
     }

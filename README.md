@@ -15,6 +15,9 @@ cite its files.
   - `smp`: starting cores 1-3 of the boot cluster through the secure firmware's pen
   - `kfc`: the Cortex-A7 cluster: its power and clock state, and starting its cores 1-3 beside
     the A15s (MMU and data cache off, the clusters not being coherent), with uncached mailboxes
+  - `kfcfreq`: the A7 cluster's clock (KPLL) from 200 MHz up, and with voltage scaling its
+    `vdd_kfc` (BUCK6) from the kernel's A7 table for this chip's group, up to the kernel's
+    1200 MHz
   - `smc`: calls into the secure monitor
   - `atags`: the bootloader's ATAGS (DRAM ranges, command line)
   - `irq`: interrupt handlers per GIC ID, dispatched from the IRQ exception; `wfi` idling
@@ -79,7 +82,8 @@ cite its files.
   with trips just above the temperature it starts at
 - `kfc_test/`: the Cortex-A7 cluster as SBOOT left it (power, KPLL, `vdd_kfc`, the SYSRAM boot
   words, the CCI), then its cores started from the keyboard, each reporting its ID registers,
-  cache sizes and clock, and a heartbeat
+  cache sizes and its clock every 10 ms; `a` starts cores 1-3, turns voltage scaling on and
+  sweeps every A7 rate up and down, each confirmed by the running cores' cycle counters
 - `ext4_test/`: ext4 on USERDATA (`exynos_5410_ext4`, over the user's `ext4_rs`): what it holds, the
   first-run format after the `F` key, mount, a counter and an 8 MiB file written and read back
 - `emmc_test/`: reads the eMMC: status, `EXT_CSD`, the GPT, a checksum of each partition's start
@@ -459,6 +463,15 @@ core 1 started in 269 us
   switcher's route (`CORE_SWITCH` and SYSRAM + 0x18) it sets its GIC word to 1 and waits,
   presumably for A15 core 0 to switch out; by the idle resume route (`C2_STATE`, `DIRECTGO`)
   nothing either. So seven cores can run at once.
+- The A7 table for group 3 (no offsets fused for the A7, `CHIP_ID4` 0x2b): 950 mV up to
+  600 MHz, then 962.5, 1012.5, 1062.5, 1125, 1187.5 and 1250 mV for 700 to 1200 MHz.
+  Scaling on at SBOOT's 600 MHz lowers `vdd_kfc` from 1.000 V to 950 mV (buck 6 ramps at
+  12.5 mV/µs).
+- With cores 1-3 running, every rate from 200 to 1200 MHz and back down, held 200 ms each:
+  all three cores measure the rate set (1201 MHz at 1200), `vdd_kfc` reads back the table's
+  voltage at each. A change takes 76-78 µs when only S changes or KPLL relocks from above
+  MPLL, 320-350 µs with a relock above 600 MHz (the voltage first when rising), 580 µs with a
+  relock below MPLL (800 MHz's voltage held meanwhile, then lowered again).
 
 `emmc_test`:
 

@@ -41,9 +41,15 @@ pub const REG_B1CTRL1: u8 = 0x25;
 pub const BUCK_G3D: u8 = 4;
 /// The buck of the Cortex-A15 cluster's `vdd_arm` (`s2m_buck2_consumer`).
 pub const BUCK_ARM: u8 = 2;
+/// The buck of the Cortex-A7 cluster's `vdd_kfc` (`s2m_buck6_consumer`).
+pub const BUCK_KFC: u8 = 6;
+/// `S2MPS11_REG_B6CTRL1`: buck 6's control register, its voltage register after it.
+pub const REG_B6CTRL1: u8 = 0x33;
 /// `S2MPS11_REG_RAMP`: bits 6-7 buck 2's ramp rate (6.25 mV/µs shifted left by the field,
-/// `get_ramp_delay`), bit 3 its ramp enable.
+/// `get_ramp_delay`), bit 3 its ramp enable, bit 0 buck 6's.
 pub const REG_RAMP: u8 = 0x10;
+/// `S2MPS11_REG_RAMP_BUCK`: bits 4-5 the ramp rate of bucks 1 and 6, as [`REG_RAMP`]'s.
+pub const REG_RAMP_BUCK: u8 = 0x11;
 
 /// LDO of the SoC's MIPI 1.0 V (`vmipi_1.0v_ap`).
 pub const LDO_MIPI_1V0: u8 = 6;
@@ -99,10 +105,10 @@ pub struct Ldo {
     pub millivolts: u32,
 }
 
-/// The state of one of bucks 1 to 4.
+/// The state of one of bucks 1 to 4 and 6.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Buck {
-    /// Buck number, 1 to 4.
+    /// Buck number, 1 to 4 or 6.
     pub number: u8,
     /// Its control register as read.
     pub control: u8,
@@ -177,16 +183,29 @@ impl S2mps11 {
         Ok(Self::decode_ldo(number, self.read(REG_L1CTRL + number - 1)?))
     }
 
-    /// The state of buck `number`, 1 to 4. These supply the SoC's cores, memory and GPU; see
-    /// [`set_buck_voltage`](Self::set_buck_voltage).
+    /// The control register of buck `number`, 1 to 4 or 6 (all 0.6 V plus 6.25 mV a step,
+    /// `buck_voltage_val1`); its voltage register is the next one.
+    ///
+    /// # Panics
+    ///
+    /// If `number` is out of range.
+    const fn buck_register(number: u8) -> u8 {
+        match number {
+            1..=4 => REG_B1CTRL1 + 2 * (number - 1),
+            BUCK_KFC => REG_B6CTRL1,
+            _ => panic!("not a buck with 6.25 mV steps"),
+        }
+    }
+
+    /// The state of buck `number`, 1 to 4 or 6. These supply the SoC's cores, memory and GPU;
+    /// see [`set_buck_voltage`](Self::set_buck_voltage).
     ///
     /// # Panics
     ///
     /// If `number` is out of range.
     pub fn buck(&self, number: u8) -> Result<Buck, hsi2c::Error> {
-        assert!((1..=4).contains(&number));
         let mut raw = [0u8; 2];
-        self.read_many(REG_B1CTRL1 + 2 * (number - 1), &mut raw)?;
+        self.read_many(Self::buck_register(number), &mut raw)?;
         let mode = match raw[0] >> 6 {
             0 => Mode::Off,
             1 => Mode::OnWithPwren,
@@ -202,22 +221,28 @@ impl S2mps11 {
         Ok(6250 << (self.read(REG_RAMP)? >> 6))
     }
 
+    /// The ramp rate of bucks 1 and 6, in µV per µs: [`REG_RAMP_BUCK`]'s bits 4-5, as
+    /// [`buck2_ramp_uv_per_us`](Self::buck2_ramp_uv_per_us) (the board file asks for 12 mV/µs).
+    pub fn buck16_ramp_uv_per_us(&self) -> Result<u32, hsi2c::Error> {
+        Ok(6250 << ((self.read(REG_RAMP_BUCK)? >> 4) & 3))
+    }
+
     /// Sets buck `number`'s voltage, rounded down to its 6.25 mV step, and returns its state
     /// read back. The PMIC ramps to it: a caller raising the voltage waits for
     /// [`buck2_ramp_uv_per_us`](Self::buck2_ramp_uv_per_us) before relying on it.
     ///
     /// These bucks supply the SoC's cores, memory and GPU: a voltage too low for what runs
     /// on them stops the phone, and the PMIC keeps the setting through a restart of the SoC.
-    /// Only [`cpufreq`](crate::cpufreq) sets `vdd_arm`, from the kernel's tables.
+    /// Only [`cpufreq`](crate::cpufreq) sets `vdd_arm` and [`kfcfreq`](crate::kfcfreq)
+    /// `vdd_kfc`, from the kernel's tables.
     ///
     /// # Panics
     ///
     /// If `number` is out of range, or `microvolts` is outside 0.6-1.5 V (the board's
-    /// constraints for buck 2).
+    /// constraints for bucks 2 and 6).
     pub fn set_buck_voltage(&self, number: u8, microvolts: u32) -> Result<Buck, hsi2c::Error> {
-        assert!((1..=4).contains(&number));
         assert!((600_000..=1_500_000).contains(&microvolts));
-        self.write(REG_B1CTRL1 + 2 * (number - 1) + 1, ((microvolts - 600_000) / 6250) as u8)?;
+        self.write(Self::buck_register(number) + 1, ((microvolts - 600_000) / 6250) as u8)?;
         self.buck(number)
     }
 

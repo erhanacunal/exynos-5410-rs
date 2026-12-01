@@ -56,6 +56,7 @@ pub mod gpt;
 pub mod input;
 pub mod irq;
 pub mod kfc;
+pub mod kfcfreq;
 pub mod mmu;
 pub mod nvram;
 #[cfg(feature = "panic-handler")]

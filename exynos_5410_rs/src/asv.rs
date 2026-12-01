@@ -1,8 +1,9 @@
 //! Adaptive supply voltage (ASV): the voltage this particular chip needs for each rate of the
-//! A15 cluster, from what the factory fused into the chip ID block.
+//! A15 and the A7 cluster, from what the factory fused into the chip ID block.
 //!
-//! From the vendor kernel's `mach-exynos/asv-exynos5410.c` and its table
-//! (`mach/asv-exynos5410.h` `arm_asv_volt_info`). The fuses give either a speed group
+//! From the vendor kernel's `mach-exynos/asv-exynos5410.c` and its tables
+//! (`mach/asv-exynos5410.h` `arm_asv_volt_info`, `kfc_asv_volt_info`). Both clusters take the
+//! same group (`exynos5410_get_asv_group_kfc` is `_arm`'s twin), each with its own offsets. The fuses give either a speed group
 //! (`CHIP_ID3[3]` set: group A ± B, plus voltage offsets in `CHIP_ID4`), or a leakage current
 //! (IDS, `CHIP_ID3[31:24]`) and a speed monitor reading (HPM, `CHIP_ID4[6:0]`) mapped to a
 //! group by `refer_table_get_asv`. Three lots, and chips with no HPM value, take group 0, the
@@ -102,6 +103,54 @@ const ARM_VOLTS: [(u32, [u32; 13]); 15] = [
     (300, [925000, 912500, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000]),
     (200, [925000, 912500, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000]),
 ];
+/// `kfc_asv_volt_info` from 1300 MHz down: the rate in MHz, then µV for groups 0 to 12.
+const KFC_VOLTS: [(u32, [u32; 13]); 12] = [
+    (
+        1300,
+        [
+            1312500, 1287500, 1262500, 1250000, 1237500, 1225000, 1212500, 1200000, 1187500, 1175000, 1175000, 1175000,
+            1175000,
+        ],
+    ),
+    (
+        1200,
+        [
+            1312500, 1287500, 1262500, 1250000, 1237500, 1225000, 1212500, 1200000, 1187500, 1175000, 1175000, 1175000,
+            1175000,
+        ],
+    ),
+    (
+        1100,
+        [
+            1250000, 1225000, 1200000, 1187500, 1175000, 1162500, 1150000, 1137500, 1125000, 1112500, 1112500, 1112500,
+            1112500,
+        ],
+    ),
+    (
+        1000,
+        [
+            1187500, 1162500, 1137500, 1125000, 1112500, 1100000, 1087500, 1075000, 1062500, 1050000, 1050000, 1050000,
+            1050000,
+        ],
+    ),
+    (
+        900,
+        [
+            1125000, 1100000, 1075000, 1062500, 1050000, 1037500, 1025000, 1012500, 1000000, 987500, 987500, 987500,
+            987500,
+        ],
+    ),
+    (
+        800,
+        [1075000, 1050000, 1025000, 1012500, 1000000, 987500, 975000, 962500, 950000, 950000, 950000, 950000, 950000],
+    ),
+    (700, [1025000, 1000000, 975000, 962500, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000]),
+    (600, [975000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000]),
+    (500, [950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000]),
+    (400, [950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000]),
+    (300, [950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000]),
+    (200, [950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000]),
+];
 /// `BASE_VOLTAGE_OFFSET`: above it a speed group's "up" offset applies, at or below the "down".
 const OFFSET_SPLIT_UV: u32 = 1_000_000;
 
@@ -126,6 +175,8 @@ pub struct Asv {
     pub group: usize,
     /// The A15's voltage offsets above and at or below 1 V, in 25 mV steps (speed groups only).
     pub arm_offsets: [u32; 2],
+    /// The A7's, likewise (`CHIP_ID4[13:12]` and `[15:14]`).
+    pub kfc_offsets: [u32; 2],
 }
 
 impl Asv {
@@ -163,17 +214,29 @@ impl Asv {
                 .unwrap_or(0)
         };
         let arm_offsets = [(chip_id4 >> 8) & 3, (chip_id4 >> 10) & 3];
-        Self { chip_id3, chip_id4, lot, ids, hpm, speed_group, special, group: group.min(12), arm_offsets }
+        let kfc_offsets = [(chip_id4 >> 12) & 3, (chip_id4 >> 14) & 3];
+        Self { chip_id3, chip_id4, lot, ids, hpm, speed_group, special, group: group.min(12), arm_offsets, kfc_offsets }
     }
 
     /// The A15's voltage for `mhz` in µV (`get_match_volt(ID_ARM, ...)`), with the speed
     /// group's offset; `None` for a rate not in the table.
     pub fn arm_microvolts(&self, mhz: u32) -> Option<u32> {
-        let volts = ARM_VOLTS.iter().find(|(rate, _)| *rate == mhz)?.1[self.group];
+        self.microvolts(&ARM_VOLTS, self.arm_offsets, mhz)
+    }
+
+    /// The A7's voltage for `mhz` in µV (`get_match_volt(ID_KFC, ...)`), with the speed group's
+    /// offset; `None` for a rate not in the table.
+    pub fn kfc_microvolts(&self, mhz: u32) -> Option<u32> {
+        self.microvolts(&KFC_VOLTS, self.kfc_offsets, mhz)
+    }
+
+    /// `exynos5410_apply_volt_offset` on `table`'s entry for `mhz`.
+    fn microvolts(&self, table: &[(u32, [u32; 13])], offsets: [u32; 2], mhz: u32) -> Option<u32> {
+        let volts = table.iter().find(|(rate, _)| *rate == mhz)?.1[self.group];
         if !self.speed_group {
             return Some(volts);
         }
-        let offset = if volts > OFFSET_SPLIT_UV { self.arm_offsets[0] } else { self.arm_offsets[1] };
+        let offset = if volts > OFFSET_SPLIT_UV { offsets[0] } else { offsets[1] };
         Some(volts + 25_000 * offset)
     }
 }

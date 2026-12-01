@@ -356,8 +356,11 @@ GPUs took teams years). Phases, each a stopping point:
   more (900 mV is its floor), so the clock alone saves power there.
   Done: the A7 cluster's cores 1-3 started beside the A15s (`kfc`, `kfc_test`, README); its
   core 0 is held by the firmware for switching with A15 core 0.
-  Not yet: rates above 800 MHz (now possible: the ASV table has their voltages, raised
-  before the clock), the A7s' clock (KPLL) and `vdd_kfc` from `kfc_asv_volt_info`, the A7s
+  Done: the A7s' clock (KPLL) and `vdd_kfc` from `kfc_asv_volt_info` (`kfcfreq`, `kfc_test`,
+  README): 200-1200 MHz, each confirmed by the running cores; 950 mV at SBOOT's 600 MHz
+  against its 1.0 V. Not measured: what the A7s draw or how warm they run at each rate.
+  Not yet: A15 rates above 800 MHz (now possible: the ASV table has their voltages, raised
+  before the clock), the A7s
   with caches (the CCI's snoops, or cache maintenance at each hand-over), the TMU's interrupts instead of polling, the
   governor from a timer interrupt, the body bias: the kernel sets `BB_CON0` (PMU + 0x780) to
   `ABB_X080` for group 3 (`arm_asv_abb_info`); what SBOOT leaves there is not read yet.

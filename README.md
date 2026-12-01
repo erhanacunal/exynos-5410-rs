@@ -806,6 +806,11 @@ core 1 started in 269 us
   varying of 3 floats is iterated into 4 registers, the fourth 1.0 (with 3 registers its third
   float is lost). A textured, lit cube with varyings of 3, 2 and 4 floats: 135 966 of 135 966
   pixels right (worst channel error 1).
+- G3, clipping ([gpu-render.md](docs/gpu-render.md#clipping-g3)): the GPU clips by itself
+  with the MTE state as set. A floor through the near and far planes (corners behind the
+  eye), a cube cut open by the near plane and a triangle reaching thousands of pixels past
+  the screen all match a GL clip-space clipping model pixel for pixel (worst channel error
+  1 to 2); unclipped models miss by 80 227 and 50 551 pixels.
 - Dual issue: two operations in one instruction through the internal registers `i0`..`i2`
   (`vdp4 r4, i0, -i1 + frcp i2, r0.x`; the 12 vector and 8 scalar operations of libusc's
   pair tables, the mode and source configuration picked from the operands): of 14000 random

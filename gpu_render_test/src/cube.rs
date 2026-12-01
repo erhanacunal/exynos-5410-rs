@@ -230,6 +230,56 @@ pub enum Kind {
     /// own (`compiled.rs`'s `varying_pixel`) that takes three varyings of 3, 2 and 4 floats
     /// and samples the source.
     Textured,
+    /// A floor (two triangles, y = −1 under the eye) from 5 behind the eye to 60 in front of
+    /// it: through the near plane (corners with w < 0) and the far one.
+    Floor,
+    /// The plain cube 2.2 in front of the eye: its nearest corners (at 0.8) in front of the
+    /// near plane (1), so cut open by it.
+    Near,
+    /// A triangle reaching thousands of pixels past the screen on every side (corners at w 3
+    /// to 8): what the guard band does.
+    Huge,
+}
+
+/// The most vertices and indices a kind of [`clip_geometry`] has.
+const CLIP_VERTICES: usize = 8;
+const CLIP_INDICES: usize = 36;
+
+/// The clipping tests' vertices (position, colour), indices and matrix.
+fn clip_geometry(kind: Kind) -> ([([f32; 3], u32); CLIP_VERTICES], usize, [u16; CLIP_INDICES], usize, Matrix) {
+    let projection = Matrix::perspective(1.0, VIEWPORT.width / VIEWPORT.height, 1.0, 10.0);
+    let mut vertices = [([0.0; 3], 0); CLIP_VERTICES];
+    let mut indices = [0; CLIP_INDICES];
+    let (red, green, blue, white) = (0xFF00_00FF, 0xFF00_FF00, 0xFFFF_0000, 0xFFFF_FFFF);
+    match kind {
+        Kind::Floor => {
+            vertices[..4].copy_from_slice(&[
+                ([-30.0, -1.0, 5.0], red),
+                ([30.0, -1.0, 5.0], green),
+                ([30.0, -1.0, -60.0], blue),
+                ([-30.0, -1.0, -60.0], white),
+            ]);
+            indices[..6].copy_from_slice(&[0, 1, 2, 0, 2, 3]);
+            (vertices, 4, indices, 6, projection)
+        }
+        Kind::Near => {
+            for (i, v) in vertices.iter_mut().enumerate() {
+                *v = corner(i);
+            }
+            indices.copy_from_slice(&self::indices());
+            let model = Matrix::translate(0.0, 0.0, -2.2).mul(&rotation()).mul(&Matrix::scale(0.8));
+            (vertices, 8, indices, 36, projection.mul(&model))
+        }
+        _ => {
+            vertices[..3].copy_from_slice(&[
+                ([-30.0, -20.0, -3.0], red),
+                ([40.0, -25.0, -8.0], green),
+                ([-5.0, 50.0, -6.0], blue),
+            ]);
+            indices[..3].copy_from_slice(&[0, 1, 2]);
+            (vertices, 3, indices, 3, projection)
+        }
+    }
 }
 
 /// The vertex and pixel programs the cubes are drawn with.
@@ -275,7 +325,7 @@ fn varying_words() -> [u32; 24 * VARYING_STRIDE as usize] {
     words
 }
 
-pub const TESTS: [Test; 5] = [
+pub const TESTS: [Test; 8] = [
     Test {
         name: "the cube in perspective, depth test, no culling",
         depth: Depth::LESS,
@@ -306,6 +356,24 @@ pub const TESTS: [Test; 5] = [
         cull: Cull::Clockwise,
         kind: Kind::Textured,
     },
+    Test {
+        name: "a floor through the near and the far plane, no depth test",
+        depth: Depth::OFF,
+        cull: Cull::None,
+        kind: Kind::Floor,
+    },
+    Test {
+        name: "the cube cut open by the near plane, depth test",
+        depth: Depth::LESS,
+        cull: Cull::None,
+        kind: Kind::Near,
+    },
+    Test {
+        name: "a triangle thousands of pixels past the screen",
+        depth: Depth::OFF,
+        cull: Cull::None,
+        kind: Kind::Huge,
+    },
 ];
 
 /// Calls `f` with `test`'s mesh: the cube's 8 vertices and 36 indices, drawn by
@@ -322,8 +390,15 @@ pub fn with_mesh<R>(test: &Test, programs: &Programs, source: &Surface, f: impl 
     let (lit_words, varying_words) = (lit_words(), varying_words());
     let face_weight = FACE_WEIGHT.map(f32::to_bits);
     let textures = [*source];
-    let (program, uniforms, indices, layout): (_, &[u32], _, _) = match test.kind {
+    let (clip_vertices, nv, clip_indices, ni, clip_matrix) = clip_geometry(test.kind);
+    let clip_vertices: [Vertex; CLIP_VERTICES] = core::array::from_fn(|i| {
+        let ([x, y, z], colour) = clip_vertices[i];
+        Vertex { x, y, z, colour, u: 0.0, v: 0.0 }
+    });
+    let clip_uniforms = clip_matrix.uniforms();
+    let (program, uniforms, indices, layout): (_, &[u32], &[u16], _) = match test.kind {
         Kind::Plain => (programs.plain, &plain_uniforms, &plain_indices, None),
+        Kind::Floor | Kind::Near | Kind::Huge => (programs.plain, &clip_uniforms, &clip_indices[..ni], None),
         Kind::Lit => {
             let layout = Layout { words: &lit_words, stride: LIT_STRIDE, elements: &LIT_ELEMENTS };
             (programs.lit, &lit_uniforms, &lit_indices, Some(layout))
@@ -339,7 +414,11 @@ pub fn with_mesh<R>(test: &Test, programs: &Programs, source: &Surface, f: impl 
         uniforms: &face_weight,
     });
     let mesh = Mesh {
-        vertices: if test.kind == Kind::Plain { &vertices } else { &[] },
+        vertices: match test.kind {
+            Kind::Plain => &vertices,
+            Kind::Floor | Kind::Near | Kind::Huge => &clip_vertices[..nv],
+            _ => &[],
+        },
         indices,
         shading: Shading::Gouraud,
         viewport: Some(VIEWPORT),
@@ -369,41 +448,119 @@ pub struct Placed {
     pub face: [[f32; 3]; 3],
 }
 
-/// The cube's 12 triangles as [`matrix`] places them, in drawing order: the plain cube's, or
-/// the lit cube's, `lit` (its colours lit, or as they are, to show the light makes a
-/// difference).
-pub fn placed(test: &Test, lit: bool) -> [Placed; 12] {
-    let m = matrix();
-    let (plain, lit_indices) = (indices(), lit_indices());
-    core::array::from_fn(|t| {
-        let mut p = Placed {
-            corners: [(0.0, 0.0, 0.0, 0); 3],
-            rw: [0.0; 3],
-            rgb: [[0.0; 3]; 3],
-            uv: [[0.0; 2]; 3],
-            face: [[0.0; 3]; 3],
-        };
-        for k in 0..3 {
-            let ([x, y, z], rgb) = if test.kind != Kind::Plain {
-                let v = lit_indices[3 * t + k] as usize;
-                let (position, normal, colour) = lit_vertex(v);
-                let rgb = if lit { lit_colour(normal, colour) } else { bytes(colour) };
-                p.uv[k] = FACE_UV[v % 4];
-                p.face[k] = normal.map(|n| n * 0.5 + 0.5);
-                (position, rgb)
-            } else {
-                let (position, colour) = corner(plain[3 * t + k] as usize);
-                (position, bytes(colour))
-            };
-            let [cx, cy, cz, cw] = m.apply(x, y, z);
-            let (sx, sy) = VIEWPORT.to_pixels(cx / cw, cy / cw);
-            let depth = VIEWPORT.near + (1.0 + cz / cw) * (VIEWPORT.far - VIEWPORT.near) * 0.5;
-            p.corners[k] = (sx, sy, depth, 0);
-            p.rw[k] = 1.0 / cw;
-            p.rgb[k] = rgb;
+/// The most triangles [`placed`] gives: 12, each clipped into at most 3.
+pub const MAX_PLACED: usize = 36;
+
+/// A corner as the vertex program gets it: its position, colour (0.0 to 255.0 a channel),
+/// texture coordinates and normal's colour; or after the matrix, its clip coordinates.
+#[derive(Clone, Copy)]
+struct Corner {
+    p: [f32; 4],
+    rgb: [f32; 3],
+    uv: [f32; 2],
+    face: [f32; 3],
+}
+
+impl Corner {
+    /// The point `t` of the way from `self` to `other`, everything linear (as GL clips).
+    fn lerp(&self, other: &Corner, t: f32) -> Corner {
+        let l = |a: f32, b: f32| a + (b - a) * t;
+        Corner {
+            p: core::array::from_fn(|i| l(self.p[i], other.p[i])),
+            rgb: core::array::from_fn(|i| l(self.rgb[i], other.rgb[i])),
+            uv: core::array::from_fn(|i| l(self.uv[i], other.uv[i])),
+            face: core::array::from_fn(|i| l(self.face[i], other.face[i])),
         }
-        p
-    })
+    }
+}
+
+/// The polygon `poly` (its first `n` corners) clipped to where `distance` is not negative
+/// (Sutherland and Hodgman); at most one corner more.
+fn clip(poly: &[Corner; 8], n: usize, distance: impl Fn(&[f32; 4]) -> f32) -> ([Corner; 8], usize) {
+    let mut out = [poly[0]; 8];
+    let mut m = 0;
+    for i in 0..n {
+        let (a, b) = (&poly[i], &poly[(i + 1) % n]);
+        let (da, db) = (distance(&a.p), distance(&b.p));
+        if da >= 0.0 {
+            out[m] = *a;
+            m += 1;
+        }
+        if (da >= 0.0) != (db >= 0.0) {
+            out[m] = a.lerp(b, da / (da - db));
+            m += 1;
+        }
+    }
+    (out, m)
+}
+
+/// `test`'s triangles as its matrix places them, in drawing order, clipped (under `model`) at
+/// the near plane (z ≥ −w) and the far one (z ≤ w), each polygon left a fan; and how many.
+/// The plain cube's, or the lit cube's, `model.lit` (its colours lit, or as they are, to show
+/// the light makes a difference).
+pub fn placed(test: &Test, model: &Model) -> ([Placed; MAX_PLACED], usize) {
+    let (plain, lit_indices) = (indices(), lit_indices());
+    let (clip_vertices, _, clip_indices, ni, clip_matrix) = clip_geometry(test.kind);
+    let (m, count) = match test.kind {
+        Kind::Floor | Kind::Near | Kind::Huge => (clip_matrix, ni / 3),
+        _ => (matrix(), 12),
+    };
+    let blank = Placed {
+        corners: [(0.0, 0.0, 0.0, 0); 3],
+        rw: [0.0; 3],
+        rgb: [[0.0; 3]; 3],
+        uv: [[0.0; 2]; 3],
+        face: [[0.0; 3]; 3],
+    };
+    let mut out = [blank; MAX_PLACED];
+    let mut n = 0;
+    for t in 0..count {
+        let mut poly = [Corner { p: [0.0; 4], rgb: [0.0; 3], uv: [0.0; 2], face: [0.0; 3] }; 8];
+        for (k, c) in poly.iter_mut().take(3).enumerate() {
+            let ([x, y, z], rgb) = match test.kind {
+                Kind::Plain => {
+                    let (position, colour) = corner(plain[3 * t + k] as usize);
+                    (position, bytes(colour))
+                }
+                Kind::Floor | Kind::Near | Kind::Huge => {
+                    let (position, colour) = clip_vertices[clip_indices[3 * t + k] as usize];
+                    (position, bytes(colour))
+                }
+                Kind::Lit | Kind::Textured => {
+                    let v = lit_indices[3 * t + k] as usize;
+                    let (position, normal, colour) = lit_vertex(v);
+                    c.uv = FACE_UV[v % 4];
+                    c.face = normal.map(|n| n * 0.5 + 0.5);
+                    (position, if model.lit { lit_colour(normal, colour) } else { bytes(colour) })
+                }
+            };
+            c.p = m.apply(x, y, z);
+            c.rgb = rgb;
+        }
+        let mut k = 3;
+        if model.near {
+            (poly, k) = clip(&poly, k, |p| p[2] + p[3]);
+        }
+        if model.far {
+            (poly, k) = clip(&poly, k, |p| p[3] - p[2]);
+        }
+        for f in 1..k.saturating_sub(1) {
+            let mut p = blank;
+            for (j, c) in [poly[0], poly[f], poly[f + 1]].iter().enumerate() {
+                let [cx, cy, cz, cw] = c.p;
+                let (sx, sy) = VIEWPORT.to_pixels(cx / cw, cy / cw);
+                let depth = VIEWPORT.near + (1.0 + cz / cw) * (VIEWPORT.far - VIEWPORT.near) * 0.5;
+                p.corners[j] = (sx, sy, depth, 0);
+                p.rw[j] = 1.0 / cw;
+                p.rgb[j] = c.rgb;
+                p.uv[j] = c.uv;
+                p.face[j] = c.face;
+            }
+            out[n] = p;
+            n += 1;
+        }
+    }
+    (out, n)
 }
 
 /// Which triangles a model of the render keeps, by their winding as seen on the screen: a
@@ -427,12 +584,17 @@ pub struct Model {
     pub lit: bool,
     /// The textured cube's texel taken (else 1.0 for it).
     pub textured: bool,
+    /// Clipped at the near plane.
+    pub near: bool,
+    /// Clipped at the far plane.
+    pub far: bool,
 }
 
 /// The models each of [`TESTS`] is checked against, the one it should match first (the
 /// check prints the first's wrong pixels).
 pub fn models(test: &Test) -> [Model; 2] {
-    let model = |name, keep, perspective| Model { name, keep, perspective, lit: true, textured: true };
+    let model =
+        |name, keep, perspective| Model { name, keep, perspective, lit: true, textured: true, near: true, far: true };
     let (front, back) = (
         model("keeps the counterclockwise (the front faces)", Keep::Counterclockwise, true),
         model("keeps the clockwise (the back faces)", Keep::Clockwise, true),
@@ -448,6 +610,17 @@ pub fn models(test: &Test) -> [Model; 2] {
         Kind::Textured => {
             let without = Model { textured: false, ..model("without the texture", Keep::Counterclockwise, true) };
             return [model("textured, lit, the normal's colour added", Keep::Counterclockwise, true), without];
+        }
+        Kind::Floor => {
+            let clipped = model("clipped at the near and the far plane", Keep::All, true);
+            return [clipped, Model { far: false, ..model("not clipped at the far plane", Keep::All, true) }];
+        }
+        Kind::Near => {
+            let clipped = model("clipped at the near plane", Keep::All, true);
+            return [clipped, Model { near: false, ..model("not clipped at the near plane", Keep::All, true) }];
+        }
+        Kind::Huge => {
+            return [model("perspective correct", Keep::All, true), model("linear on screen", Keep::All, false)];
         }
     }
     match test.cull {

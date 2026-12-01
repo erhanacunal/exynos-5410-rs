@@ -172,9 +172,11 @@ GPUs took teams years). Phases, each a stopping point:
      pixel exact (README, [gpu-render.md](gpu-render.md#varyings-and-pixel-programs-of-our-own-g3)).
      Not yet: F16 varyings (the precision bit), several textures in one program on the GPU
      (the secondaries are laid out for them), the fixed kinds of `Programs` rewritten on top.
-  4. Next: clipping: triangles through the near plane (w ≤ 0) and past the guard band, what the MTE
-     does with them (GLES's clip planes, the microkernel's clipper workaround programs).
-  5. Blending (`glBlendFunc`: the TSP's or the pixel program's), as GLES2 sets it; alpha over a
+  4. Done: clipping. The GPU clips at the near and far planes (w < 0 included) and keeps
+     triangles thousands of pixels off screen exact with the MTE state as set; three meshes
+     match a GL clipping model pixel for pixel ([gpu-render.md](gpu-render.md#clipping-g3)).
+     Not explored: user clip planes, the guard band registers.
+  5. Next: blending (`glBlendFunc`: the TSP's or the pixel program's), as GLES2 sets it; alpha over a
      3D scene for the UI.
   6. Textures: other formats (RGB565, RGBA8888), the twiddled layout, filtering and wrap
      modes, mipmaps (`asSGXPixelFormat`, `SetupTextureState` in `libGLESv2`).

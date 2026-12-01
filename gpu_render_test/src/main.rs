@@ -450,7 +450,7 @@ fn compare_cube(gpu: &Gpu, test: &cube::Test) {
     let s = &gpu.surface;
     let begin = Mct::new().micros();
     let models = cube::models(test);
-    let placed = models.map(|m| cube::placed(test, m.lit));
+    let placed = models.map(|m| cube::placed(test, &m));
     // Per model: triangle pixels and those right, the worst error, others and those right,
     // not checked.
     let mut tally = [[0u32; 6]; 2];
@@ -461,7 +461,8 @@ fn compare_cube(gpu: &Gpu, test: &cube::Test) {
             let got = cached(&gpu.destination, offset) & 0x00FF_FFFF;
             let want = cached(&gpu.source, offset) & 0x00FF_FFFF;
             for (m, (model, t)) in models.iter().zip(tally.iter_mut()).enumerate() {
-                match cube::expected(&placed[m], test, *model, (s.width, s.height), x as f32 + 0.5, y as f32 + 0.5) {
+                let (placed, n) = &placed[m];
+                match cube::expected(&placed[..*n], test, *model, (s.width, s.height), x as f32 + 0.5, y as f32 + 0.5) {
                     None => t[5] += 1,
                     Some(Some(colour)) => {
                         t[0] += 1;

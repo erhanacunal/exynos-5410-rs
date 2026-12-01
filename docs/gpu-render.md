@@ -1192,3 +1192,24 @@ texture coordinates (2) and the face's normal as a colour (4); its pixel program
 instructions) samples the source at the coordinates, times the lit colour, plus the normal's
 colour times a pixel uniform: 135 966 of 135 966 pixels right (worst channel error 1), the
 texture perspective correct; without the texel, 353 would be.
+
+## Clipping (G3)
+
+Measured: the GPU clips by itself, with the MTE state as `sgx_render` already sets it
+(control 0x88000 | the cull bits, the viewport's scale and offset); nothing more was
+needed. `gpu_render_test`'s cube module checks three meshes against a model that clips in
+clip space as GL defines it (Sutherland and Hodgman against z ≥ −w and z ≤ w, every
+attribute linear in clip space, each polygon left a fan), and against one that does not:
+
+- A floor (y = −1) from 5 behind the eye to 60 in front, through both planes, corners with
+  w < 0, no depth test: 924 479 of 924 479 pixels right (worst channel error 1); not clipped
+  at the far plane, 80 227 would be wrong (the band near the horizon past depth 10).
+- The cube 2.2 in front of the eye, its nearest corners (0.8) before the near plane (1),
+  depth test: 809 951 of 809 951 right (worst error 2); not clipped, 50 551 wrong.
+- A triangle whose corners lie thousands of pixels past every edge of the screen (w 3 to
+  8): the whole screen, 2 073 600 pixels, right (worst error 1), perspective correct; the
+  linear model gets none. So the guard band or the clipper keeps the edges exact this far
+  out.
+
+What GLES2 sets beyond that (`ui32MTEControl`'s clip plane enables for user planes, the
+guard band registers) is not needed for these and not explored.

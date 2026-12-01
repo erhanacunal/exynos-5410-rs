@@ -21,10 +21,10 @@
 use exynos_5410_rs::drivers::dsim::Dsim;
 use exynos_5410_rs::drivers::fimd::Window;
 use exynos_5410_rs::drivers::g2d::{self, Blit, Format, G2d, Op, Rect, Rotation, Scaling, Surface};
-use exynos_5410_rs::drivers::mct::Mct;
+use exynos_5410_rs::drivers::mct::{LocalTimer, Mct};
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::s6e8fa0::{self, Brightness, aid};
-use exynos_5410_rs::{BootArgs, console, mmu, print, println};
+use exynos_5410_rs::{BootArgs, console, irq, mmu, print, println, soc};
 
 exynos_5410_rs::entry!(main);
 
@@ -34,6 +34,13 @@ const MEMORY: usize = 0x5800_0000;
 const SLOT: usize = 16 << 20;
 const W: u32 = 1080;
 const H: u32 = 1920;
+/// The timer tick that bounds a wait for a hung engine.
+const TICK_HZ: u32 = 100;
+
+fn on_tick(_id: u16) {
+    LocalTimer::new(0).clear_interrupt();
+}
+
 /// The panel's brightness in the tests, nit.
 const BRIGHTNESS: u8 = 25;
 
@@ -147,7 +154,11 @@ fn main(_args: BootArgs) -> ! {
     println!("\n=== g2d_test ===");
     report_state();
 
+    irq::init();
+    irq::register(soc::MCT_LOCAL0_IRQ, on_tick);
+    LocalTimer::new(0).start_periodic(soc::MCT_CLOCK_HZ / TICK_HZ);
     let g = G2d::new();
+    irq::enable();
     println!("after the gate and a reset: CLKGATE_IP_G2D {:#010x}", g2d::clock_gate());
     dump("after the reset");
 
@@ -236,6 +247,30 @@ fn main(_args: BootArgs) -> ! {
     scaling(&g, &a, &b);
     blending(&g, &a, &b, &c, &d);
     picture(&g, &a, &c, &mct);
+
+    // Many small blits: the interrupt's cost shows against the work.
+    let before = g2d::interrupts();
+    let begin = mct.micros();
+    for i in 0..1000 {
+        let _ = g.fill(&b, Rect::new((i % 60) * 16, (i / 60) * 16, 16, 16), i);
+    }
+    let us = mct.micros() - begin;
+    println!(
+        "1000 fills of 16x16: {} us, {} us each with the caches; the last's engine {} us; {} interrupts",
+        us,
+        us / 1000,
+        g.engine_us(),
+        g2d::interrupts() - before
+    );
+    let (unhandled, last) = irq::unhandled();
+    println!(
+        "G2D interrupts {}, timer ticks {}, unhandled {} (last {}), spurious {}",
+        g2d::interrupts(),
+        irq::count(soc::MCT_LOCAL0_IRQ),
+        unhandled,
+        last,
+        irq::spurious()
+    );
     done()
 }
 

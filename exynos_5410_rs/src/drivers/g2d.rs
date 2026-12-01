@@ -19,13 +19,17 @@
 //! the source lines out of the caches and flush the destination's before the engine starts,
 //! and flush the destination's again when it is done.
 //!
-//! The engine ends a blit with `INTC_PEND` bit 0, polled here (its interrupt is SPI 91,
-//! `EXYNOS5_IRQ_2D`).
+//! The engine ends a blit with its interrupt (SPI 91, `EXYNOS5_IRQ_2D`; `INTC_PEND` bit 0), as
+//! the kernel's `fimg2d4x_run` and `_stop`: the handler clears it and counts the blit, and the
+//! caller waits asleep in `wfi`. The application initialises the interrupt controller
+//! (`irq::init`) before [`G2d::new`] and enables IRQs; a periodic timer tick bounds a hung
+//! engine's wait (without one, nothing wakes the core to see the timeout).
 
 use core::cell::Cell;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::drivers::mct::Mct;
-use crate::{mmio, mmu};
+use crate::{irq, mmio, mmu};
 
 /// Registers, from `EXYNOS5_PA_FIMG2D`.
 pub const BASE: usize = 0x1085_0000;
@@ -461,6 +465,23 @@ pub fn read(offset: usize) -> u32 {
     mmio::read(BASE + offset)
 }
 
+/// Blits the interrupt handler saw end.
+static DONE: AtomicU32 = AtomicU32::new(0);
+
+/// `fimg2d4x_stop`: if the blit is done, its interrupt off and cleared, the blit counted.
+fn on_interrupt(_id: u16) {
+    if mmio::read(BASE + INTC_PEND) & BLIT_INT != 0 {
+        mmio::write(BASE + INTEN, 0);
+        mmio::write(BASE + INTC_PEND, BLIT_INT);
+        DONE.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// Times the engine's interrupt was taken.
+pub fn interrupts() -> u32 {
+    irq::count(IRQ)
+}
+
 /// The engine, its clock on.
 pub struct G2d {
     mct: Mct,
@@ -468,11 +489,13 @@ pub struct G2d {
 }
 
 impl G2d {
-    /// Opens the clock gate and resets the engine.
+    /// Opens the clock gate, resets the engine and registers its interrupt handler
+    /// (`irq::init` first; IRQs enabled before the first blit).
     pub fn new() -> Self {
         mmio::modify(CLKGATE_IP_G2D, 0, GATE_G2D);
         let g2d = G2d { mct: Mct::new(), engine_us: Cell::new(0) };
         g2d.reset();
+        irq::register(IRQ, on_interrupt);
         g2d
     }
 
@@ -671,11 +694,12 @@ impl G2d {
             }
             mmu::flush_dcache_range(destination.0, destination.1);
         }
-        self.write(INTEN, BLIT_INT);
+        let before = DONE.load(Ordering::Acquire);
         self.write(INTC_PEND, BLIT_INT);
+        self.write(INTEN, BLIT_INT);
         let begin = self.mct.micros();
         self.write(BITBLT_START, START_BITBLT);
-        let result = self.wait();
+        let result = self.wait(before);
         self.engine_us.set(self.mct.micros() - begin);
         if caches {
             // Lines the CPU may have fetched (speculatively) while the engine wrote.
@@ -690,18 +714,28 @@ impl G2d {
         self.engine_us.get()
     }
 
-    fn wait(&self) -> Result<(), Error> {
+    /// Asleep until the handler has counted a blit past `before`, or [`TIMEOUT_US`].
+    fn wait(&self, before: u32) -> Result<(), Error> {
         let begin = self.mct.micros();
-        while self.read(INTC_PEND) & BLIT_INT == 0 {
+        loop {
+            // IRQs masked between the look and the `wfi`, so that the interrupt in between is
+            // not taken before the sleep (it stays pending and ends the `wfi` at once).
+            let done = irq::without(|| {
+                if DONE.load(Ordering::Acquire) != before {
+                    return true;
+                }
+                irq::wait();
+                false
+            });
+            if done {
+                return Ok(());
+            }
             if self.mct.micros() - begin > TIMEOUT_US {
                 let status = self.read(FIFO_STAT);
                 self.reset();
                 return Err(Error::Timeout(status));
             }
         }
-        self.write(INTEN, 0);
-        self.write(INTC_PEND, BLIT_INT);
-        Ok(())
     }
 }
 

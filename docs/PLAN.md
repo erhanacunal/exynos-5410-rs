@@ -78,7 +78,8 @@ The UI should not wait for the GPU. Graphics in layers, each usable on its own:
    Done: `drivers::g2d` (fill, blit with format conversion, the Porter-Duff operations, global
    alpha, scaling nearest and bilinear, rotation and flips, a clip window), `g2d_test`: every
    case pixel exact against a model, a full-screen fill in 2.9 ms and copy in 3.3 ms
-   (README). Not yet: the interrupt (polled now), overlapping source and destination (the
+   (README). Done: the end of a blit by its interrupt, waited for in `wfi` (README).
+   Not yet: overlapping source and destination (the
    direction registers), masks, ROPs, colour keys, the command list DMA (`DMA_*`, several blits
    a start), YCbCr.
 

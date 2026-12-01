@@ -872,6 +872,10 @@ core 1 started in 269 us
   `((a + 1) b) >> 8`): premultiplied ARGB source over, a copy at global alpha 128, a
   half-transparent solid colour over (65 536 of 65 536 each). Against `a b / 255` rounded,
   source over is off by 1 in 69 % of the pixels.
+- The end of a blit by the engine's interrupt (SPI 91), the core asleep in `wfi` meanwhile:
+  the same results and times (fill 2.93 ms, copy 3.27 ms), 1047 interrupts for 1047 blits,
+  none unhandled or spurious. 1000 fills of 16 × 16 in 20.1 ms: 20 µs each with the cache
+  maintenance, 6 µs of it the engine's start to its interrupt.
 
 `pmic_test`:
 

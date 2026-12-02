@@ -18,13 +18,18 @@
 //!   draws than one scene takes ([`MAX_MESHES`]) is several renders, the later ones loading
 //!   what the one before left (the background object samples the target).
 //!
-//! Unlike the Mali's, every tile of the area is rendered: there is no `only`. The targets are
-//! written as XRGB8888 (`pbe_state`): alpha is not kept.
+//! Unlike the Mali's, every tile of the area is rendered: there is no `only` (an [`Output`]'s
+//! destination is in its USSE code, which can't be rewritten: there is no code-cache
+//! invalidate; a box of the area each frame would be one more output, never freed). The PBE
+//! writes all four bytes: the targets keep alpha.
+//!
+//! [`Gpu::power_down`] / [`Gpu::power_up`]: its clocks stopped and started (standby).
 
 use alloc::vec::Vec;
 
 use super::gpu::{self, Code};
 use super::mct::Mct;
+use super::sgx;
 use super::sgx_mem::{self, Arena, Buffer, Packed};
 use super::sgx_mmu::{GENERAL_HEAP, PDS_PIXEL_HEAP, PDS_VERTEX_HEAP, Page};
 use super::sgx_render::{
@@ -482,6 +487,22 @@ impl Gpu {
     /// Nothing runs after [`Frame::start`] returns: no time.
     pub fn finish(&mut self) -> Result<Times, Error> {
         Ok(Times::default())
+    }
+
+    /// Its clocks stopped (standby; [`sgx::clocks_off`]): no frame until [`power_up`]. Every
+    /// render was waited for, so the GPU is idle; its state stays (the domain is on).
+    ///
+    /// [`power_up`]: Self::power_up
+    pub fn power_down(&mut self) -> Result<(), Error> {
+        sgx::clocks_off();
+        Ok(())
+    }
+
+    /// Its clocks running again after [`power_down`](Self::power_down).
+    pub fn power_up(&mut self) -> Result<(), Error> {
+        sgx::start_vpll().map_err(gpu::Error::from)?;
+        sgx::clocks_on();
+        Ok(())
     }
 
     /// The render target for an area of `width` x `height`: kept, or made.

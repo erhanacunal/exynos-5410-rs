@@ -296,6 +296,16 @@ pub fn clocks_on() {
     Mct::new().delay_us(1);
 }
 
+/// Stops the GPU's clocks for a while (standby), its power domain left on and its state with
+/// it: the core's clock gates closed, `mout_vpll` back to the crystal, VPLL gated and off.
+/// The GPU must be idle. [`start_vpll`], then [`clocks_on`], start them again.
+pub fn clocks_off() {
+    mmio::modify(CLKGATE_IP_G3D, GATE_SGX_CORE | GATE_SGX_HYD, 0);
+    mmio::modify(CLKSRC_TOP2, TOP2_MOUT_VPLL, 0);
+    mmio::modify(VPLL_CON2, 0, VPLL_CON2_GATE);
+    mmio::modify(VPLL_CON0, PLL_ENABLE, 0);
+}
+
 /// The first readable offset. Below the master's registers, 0..0x4000 is a window that
 /// broadcasts writes to every core (measured: `CLKGATECTL` written at 0x0 reads back in all
 /// three cores' banks), and a read there stops the bus (measured: `CORE_ID` at 0x20 hung the

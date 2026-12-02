@@ -1381,3 +1381,23 @@ BGRA8888, its alpha with it. Measured on the S4:
   off by more than 8).
 - A cached target must have no dirty line when the GPU draws into it: one written back later
   lands over the GPU's pixels (black runs of 16 pixels, a cache line).
+
+### Partial renders (`Scene::skip_empty`, `sgx_ui::Frame::only`)
+
+Without `ISPIPFMisc` 0x100 the ISP renders only the tiles something was binned to: the rest of
+the target is left as it is, not even the background object drawn there. Measured (a 256 ×
+256 target the CPU filled with a marker, one quad, the map of tiles read back): a quad over
+tiles 5..6 × 5..6 rendered the 2 × 2 tiles around it and left the other 252 untouched; one
+over 2..12 × 4..9 rendered 0..12 × 2..10. The TA bins by blocks of 2 × 2 tiles (32 pixels),
+by where a primitive is after the viewport's half pixel: a quad whose side lies on a block's
+edge reaches the block before it.
+
+The TA's region clip (GL's scissor: the MTE state header's bit 7, two words after the PDS
+words) drew nothing at all with every pair of words tried (zeros, all ones, sides in the low
+or high halves, in tiles or pixels, modes 0x4, 0x8, 0xC at the top of either word): the place
+or the enable is something else, not found. So `sgx_ui` leaves keeping to the blocks to its
+caller: ferrite-ui-xxl's player cuts its triangles to the box of blocks that changed (from
+half a pixel into the first, less than half a pixel into the next) and draws the box with
+the clear colour first, so that every block of it renders. A square sliding across a still
+screen: 178 tiles a frame of 8160, the GPU 1.1 ms a frame instead of 4.2; the screen after
+it, and Settings after a fling, the same as the software player's.

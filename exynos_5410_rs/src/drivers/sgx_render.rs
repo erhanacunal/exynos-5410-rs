@@ -1878,6 +1878,11 @@ pub struct Scene {
     pub spec_object: [u32; 3],
     /// How many meshes it draws.
     pub meshes: usize,
+    /// The tiles no primitive reaches are left as the target has them (`ISPIPFMisc` without
+    /// 0x100): not even the background object is drawn there. Primitives are binned by blocks
+    /// of 2 x 2 tiles (32 pixels, measured), so a primitive inside a block renders that
+    /// block's four tiles. False ([`Scene::new`]): every tile is rendered.
+    pub skip_empty: bool,
 }
 
 /// How a mesh's vertex program differs from the others: with a transform of its own, with
@@ -2729,7 +2734,13 @@ impl Scene {
         // Mapped bytes after the stream for the VDM's read-ahead ([`VDM_READ_AHEAD`]).
         let vdm = alloc.alloc(GENERAL_HEAP, 4 * len as u32 + VDM_READ_AHEAD, 16, sgx_mem::PLAIN)?;
         vdm.write_words(0, &stream[..len]);
-        Ok(Scene { vdm, pixel_event: output.pixel_event, spec_object: output.spec_object, meshes: meshes.len() })
+        Ok(Scene {
+            vdm,
+            pixel_event: output.pixel_event,
+            spec_object: output.spec_object,
+            meshes: meshes.len(),
+            skip_empty: false,
+        })
     }
 }
 
@@ -2861,7 +2872,7 @@ pub fn kick(
     // reaches (for the background object there) only without the depth load and store: with
     // them, on these three cores, one goes to tile (127, 127) and faults past the buffer
     // (measured), so as with GLES (which never sets it) those tiles are left alone.
-    let ipf_misc = if depth.is_some() { 0xF_0000 } else { 0xF_0100 };
+    let ipf_misc = if depth.is_some() || scene.skip_empty { 0xF_0000 } else { 0xF_0100 };
     let regs: [(u32, u32); 34] = [
         (0x0C, PARAMETERS_HEAP & 0xFFF0_0000), // ui32BIF3DReqBase
         (0x10, zls_base),                      // ui32BIFZLSReqBase

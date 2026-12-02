@@ -18,10 +18,13 @@
 //!   draws than one scene takes ([`MAX_MESHES`]) is several renders, the later ones loading
 //!   what the one before left (the background object samples the target).
 //!
-//! Unlike the Mali's, every tile of the area is rendered: there is no `only` (an [`Output`]'s
-//! destination is in its USSE code, which can't be rewritten: there is no code-cache
-//! invalidate; a box of the area each frame would be one more output, never freed). The PBE
-//! writes all four bytes: the targets keep alpha.
+//! [`Frame::only`]: only the blocks of [`BLOCK`] pixels the frame's primitives reach are
+//! rendered, the rest left as the target has it (the ISP skips the tiles nothing was binned
+//! to; the same render target and output: an [`Output`]'s destination is in its USSE code,
+//! which can't be rewritten, so a smaller target a frame is no way). The TA's region clip
+//! (the MTE state's header bit 7, two words after the PDS words) drew nothing with any words
+//! tried: the caller keeps its primitives inside the blocks itself. The PBE writes all four
+//! bytes: the targets keep alpha.
 //!
 //! [`Gpu::power_down`] / [`Gpu::power_up`]: its clocks stopped and started (standby).
 
@@ -45,8 +48,8 @@ use crate::{cpu, soc};
 pub const TILE: usize = 16;
 /// The cores (USSE pipes and ISPs) that render tiles side by side.
 pub const PP_COUNT: usize = 3;
-/// Whether a frame may render only some of its tiles (the Mali's `Frame::only`): not here.
-pub const PARTIAL: bool = false;
+/// Whether a frame may render only some of its tiles ([`Frame::only`]: whole blocks).
+pub const PARTIAL: bool = true;
 
 /// The parameter buffer: the TA's output for a frame (some 4 MiB for a few thousand
 /// triangles; a screen of text is some ten thousand).
@@ -55,6 +58,10 @@ const PB_SIZE: u32 = 16 << 20;
 const ARENA: [(u32, u32); 3] = [(GENERAL_HEAP, 16 << 20), (PDS_VERTEX_HEAP, 1 << 20), (PDS_PIXEL_HEAP, 1 << 20)];
 /// The most vertices one piece of a mesh has (16-bit indices; whole triangles).
 const PIECE: u32 = 65535;
+/// What a render with [`Frame::only`] keeps to: blocks of 2 x 2 tiles (32 pixels), as the
+/// tiling engine bins primitives (measured).
+pub const BLOCK: usize = 32;
+
 /// Render targets kept (one for each size of area).
 const TARGETS: usize = 8;
 /// Outputs kept (one for each destination and background).
@@ -481,7 +488,7 @@ impl Gpu {
             _ => Some(Error::BadArea),
         };
         self.arena.reset();
-        Frame { gpu: self, area, clear, draws: Vec::new(), error }
+        Frame { gpu: self, area, clear, partial: false, draws: Vec::new(), error }
     }
 
     /// Nothing runs after [`Frame::start`] returns: no time.
@@ -543,9 +550,17 @@ impl Gpu {
     }
 
     /// One render of `meshes` into `surface` over `background`, waited for.
-    fn render(&mut self, t: usize, surface: Surface, background: &SgxTexture, meshes: &[SgxMesh]) -> Result<u64, Error> {
+    fn render(
+        &mut self,
+        t: usize,
+        surface: Surface,
+        background: &SgxTexture,
+        meshes: &[SgxMesh],
+        partial: bool,
+    ) -> Result<u64, Error> {
         let o = self.output(t, surface, background)?;
-        let scene = Scene::new(&mut self.arena, &self.base.programs, &self.outputs[o].1, meshes)?;
+        let mut scene = Scene::new(&mut self.arena, &self.base.programs, &self.outputs[o].1, meshes)?;
+        scene.skip_empty = partial;
         // (the frame's memory, the clear's texels and the caller's textures are new at
         // addresses the GPU may have read before)
         self.base.uk.owe_cache_control(sgx_uk::CC_INVAL_DATA);
@@ -578,6 +593,8 @@ pub struct Frame<'g> {
     gpu: &'g mut Gpu,
     area: Area,
     clear: u32,
+    /// Only the blocks its primitives reach are rendered ([`Frame::only`]).
+    partial: bool,
     draws: Vec<Kept>,
     error: Option<Error>,
 }
@@ -667,13 +684,20 @@ impl<'g> Frame<'g> {
         }
     }
 
-    /// Every tile is rendered here ([`PARTIAL`] is false): does nothing.
-    pub fn only(&mut self, _keep: impl Fn(usize) -> bool) {}
+    /// Renders only the blocks of [`BLOCK`] pixels its primitives reach: the rest of the area
+    /// stays as the target has it ([`Scene::skip_empty`]). The caller keeps its primitives
+    /// inside the blocks it means to render (they are binned by where they are, with the
+    /// viewport's half pixel: inside a block starting at `b`, from `b + 0.5`), and covers each
+    /// of those blocks with one (a block nothing reaches is left alone). `keep` is the Mali's
+    /// (which tiles): not needed here.
+    pub fn only(&mut self, _keep: impl Fn(usize) -> bool) {
+        self.partial = true;
+    }
 
     /// Renders the frame and waits for it: what it drew is in the target after. A frame of no
     /// draws leaves the area as it was.
     pub fn start(self) -> Result<Times, Error> {
-        let Frame { gpu, area, clear, draws, error } = self;
+        let Frame { gpu, area, clear, partial, draws, error } = self;
         if let Some(e) = error {
             return Err(e);
         }
@@ -770,7 +794,7 @@ impl<'g> Frame<'g> {
         let mut rendering = 0;
         for (n, scene) in meshes.chunks(MAX_MESHES).enumerate() {
             let background = if n == 0 { &cleared } else { &loaded };
-            rendering += gpu.render(t, surface, background, scene)?;
+            rendering += gpu.render(t, surface, background, scene, partial)?;
         }
         let total = gpu.mct.micros() - begin;
         Ok(Times { gp_us: built - begin, pps_us: rendering, total_us: total, clean_us: 0, clean_bytes: 0 })

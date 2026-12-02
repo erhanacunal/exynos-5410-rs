@@ -128,11 +128,11 @@ const PB_SIZE: u32 = 4 << 20;
 
 /// The GPU, started: its memory, the microkernel, a render context, the program cache.
 pub struct Gpu {
-    memory: Memory<'static>,
-    uk: Microkernel,
-    context: RenderContext,
-    programs: Programs,
-    pixel_event: &'static [u8],
+    pub(crate) memory: Memory<'static>,
+    pub(crate) uk: Microkernel,
+    pub(crate) context: RenderContext,
+    pub(crate) programs: Programs,
+    pub(crate) pixel_event: &'static [u8],
 }
 
 impl Gpu {
@@ -142,6 +142,22 @@ impl Gpu {
     /// is `g_pui32PDSPixelEvent` from `libsrv_um.so`. Registers the GPU's interrupt: `irq::init`
     /// first.
     pub fn start(blobs: &Blobs, pixel_event: &'static [u8], region: u32, size: u32) -> Result<Gpu, Error> {
+        let pages = sgx_mmu::take_pages().ok_or(Error::Taken)?;
+        Gpu::start_with(blobs, pixel_event, region, size, pages, PB_SIZE)
+    }
+
+    /// As [`Gpu::start`], with `pages` for the GPU's page directory (the first) and tables (in
+    /// DRAM, one after the other: 4 MiB of mappings each; this crate's pool,
+    /// [`sgx_mmu::take_pages`], has 32), and a parameter buffer of `pb_size` bytes (the TA's
+    /// output for a frame: some 4 MiB for a few thousand triangles).
+    pub fn start_with(
+        blobs: &Blobs,
+        pixel_event: &'static [u8],
+        region: u32,
+        size: u32,
+        pages: &'static mut [sgx_mmu::Page],
+        pb_size: u32,
+    ) -> Result<Gpu, Error> {
         if blobs.check().iter().any(|&(_, _, ok)| !ok) || pixel_event.len() != sgx_render::PIXEL_EVENT_SIZE {
             return Err(Error::Firmware);
         }
@@ -150,11 +166,10 @@ impl Gpu {
         sgx::power_on()?;
         sgx::init_part1();
         sgx::reset();
-        let pages = sgx_mmu::take_pages().ok_or(Error::Taken)?;
-        let (directory, tables) = pages.split_first_mut().expect("the pool has pages");
+        let (directory, tables) = pages.split_first_mut().ok_or(Error::Taken)?;
         let mut memory = Memory::new(Mmu::new(directory, tables), region, size)?;
         let uk = sgx_uk::load(&mut memory, blobs)?;
-        let context = sgx_render::create_context(&mut memory, PB_SIZE)?;
+        let context = sgx_render::create_context(&mut memory, pb_size)?;
         let programs = Programs::new(&mut memory)?;
         memory.mmu().sync();
         sgx::set_directory(memory.mmu().directory_address());
@@ -183,7 +198,7 @@ impl Gpu {
 
     /// The GPU's MMU told of pages mapped since it last was: the page tables written out, and
     /// the GPU's cached ones dropped with the next kick.
-    fn mapped(&mut self) {
+    pub(crate) fn mapped(&mut self) {
         self.memory.mmu().sync();
         self.uk.owe_cache_control(sgx_uk::CC_INVAL_BIF_PT | sgx_uk::CC_INVAL_BIF_SL);
     }

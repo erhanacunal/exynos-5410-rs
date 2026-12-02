@@ -174,8 +174,8 @@ impl<'a> Mmu<'a> {
             *pde = table.address() | PDE_VALID;
             table
         } else {
-            let address = *pde & !(PAGE_SIZE as u32 - 1);
-            self.tables[..self.used].iter_mut().find(|t| t.address() == address).ok_or(MapError::NoTable)?
+            let index = Self::index(&self.tables[..self.used], *pde).ok_or(MapError::NoTable)?;
+            &mut self.tables[index]
         };
         let pte = &mut table.0[((va >> 12) & 0x3FF) as usize];
         if *pte & PTE_VALID != 0 {
@@ -194,9 +194,8 @@ impl<'a> Mmu<'a> {
         if pde & PDE_VALID == 0 {
             return None;
         }
-        let address = pde & !(PAGE_SIZE as u32 - 1);
-        let table = self.tables[..self.used].iter_mut().find(|t| t.address() == address)?;
-        let pte = &mut table.0[((va >> 12) & 0x3FF) as usize];
+        let index = Self::index(&self.tables[..self.used], pde)?;
+        let pte = &mut self.tables[index].0[((va >> 12) & 0x3FF) as usize];
         let old = *pte;
         *pte = 0;
         (old & PTE_VALID != 0).then_some(old)
@@ -208,10 +207,18 @@ impl<'a> Mmu<'a> {
         if pde & PDE_VALID == 0 {
             return None;
         }
-        let address = pde & !(PAGE_SIZE as u32 - 1);
-        let table = self.tables[..self.used].iter().find(|t| t.address() == address)?;
-        let pte = table.0[((va >> 12) & 0x3FF) as usize];
+        let index = Self::index(&self.tables[..self.used], pde)?;
+        let pte = self.tables[index].0[((va >> 12) & 0x3FF) as usize];
         (pte & PTE_VALID != 0).then_some(pte)
+    }
+
+    /// Which of `tables` (pages one after the other: a slice) a directory entry points at:
+    /// found by its place, not by a search (a map of all of DRAM takes some 500 tables).
+    fn index(tables: &[Page], pde: u32) -> Option<usize> {
+        let address = pde & !(PAGE_SIZE as u32 - 1);
+        let first = tables.first()?.address();
+        let index = (address.checked_sub(first)? as usize) / PAGE_SIZE;
+        (tables.get(index)?.address() == address).then_some(index)
     }
 
     /// Page tables in use.

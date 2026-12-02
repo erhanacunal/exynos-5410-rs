@@ -63,6 +63,12 @@ impl Buffer {
         address as *mut u32
     }
 
+    /// Where the CPU writes its words (DRAM's uncached view): `size / 4` of them, for writing
+    /// many at once.
+    pub fn words_ptr(&self) -> *mut u32 {
+        self.cpu()
+    }
+
     /// Reads the word at byte `offset`.
     pub fn read(&self, offset: u32) -> u32 {
         assert!(offset + 4 <= self.size, "read past a buffer");
@@ -215,6 +221,20 @@ impl Arena {
             blocks[index] = Some(Open { page: Buffer { size: size.next_multiple_of(PAGE_SIZE as u32), ..page }, flags, used: 0 });
         }
         Ok(Arena { blocks })
+    }
+
+    /// As [`Allocator::alloc`] but not zeroed: for what is written whole at once (a frame's
+    /// vertices).
+    pub fn alloc_unzeroed(&mut self, heap: u32, size: u32, align: u32) -> Result<Buffer, Error> {
+        let index = HEAPS.iter().position(|h| h.base == heap).ok_or(Error::NoHeap(heap))?;
+        let block = self.blocks[index].as_mut().ok_or(Error::NoHeap(heap))?;
+        let size = size.max(1);
+        let offset = block.used.next_multiple_of(align.max(4));
+        if offset + size > block.page.size {
+            return Err(Error::HeapFull);
+        }
+        block.used = offset + size;
+        Ok(Buffer { va: block.page.va + offset, pa: block.page.pa + offset, size })
     }
 
     /// Takes everything back.
@@ -385,10 +405,13 @@ impl<'a> Memory<'a> {
     }
 
     /// Maps memory outside the region (a framebuffer of the display's, for one) into the heap
-    /// at `heap`: `size` bytes from physical `pa`, a page boundary, in DRAM. Not zeroed.
+    /// at `heap`: `size` bytes from physical `pa`, a page boundary, in DRAM (the normal world's:
+    /// up to [`soc::DRAM_NS_END`]). Not zeroed. Past DRAM's uncached view (its first GiB) the
+    /// CPU cannot reach it through the [`Buffer`] ([`Buffer::read`] and the like panic): the
+    /// GPU only.
     pub fn map_physical(&mut self, heap: u32, pa: u32, size: u32, flags: u32) -> Result<Buffer, Error> {
         let end = pa.checked_add(size).ok_or(Error::Region)?;
-        if !(pa as usize).is_multiple_of(PAGE_SIZE) || (pa as usize) < soc::DRAM_BASE || end as usize > soc::DRAM_BASE + mmu::DRAM_UNCACHED_SIZE {
+        if !(pa as usize).is_multiple_of(PAGE_SIZE) || (pa as usize) < soc::DRAM_BASE || end as usize > soc::DRAM_NS_END {
             return Err(Error::Region);
         }
         let pages = size.div_ceil(PAGE_SIZE as u32);

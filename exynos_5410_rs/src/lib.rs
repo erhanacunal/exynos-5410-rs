@@ -41,6 +41,9 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![warn(missing_docs)]
 
+#[cfg(feature = "heap")]
+extern crate alloc;
+
 pub mod asv;
 pub mod atags;
 pub mod chipid;

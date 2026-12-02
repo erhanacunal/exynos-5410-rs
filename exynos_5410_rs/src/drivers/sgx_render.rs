@@ -1330,7 +1330,7 @@ fn dms_word5(primaries: u32, temps: u32, outputs: u32) -> u32 {
 }
 
 /// The most meshes (each a state update and a primitive block) a [`Scene`] draws.
-pub const MAX_MESHES: usize = 16;
+pub const MAX_MESHES: usize = 64;
 
 /// The state emit USSE program for `count` words (`USEGenWriteStateEmitProgram`, as
 /// `InitSpecialUSECodeBlocks` writes 1 to 16 of them): `phas`, one `mov` of the words from

@@ -1356,3 +1356,24 @@ checked), none late or missed, no frame rendered into the buffer on screen; a fr
 frame on screen after the first run: the background's top and bottom lines its two colours
 exactly, the cube 346 689 pixels around the middle of the screen. `gpu_render_test`
 unchanged: every check as before.
+
+## A UI runtime: `sgx_ui` (feature `heap`)
+
+ferrite-ui-xxl's GPU player draws its frames through `drivers::sgx_ui`, the shape of the Mali
+runtime it was written for (`Gpu::shaders`, `set_target`, `frame(area, clear)`, `mesh()` /
+`draw()` / `texture_at()`, `start()`): `Gpu::start_with` with page-table pages of the caller's
+(all of DRAM is mapped into the general heap, so a target or a texture anywhere in DRAM is
+reached at `dram + (pa - DRAM_BASE)`; the GPU's own region must be in DRAM's first GiB, which
+the uncached view covers). A frame is one render of the whole area (`PARTIAL` false); draws
+past `MAX_MESHES` (64) go as further renders whose background object loads the target as
+XRGB8888. Measured on the S4:
+
+- The viewport is moved half a pixel up and left (`x`, `y` = −0.5): the SGX takes a pixel at
+  its top left corner where GL takes its centre. Without it, texel coordinates across a
+  1280-texel line came out one to two texels short.
+- The clear colour is a 32 × 32 texture, lines 128 bytes apart: with 8 × 8, lines 32 bytes
+  apart, the background object read rows of zeroes on some tiles (black lines, one pixel high).
+- The PBE writes XRGB8888: a target keeps no alpha, so a picture to be drawn later with its
+  alpha (a layer, a clip's) is not played here.
+- A cached target must have no dirty line when the GPU draws into it: one written back later
+  lands over the GPU's pixels (black runs of 16 pixels, a cache line).

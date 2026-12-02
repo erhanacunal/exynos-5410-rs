@@ -30,6 +30,8 @@ pub mod sgx;
 pub mod sgx_mem;
 pub mod sgx_mmu;
 pub mod sgx_render;
+#[cfg(feature = "heap")]
+pub mod sgx_ui;
 pub mod sgx_uk;
 pub mod usse;
 pub mod sdio;

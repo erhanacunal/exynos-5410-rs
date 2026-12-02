@@ -39,7 +39,7 @@ pub const WAKEUP: Pin = gpio::GPJ3.pin(7);
 const BOOT: [u8; 2] = [0x00, 0x01];
 const BOOT_ACK: u8 = 0x01;
 /// Firmware bytes a write (`MAX_CMD_SEND_SIZE`).
-const FIRMWARE_CHUNK: usize = 1024;
+pub const FIRMWARE_CHUNK: usize = 1024;
 /// Attempts (`RETRY_COUNT`), for the boot and for an acknowledgement.
 const RETRIES: u32 = 5;
 
@@ -161,6 +161,22 @@ impl Es325 {
     }
 
     fn boot_once(&self, mct: &Mct, firmware: &[u8]) -> Result<(u64, u16), Error> {
+        self.begin_boot()?;
+        let begin = mct.micros();
+        for chunk in firmware.chunks(FIRMWARE_CHUNK) {
+            self.load(chunk)?;
+        }
+        let firmware_us = mct.micros() - begin;
+        let sync = self.finish_boot()?;
+        Ok((firmware_us, sync))
+    }
+
+    /// [`Es325::boot`] a step at a time, for a caller that has other work between the writes
+    /// (the firmware takes some 4 s): resets the ES325 and sends the boot command. Then
+    /// [`Es325::load`] for each of the firmware's [`FIRMWARE_CHUNK`]-byte pieces in order,
+    /// then [`Es325::finish_boot`]. On an error, start again here.
+    pub fn begin_boot(&self) -> Result<(), Error> {
+        let mct = Mct::new();
         RESET.write(false);
         mct.delay_us(300);
         RESET.write(true);
@@ -172,14 +188,19 @@ impl Es325 {
         if ack[0] != BOOT_ACK {
             return Err(Error::BootAck(ack[0]));
         }
-        let begin = mct.micros();
-        for chunk in firmware.chunks(FIRMWARE_CHUNK) {
-            self.bus.write(ADDRESS, chunk)?;
-        }
-        let firmware_us = mct.micros() - begin;
-        mct.delay_us(20_000);
-        let sync = self.command(SYNC)?;
-        Ok((firmware_us, sync))
+        Ok(())
+    }
+
+    /// One piece of the firmware, at most [`FIRMWARE_CHUNK`] bytes (some 22 ms at 400 kHz).
+    pub fn load(&self, chunk: &[u8]) -> Result<(), Error> {
+        self.bus.write(ADDRESS, chunk)?;
+        Ok(())
+    }
+
+    /// After the last piece: 20 ms, then the sync; its answer.
+    pub fn finish_boot(&self) -> Result<u16, Error> {
+        Mct::new().delay_us(20_000);
+        self.command(SYNC)
     }
 
     /// The board's passthroughs ([`PASSTHROUGH`]) set, then the ES325 put to sleep, which the

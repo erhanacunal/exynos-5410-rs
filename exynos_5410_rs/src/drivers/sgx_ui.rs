@@ -681,12 +681,12 @@ impl<'g> Frame<'g> {
             wrap_s: Wrap::ClampToEdge,
             wrap_t: Wrap::ClampToEdge,
         };
-        // (XRGB: what is there as opaque, the alpha the target doesn't keep 1)
+        // (with its alpha: the PBE writes all four bytes, the blends compute alpha from it)
         let loaded = SgxTexture {
             va: surface.va,
             width: w,
             height: h,
-            format: TexelFormat::Xrgb8888,
+            format: TexelFormat::Bgra8888,
             layout: TexelLayout::Strided { stride: surface.stride },
             ..cleared
         };

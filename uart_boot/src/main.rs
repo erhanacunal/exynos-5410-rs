@@ -25,6 +25,17 @@
 //!    network, and [`net`] serves HTTP and the UART together, for good. Its address is printed,
 //!    with `send a .bin` again.
 //! 3. Without WiFi, or if it does not come up, the UART alone.
+//! 4. Then, if nothing has asked for this loader, the application saved on USERDATA
+//!    (`ferrite/ferrite.bin`, [`storage::read_saved`]) is read, checked against the CRC saved
+//!    with it and started: [`net::HTTP_WINDOW_MS`] after the address came, or
+//!    [`AUTOBOOT_MS`] after step 1 without WiFi. Without one, or with a bad one, this keeps
+//!    waiting: a broken saved application never locks the phone out.
+//!
+//! What asks for this loader, and so holds the saved application back this power-on: volume
+//! down held at power-on, the key `s`, an image arriving over the UART, or a `POST` to `/boot`,
+//! `/save` or `/system/<NAME>`. The key `b` boots the saved application at once. `POST /save`
+//! saves its body as the application to boot (the one before kept as `ferrite/ferrite.old`),
+//! then runs it.
 //!
 //! # Starting an image
 //!
@@ -35,7 +46,8 @@
 //! DRAM and turns them off first, so the application finds the state the UART path leaves.
 //!
 //! Keys while waiting: `r` restart, `d` restart into download mode, `p` power off, `i` print
-//! the boot state again.
+//! the boot state again, `s` stay here (no autoboot this power-on), `b` boot the saved
+//! application now.
 
 #![no_std]
 #![no_main]
@@ -47,9 +59,11 @@ mod net;
 mod storage;
 
 use core::arch::asm;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use exynos_5410_rs::atags::{Atags, Tag};
 use exynos_5410_rs::drivers::bcm4335;
+use exynos_5410_rs::drivers::gpio::{Pull, keys};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::{BootArgs, chipid, console, cpu, mmu, println, soc};
@@ -70,6 +84,49 @@ const ZIMAGE_MAGIC: u32 = 0x016f_2818;
 const GAP_MS: u64 = 2000;
 /// The UART alone at power-on, before WiFi takes some seconds to come up.
 const UART_FIRST_MS: u64 = 2000;
+/// Without WiFi, the UART alone for this long more before the saved application boots.
+const AUTOBOOT_MS: u64 = 3000;
+
+/// Set: the saved application is not booted this power-on.
+static STAY: AtomicBool = AtomicBool::new(false);
+
+/// Whether the saved application stays unbooted this power-on.
+pub fn stay() -> bool {
+    STAY.load(Ordering::Relaxed)
+}
+
+/// No autoboot this power-on (said once).
+pub fn hold(why: &str) {
+    if !STAY.swap(true, Ordering::Relaxed) {
+        println!("uart_boot: {}: staying here, not booting {}/{}", why, storage::SAVED_DIR, storage::SAVED_FILE);
+    }
+}
+
+/// Volume down, pressed now (it reads low).
+fn volume_down_held() -> bool {
+    keys::VOLUME_DOWN.set_input(Pull::Up);
+    Mct::new().delay_ms(1);
+    !keys::VOLUME_DOWN.read()
+}
+
+/// The saved application read into [`STAGE`] and checked: its length. `None`, and why printed,
+/// otherwise; then nothing more boots by itself this power-on. Needs the MMU on.
+pub fn load_saved() -> Option<usize> {
+    let begin = Mct::new().micros();
+    match storage::read_saved(staged(MAX_LEN)) {
+        Ok((len, crc)) if has_zimage_magic() => {
+            let ms = (Mct::new().micros() - begin) / 1000;
+            println!("uart_boot: {}/{}: {} bytes, CRC {:#010x} OK, read in {} ms", storage::SAVED_DIR, storage::SAVED_FILE, len, crc, ms);
+            return Some(len);
+        }
+        Ok(_) => println!("uart_boot: {}/{}: no zImage magic", storage::SAVED_DIR, storage::SAVED_FILE),
+        Err(storage::Error::NotFound) => println!("uart_boot: no {}/{} to boot", storage::SAVED_DIR, storage::SAVED_FILE),
+        Err(error) => println!("uart_boot: {}/{}: {:?}", storage::SAVED_DIR, storage::SAVED_FILE, error),
+    }
+    STAY.store(true, Ordering::Relaxed);
+    println!("uart_boot: send a .bin");
+    None
+}
 /// Time for the host's sender to exit and a terminal to take the port back before the
 /// application speaks.
 const HANDOVER_MS: u64 = 300;
@@ -103,6 +160,13 @@ fn key(byte: u8, args: &BootArgs) {
         b'd' => pmu::restart(BootMode::Download),
         b'p' => pmu::power_off(),
         b'i' => report(args),
+        b's' => hold("key s"),
+        b'b' if mmu::is_enabled() => {
+            if let Some(len) = load_saved() {
+                start(len, args);
+            }
+        }
+        b'b' => println!("uart_boot: b: USERDATA is read after the first {} ms", UART_FIRST_MS),
         _ => {}
     }
 }
@@ -137,6 +201,7 @@ fn uart_for(mct: Mct, ms: u64, args: &BootArgs) {
             continue;
         }
         window = [0; 8];
+        hold("an image over the UART");
         match receive(mct) {
             Ok(len) => start(len, args),
             Err(_) => println!("uart_boot: waiting again"),
@@ -293,19 +358,33 @@ fn main(args: BootArgs) -> ! {
     console::uart().mask_interrupts();
     println!();
     report(&args);
-    println!("uart_boot: send a .bin (tools/uartboot.py) to {:#x}; keys r d p i", STAGE);
+    println!("uart_boot: send a .bin (tools/uartboot.py) to {:#x}; keys r d p i s b", STAGE);
+    if volume_down_held() {
+        hold("volume down held");
+    }
     uart_for(mct, UART_FIRST_MS, &args);
     // The MMU first: the allocator USERDATA's ext4 needs takes a lock with exclusive accesses.
     mmu::enable();
     storage::init();
+    if !stay() {
+        println!("uart_boot: then {}/{}, unless asked to stay (s, volume down, an image)", storage::SAVED_DIR, storage::SAVED_FILE);
+    }
     if let Some(settings) = net::settings() {
         println!("uart_boot: joining WiFi (UART still served after it)");
         console::flush();
         net::run(&settings, &args);
+    } else if !stay() {
+        uart_for(mct, AUTOBOOT_MS, &args);
+    }
+    if !stay()
+        && let Some(len) = load_saved()
+    {
+        start(len, &args);
     }
     println!("uart_boot: send a .bin (UART)");
     loop {
         wait_magic(&args);
+        hold("an image over the UART");
         match receive(mct) {
             Ok(len) => start(len, &args),
             Err(_) => {

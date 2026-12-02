@@ -9,6 +9,8 @@ skipped. The image goes with its CRC-32 in `X-CRC32`, which the phone checks.
     httpboot.py --host 192.168.88.160 IMAGE      run it from RAM
     httpboot.py --wait 30 IMAGE                  retry for up to 30 s: start the script, then
                                                  power on or restart the phone
+    httpboot.py --save IMAGE                     save it as the application uart_boot boots
+                                                 at power-on (ferrite/ferrite.bin), then run it
     httpboot.py --system FILE [--system FILE]    save files in system/ on USERDATA (its ext4)
 
 `--system` takes the WiFi files under their names in `firmware/wifi/` and saves them as
@@ -122,6 +124,8 @@ def main():
                         help="the phone's address or name (default $EXYNOS_HOST, else exynos5410)")
     parser.add_argument("--wait", type=float, default=0.0, metavar="SECONDS",
                         help="retry connecting for this long, while the phone starts")
+    parser.add_argument("--save", action="store_true",
+                        help="POST /save: keep IMAGE as the application booted at power-on, then run it")
     args = parser.parse_args()
     if args.image is None and not args.system:
         parser.error("give an IMAGE, or --system FILE")
@@ -130,7 +134,8 @@ def main():
         name, data = system_file(argument)
         ok = send(args.host, data, args.wait, "/system/" + name) and ok
     if args.image is not None:
-        ok = send(args.host, load(args.image), args.wait) and ok
+        path = "/save" if args.save else "/boot"
+        ok = send(args.host, load(args.image), args.wait, path) and ok
     sys.exit(0 if ok else 1)
 
 

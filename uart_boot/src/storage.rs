@@ -10,6 +10,18 @@
 //! They arrive by `POST /system/<NAME>` ([`crate::net`], `tools/httpboot.py --system FILE`).
 //! What is missing falls back to what the build put in (`firmware/wifi/`, see `build.rs`).
 //!
+//! The saved application, booted at power-on ([`crate`]): `ferrite/ferrite.bin`, the UART's
+//! wire header followed by the image, so the CRC it was checked against is kept with it (the
+//! 4412 crate's `uart_boot` keeps it so, and ferrite-ui-xxl's `PUT /api/firmware` writes it
+//! so). The one before stays as `ferrite/ferrite.old`.
+//!
+//! | Bytes | Content |
+//! |---|---|
+//! | 8 | `EXYNBOOT` |
+//! | 4 | length, little-endian |
+//! | 4 | CRC-32 (IEEE, as zlib's) of the image, little-endian |
+//! | length | the image |
+//!
 //! USERDATA is used only when it is ours, `exynos5410`'s ext4 (`exynos_5410_ext4::userdata`):
 //! this loader never formats. Each call mounts (replaying the journal if a power loss left a
 //! transaction), works and unmounts. A file is written under a temporary name and renamed over
@@ -63,6 +75,13 @@ pub const WIFI_FILE: &str = "wifi.txt";
 pub const FIRMWARE_FILE: &str = "wififw.bin";
 pub const NVRAM_FILE: &str = "wifinv.txt";
 
+/// The saved application's folder, its file, and the one before.
+pub const SAVED_DIR: &str = "/ferrite";
+pub const SAVED_FILE: &str = "ferrite.bin";
+pub const SAVED_OLD: &str = "ferrite.old";
+/// The saved application's header: `EXYNBOOT`, the length, the CRC.
+const SAVED_HEADER: usize = 16;
+
 /// Why a file could not be read or written. Printed with `{:?}`, so the fields are read only
 /// there.
 #[derive(Clone, Copy, Debug)]
@@ -76,6 +95,10 @@ pub enum Error {
     Writer(WriterError),
     /// The file is not there.
     NotFound,
+    /// The saved application's header is not `EXYNBOOT`, or its length out of range.
+    BadHeader,
+    /// The saved application's bytes don't match the CRC saved with them: the CRC found.
+    BadCrc(u32),
     Ext4(ext4_rs::Error),
 }
 
@@ -123,6 +146,78 @@ fn with_fs<T>(work: impl FnOnce(&mut Fs) -> Result<T, Error>) -> Result<T, Error
 
 fn path(name: &str) -> String {
     format!("{}/{}", DIR, name)
+}
+
+fn saved_path(name: &str) -> String {
+    format!("{}/{}", SAVED_DIR, name)
+}
+
+/// Fills `data` from `ino` at `at`, all of it, or `NotFound` if the file ends first.
+fn read_exact(fs: &mut Fs, ino: u32, at: u64, data: &mut [u8]) -> Result<(), Error> {
+    let mut done = 0;
+    while done < data.len() {
+        let read = fs.read_at(ino, at + done as u64, &mut data[done..])?;
+        if read == 0 {
+            return Err(Error::NotFound);
+        }
+        done += read;
+    }
+    Ok(())
+}
+
+/// The saved application read into the start of `stage` and checked against its CRC: its
+/// length and CRC.
+pub fn read_saved(stage: &mut [u8]) -> Result<(usize, u32), Error> {
+    with_fs(|fs| {
+        let ino = fs.lookup(&saved_path(SAVED_FILE))?.ok_or(Error::NotFound)?;
+        let mut header = [0u8; SAVED_HEADER];
+        read_exact(fs, ino, 0, &mut header)?;
+        let word = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap_or_default());
+        let (len, want) = (word(8) as usize, word(12));
+        if &header[..8] != crate::MAGIC_BOOT || len == 0 || len > stage.len() {
+            return Err(Error::BadHeader);
+        }
+        read_exact(fs, ino, SAVED_HEADER as u64, &mut stage[..len])?;
+        let got = crate::crc::crc32(&stage[..len]);
+        if got != want {
+            return Err(Error::BadCrc(got));
+        }
+        Ok((len, want))
+    })
+}
+
+/// Saves `image`, whose CRC is `crc`, as the application to boot: written whole under a
+/// temporary name first, then the one before renamed to [`SAVED_OLD`] and this one in its place.
+pub fn save(image: &[u8], crc: u32) -> Result<(), Error> {
+    with_fs(|fs| {
+        if fs.lookup(SAVED_DIR)?.is_none() {
+            fs.mkdir(SAVED_DIR)?;
+        }
+        let temporary = saved_path(".ferrite.new");
+        if fs.lookup(&temporary)?.is_some() {
+            fs.remove(&temporary)?;
+        }
+        let ino = fs.create(&temporary)?;
+        let mut header = [0u8; SAVED_HEADER];
+        header[..8].copy_from_slice(crate::MAGIC_BOOT);
+        header[8..12].copy_from_slice(&(image.len() as u32).to_le_bytes());
+        header[12..].copy_from_slice(&crc.to_le_bytes());
+        fs.write_at(ino, 0, &header)?;
+        for (index, piece) in image.chunks(PIECE).enumerate() {
+            fs.write_at(ino, (SAVED_HEADER + index * PIECE) as u64, piece)?;
+        }
+        fs.sync()?;
+        let (file, old) = (saved_path(SAVED_FILE), saved_path(SAVED_OLD));
+        if fs.lookup(&file)?.is_some() {
+            if fs.lookup(&old)?.is_some() {
+                fs.remove(&old)?;
+            }
+            fs.rename(&file, &old)?;
+        }
+        fs.rename(&temporary, &file)?;
+        fs.sync()?;
+        Ok(())
+    })
 }
 
 /// The whole of `DIR/name`.

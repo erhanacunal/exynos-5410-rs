@@ -237,7 +237,19 @@ To load again, restart the phone: the applications' `r` key, or hold power + vol
 typed, so the applications' keys work from the same window; Ctrl-C or Ctrl-] quits.
 
 Keys in `uart_boot`: `r` restart, `d` restart into download mode, `p` power off, `i` print the
-boot state again.
+boot state again, `s` stay (no autoboot this power-on), `b` boot the saved application now.
+
+### The saved application
+
+An application saved on USERDATA (our ext4) as `ferrite/ferrite.bin` boots by itself: the
+UART's header (`EXYNBOOT`, length, CRC-32) followed by the image, checked against that CRC when
+read. `uart_boot` starts it 5 s after WiFi has its address, or 3 s after the first 2 s without
+WiFi, unless something asked for the loader first: volume down held at power-on, the key `s`,
+an image over the UART, or any `POST` over HTTP. So sending an image as usual, with `--wait`
+from before the restart, still runs it instead. `POST /save` (`httpboot.py --save IMAGE`)
+saves the image as the one to boot, the one before kept as `ferrite/ferrite.old`, and runs it;
+an application may write the file itself (ferrite-ui-xxl's `fr firmware`). Without the file,
+or with a bad one, `uart_boot` keeps waiting.
 
 ### Over WiFi
 

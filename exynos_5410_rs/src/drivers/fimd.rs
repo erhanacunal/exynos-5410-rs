@@ -658,6 +658,162 @@ impl Framebuffer {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Windows as layers
+
+/// A window's picture and place on the screen: see [`set_window`].
+///
+/// The buffer holds premultiplied ARGB8888 pixels (`0xAARRGGBB` words, each colour already
+/// multiplied by the alpha), `width` by `height` of them, lines `stride` bytes apart. Window 0,
+/// the lowest, shows the colours as they are (its alpha is not blended with anything).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Overlay {
+    /// Address of the top-left pixel, in DRAM, a multiple of 4.
+    pub address: usize,
+    /// Bytes from one line to the next, a multiple of 4, at least `width * 4`.
+    pub stride: usize,
+    /// Width of the picture in pixels.
+    pub width: usize,
+    /// Height of the picture in pixels.
+    pub height: usize,
+    /// Screen column of its left edge; what lies left of or past the screen is cut off.
+    pub x: i32,
+    /// Screen line of its top edge, as `x`.
+    pub y: i32,
+    /// Plane alpha, multiplied into every pixel's: 255 = as the pixels say, 0 = invisible.
+    /// Not for window 0.
+    pub alpha: u8,
+}
+
+/// Why [`set_window`] refused an overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayError {
+    /// Its address, stride or size is not one the controller takes.
+    BadSize,
+}
+
+/// The largest side of a window (12-bit coordinates).
+const MAX_SIDE: usize = 0x1000;
+/// `WINCONx`: A888 (`BPPMODE` 0xD), the blend by the pixel's alpha (`BLD_PIX`), `ALPHA_SEL`,
+/// `ALPHA_MUL` (the plane alpha times the pixel's), and the burst lengths
+/// (`regs-fb.h:221-264`).
+const WINCON_A888: u32 = 0xD << 2;
+const WINCON_BLD_PIX: u32 = 1 << 6;
+const WINCON_ALPHA_SEL: u32 = 1 << 1;
+const WINCON_ALPHA_MUL: u32 = 1 << 7;
+const WINCON_WSWP: u32 = 1 << 15;
+const WINCON_BURST_4: u32 = 2 << 9;
+/// Narrower windows take 4-word bursts (as the 4412's FIMD).
+const MIN_WIDTH_FOR_BURST_16: usize = 128;
+/// `BLENDEQ(window - 1)`: `A_FUNC` (bits 0-3) and `B_FUNC` (6-9) of a premultiplied blend,
+/// `s3c-fb.c:956` `blendeq(S3C_FB_BLENDING_PREMULT)`: colour x 1 (or x the plane alpha) +
+/// below x (1 - alpha).
+const fn blendeq(window: usize) -> usize {
+    0x240 + window * 4
+}
+const BLENDEQ_ONE: u32 = 0x1;
+const BLENDEQ_ONE_MINUS_ALPHA_A: u32 = 0x3;
+const BLENDEQ_ALPHA0: u32 = 0x6;
+/// `BLENDCON_NEW_8BIT_ALPHA_VALUE`.
+const BLENDCON_8BIT: u32 = 1;
+
+/// Holds back what [`set_window`] writes for `windows` (bit n: window n): it applies together,
+/// at the first vertical sync after [`release_updates`]. For changes to several windows that
+/// must appear in the same frame.
+pub fn hold_updates(windows: u32) {
+    let mask = windows & ((1 << WINDOWS) - 1);
+    write(SHADOWCON, reg(SHADOWCON) | (mask * SHADOWCON_PROTECT));
+}
+
+/// Ends a [`hold_updates`] of `windows`.
+pub fn release_updates(windows: u32) {
+    let mask = windows & ((1 << WINDOWS) - 1);
+    write(SHADOWCON, reg(SHADOWCON) & !(mask * SHADOWCON_PROTECT));
+}
+
+/// Shows `overlay` in `window`, over the lower windows, from the next vertical sync; `None`
+/// hides the window. The window's registers apply together: its shadow update is held while
+/// they are written, as `s3c-fb.c`'s `s3c_fb_set_win_config` writes them (`:2190-2250`), unless
+/// [`hold_updates`] holds it already. Returns at once; [`Window::scanning`] tells when it has
+/// applied. The part outside the screen is cut off; an overlay wholly outside hides the
+/// window. FIMD1 must be running ([`init`]). The buffer's cached lines are not cleaned here.
+pub fn set_window(window: Window, overlay: Option<&Overlay>) -> Result<(), OverlayError> {
+    if let Some(o) = overlay
+        && (o.address % 4 != 0
+            || o.stride % 4 != 0
+            || o.width > MAX_SIDE
+            || o.height > MAX_SIDE
+            || o.stride < o.width * 4
+            || o.stride - o.width * 4 > 0x3FFF
+            || o.address < soc::DRAM_BASE
+            || o.address + o.stride * o.height > soc::DRAM_NS_END)
+    {
+        return Err(OverlayError::BadSize);
+    }
+    let w = window.index();
+    let t2 = reg(VIDTCON2);
+    let screen_w = (field12(t2, 0, 22) + 1) as i32;
+    let screen_h = (field12(t2, 11, 23) + 1) as i32;
+    let shown = overlay.and_then(|o| {
+        let (x0, y0) = (o.x.max(0), o.y.max(0));
+        let x1 = (o.x + o.width as i32).min(screen_w);
+        let y1 = (o.y + o.height as i32).min(screen_h);
+        (x1 > x0 && y1 > y0).then(|| (o, x0, y0, (x1 - x0) as usize, (y1 - y0) as usize))
+    });
+    let protect = SHADOWCON_PROTECT << w;
+    let channel = 1 << w;
+    // held by `hold_updates`: applies at its `release_updates`
+    let release = if reg(SHADOWCON) & protect != 0 { 0 } else { protect };
+    write(SHADOWCON, reg(SHADOWCON) | protect);
+    let Some((o, x, y, width, height)) = shown else {
+        write(wincon(w), reg(wincon(w)) & !WINCON_ENWIN);
+        write(SHADOWCON, reg(SHADOWCON) & !(channel | release));
+        return Ok(());
+    };
+    let (skip_x, skip_y) = ((x - o.x) as usize, (y - o.y) as usize);
+    let start = (o.address + skip_y * o.stride + skip_x * 4) as u32;
+    let fb = Framebuffer { base: start as usize, width: width as u32, height: height as u32, stride: o.stride };
+    write(buf_start(w), start);
+    write(buf_end(w), start + (o.stride * height) as u32);
+    write(buf_size(w), buffer_size_value(&fb));
+    write(vidosd(w), coordinates(x as u32, y as u32));
+    write(vidosd(w) + 4, coordinates((x as usize + width - 1) as u32, (y as usize + height - 1) as u32));
+    let size = (width * height) as u32;
+    let burst = if width < MIN_WIDTH_FOR_BURST_16 { WINCON_BURST_4 } else { 0 };
+    if w == 0 {
+        // the size in VIDOSD0C; no blending below the lowest window
+        write(vidosd(w) + 8, size);
+        write(wincon(w), WINCON_24BPP | burst | WINCON_ENWIN);
+    } else {
+        // alpha0 the plane alpha, alpha1 opaque (`s3c_fb_set_win_config`): the high nibbles
+        // in VIDOSDxC, the low ones in VIDWxALPHA0/1 (`vidosd_c`, `vidw_alpha` with
+        // `has_osd_alpha`)
+        let plane = o.alpha < 255;
+        let (a0, a1) = if plane { (u32::from(o.alpha), 0) } else { (0, 0xFF) };
+        let high = |a: u32| (a & 0xF0) >> 4;
+        let low = |a: u32| a & 0x0F;
+        let c = (high(a0) << 20) | (high(a0) << 16) | (high(a0) << 12) | (high(a1) << 8) | (high(a1) << 4) | high(a1);
+        write(vidosd(w) + 8, c);
+        write(alpha0(w), (low(a0) << 16) | (low(a0) << 8) | low(a0));
+        write(alpha1(w), (low(a1) << 16) | (low(a1) << 8) | low(a1));
+        if w <= 2 {
+            write(vidosd(w) + 12, size);
+        }
+        let a = if plane { BLENDEQ_ALPHA0 } else { BLENDEQ_ONE };
+        write(blendeq(w - 1), a | (BLENDEQ_ONE_MINUS_ALPHA_A << 6));
+        write(BLENDCON, reg(BLENDCON) | BLENDCON_8BIT);
+        // no colour key
+        write(keycon0(w), 0);
+        write(keycon0(w) + 4, 0xFF_FFFF);
+        let mul = if plane { WINCON_ALPHA_MUL } else { 0 };
+        write(wincon(w), WINCON_A888 | WINCON_BLD_PIX | WINCON_ALPHA_SEL | mul | WINCON_WSWP | burst | WINCON_ENWIN);
+    }
+    write(win_rgb_order(w), 0);
+    write(winmap(w), 0);
+    write(SHADOWCON, (reg(SHADOWCON) | channel) & !release);
+    Ok(())
+}
+
 /// Reads one of the addresses [`planned_registers`] returns.
 ///
 /// # Panics

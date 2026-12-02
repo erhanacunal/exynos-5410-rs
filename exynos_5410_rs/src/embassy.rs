@@ -44,6 +44,9 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::task::Waker;
 
+#[cfg(feature = "wifi-net")]
+pub mod wifi;
+
 use critical_section::{Mutex, RawRestoreState};
 pub use embassy_executor::Spawner;
 use embassy_executor::raw::Executor;

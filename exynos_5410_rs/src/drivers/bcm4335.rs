@@ -66,6 +66,16 @@ pub const IDENTIFY_HZ: u32 = 400_000;
 /// Default speed's limit; above it needs high speed, up to 50 MHz.
 pub const DEFAULT_SPEED_MAX_HZ: u32 = 25_000_000;
 
+/// SDIO's CCCR interrupt enables (function 0) and Broadcom's separate interrupt line
+/// (`brcmfmac/sdio.h`: `SDIO_CCCR_IENx`, `SDIO_CCCR_BRCM_SEPINT`).
+const CCCR_INT_ENABLE: u32 = 0x04;
+const INT_ENABLE_MASTER: u8 = 1 << 0;
+const INT_ENABLE_FUNCTION1: u8 = 1 << 1;
+const INT_ENABLE_FUNCTION2: u8 = 1 << 2;
+const CCCR_BRCM_SEPINT: u32 = 0xF2;
+const SEPINT_MASK: u8 = 1 << 0;
+const SEPINT_OUTPUT_ENABLE: u8 = 1 << 1;
+const SEPINT_ACTIVE_HIGH: u8 = 1 << 2;
 const FUNCTION1: u8 = 1;
 const FUNCTION2: u8 = 2;
 const FUNCTION1_BLOCK_SIZE: u16 = 64;
@@ -1311,6 +1321,33 @@ impl Bcm4335 {
         self.write_register(sdio.base + SDIO_HOST_INT_MASK, HOST_INT_MASK)?;
         self.card.write_byte(FUNCTION1, REG_WATERMARK, DEFAULT_WATERMARK)?;
         Ok((self.card.read_byte(FUNCTION1, REG_CHIP_CLOCK)?, ready_ms))
+    }
+
+    /// Has the chip drive [`HOST_WAKE`] high while its SDIO core has something for the host
+    /// (`brcmf_sdio_bus_preinit`'s separate interrupt, `bcmsdh.c:143-154`: the 4412 crate's
+    /// BCM4334 measured it), and makes the pin an input without a pull. Call it after
+    /// [`start_firmware`](Self::start_firmware), which sets what the core reports. Nothing here
+    /// takes the line's interrupt: see `embassy::wifi`, which looks at its pending bit.
+    pub fn enable_host_wake(&mut self) -> Result<(), Error> {
+        // (given to its wake-up interrupt already, `embassy::wifi`: kept so, the pull off)
+        const FUNCTION_EINT: u32 = 0xF;
+        if HOST_WAKE.function() == FUNCTION_EINT {
+            HOST_WAKE.set_function(FUNCTION_EINT, Pull::None);
+        } else {
+            HOST_WAKE.set_input(Pull::None);
+        }
+        let enables = self.card.read_byte(0, CCCR_INT_ENABLE)?;
+        let enables = enables | INT_ENABLE_MASTER | INT_ENABLE_FUNCTION1 | INT_ENABLE_FUNCTION2;
+        self.card.write_byte(0, CCCR_INT_ENABLE, enables)?;
+        self.card.write_byte(0, CCCR_BRCM_SEPINT, SEPINT_MASK | SEPINT_OUTPUT_ENABLE | SEPINT_ACTIVE_HIGH)?;
+        Ok(())
+    }
+
+    /// Whether something already known waits to be read: frames the chip announced and not
+    /// all read (a glom's included), or an event kept while waiting for something else.
+    /// Neither raises [`HOST_WAKE`] again.
+    pub fn has_pending(&self) -> bool {
+        self.frames_pending || self.glom_next < self.glom_frames_count || self.queued_events[0].is_some()
     }
 
     /// The last word of RAM, and the NVRAM length token written there: the same until the

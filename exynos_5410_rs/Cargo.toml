@@ -13,6 +13,8 @@ panic-handler = []
 heap = ["dep:rlsf"]
 # Async tasks with Embassy, time on the MCT: the `embassy` module.
 embassy = ["dep:embassy-executor", "dep:embassy-time-driver", "dep:embassy-time-queue-utils", "dep:critical-section"]
+# The BCM4335 as an embassy-net device, run by an async task: the `embassy::wifi` module.
+wifi-net = ["embassy", "dep:embassy-net-driver-channel", "dep:embassy-futures", "dep:embassy-sync", "dep:embassy-time"]
 
 [dependencies]
 exynos_5410_usse = { path = "../exynos_5410_usse" }
@@ -21,4 +23,8 @@ embassy-executor = { version = "0.10", optional = true }
 embassy-time-driver = { version = "0.2", features = ["tick-hz-1_000_000"], optional = true }
 embassy-time-queue-utils = { version = "0.3", optional = true }
 critical-section = { version = "1.2", features = ["restore-state-u8"], optional = true }
+embassy-sync = { version = "0.8", optional = true }
+embassy-time = { version = "0.5", optional = true }
+embassy-net-driver-channel = { version = "0.4", optional = true }
+embassy-futures = { version = "0.1", optional = true }
 rlsf = { version = "0.2", default-features = false, optional = true }

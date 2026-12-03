@@ -10,7 +10,9 @@
 //! cores run from MPLL while APLL relocks (`exynos5410_set_apll_CA15`).
 //!
 //! [`init`] records SBOOT's rate as the ceiling and [`set_mhz`] refuses anything above it: a
-//! faster rate needs more voltage than SBOOT set. Until [`enable_voltage_scaling`], the voltage
+//! faster rate may need more voltage than SBOOT set. [`raise_ceiling`], with voltage scaling
+//! on, allows a faster level whose voltage for this chip (the ASV table's) is no more than
+//! SBOOT's. Until [`enable_voltage_scaling`], the voltage
 //! stays as SBOOT left it, which every slower rate runs on at least as safely.
 //!
 //! With voltage scaling, each rate gets this chip's voltage from the kernel's ASV table
@@ -124,6 +126,16 @@ pub enum Error {
     Timeout(&'static str),
     /// The PMIC did not answer. When the voltage had to rise first, the rate was not changed.
     Pmic(hsi2c::Error),
+    /// [`raise_ceiling`]: this chip needs more than SBOOT's voltage at the rate (or the ASV
+    /// table has none for it, or voltage scaling is off).
+    NeedsVoltage {
+        /// The rate asked for, in MHz.
+        mhz: u32,
+        /// What the ASV table gives it, in µV (0: nothing).
+        microvolts: u32,
+        /// SBOOT's voltage, in µV: the most ever set.
+        boot_uv: u32,
+    },
     /// The voltage read back is not the one written.
     VoltageMismatch {
         /// Written, in µV.
@@ -153,6 +165,8 @@ static RAMP_UV_PER_US: AtomicU32 = AtomicU32::new(6250);
 static COLD: AtomicBool = AtomicBool::new(false);
 /// The voltage of each of [`LEVELS`], in µV.
 static LEVEL_UV: [AtomicU32; LEVELS.len()] = [const { AtomicU32::new(0) }; LEVELS.len()];
+/// What the ASV table gives each of [`LEVELS`], uncapped, in µV (0: nothing).
+static LEVEL_ASV_UV: [AtomicU32; LEVELS.len()] = [const { AtomicU32::new(0) }; LEVELS.len()];
 
 /// The registers that decide the rate, as read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,12 +311,38 @@ pub fn enable_voltage_scaling(asv: &Asv) -> Result<Scaling, Error> {
     BOOT_UV.store(boot_uv, Ordering::Relaxed);
     ARM_UV.store(now, Ordering::Relaxed);
     RAMP_UV_PER_US.store(ramp, Ordering::Relaxed);
-    for (slot, level) in LEVEL_UV.iter().zip(&LEVELS) {
-        slot.store(asv.arm_microvolts(level.mhz).unwrap_or(boot_uv).min(boot_uv), Ordering::Relaxed);
+    for ((slot, raw), level) in LEVEL_UV.iter().zip(&LEVEL_ASV_UV).zip(&LEVELS) {
+        let uv = asv.arm_microvolts(level.mhz);
+        raw.store(uv.unwrap_or(0), Ordering::Relaxed);
+        slot.store(uv.unwrap_or(boot_uv).min(boot_uv), Ordering::Relaxed);
     }
     SCALING.store(true, Ordering::Relaxed);
     set_voltage(level_uv(nearest_mhz()))?;
     Ok(Scaling { boot_uv, ramp_uv_per_us: ramp, now_uv: arm_microvolts() })
+}
+
+/// Allows rates up to `mhz` (one of [`LEVELS`]), past SBOOT's, if this chip's voltage for
+/// every level up to it (the ASV table's) is no more than SBOOT's: no voltage above SBOOT's is
+/// ever set. The rate itself is not changed ([`set_mhz`]). After [`enable_voltage_scaling`].
+/// Returns the ceiling. (Below 20 °C, [`set_cold`]'s offset is capped at SBOOT's voltage as
+/// at every rate.)
+pub fn raise_ceiling(mhz: u32) -> Result<u32, Error> {
+    if ceiling_mhz() == 0 {
+        return Err(Error::NotInitialised);
+    }
+    LEVELS.iter().position(|level| level.mhz == mhz).ok_or(Error::UnknownRate(mhz))?;
+    let boot_uv = BOOT_UV.load(Ordering::Relaxed);
+    for (raw, level) in LEVEL_ASV_UV.iter().zip(&LEVELS) {
+        if level.mhz <= ceiling_mhz() || level.mhz > mhz {
+            continue;
+        }
+        let microvolts = raw.load(Ordering::Relaxed);
+        if !voltage_scaling() || microvolts == 0 || microvolts > boot_uv {
+            return Err(Error::NeedsVoltage { mhz: level.mhz, microvolts, boot_uv });
+        }
+    }
+    CEILING_MHZ.fetch_max(mhz, Ordering::Relaxed);
+    Ok(ceiling_mhz())
 }
 
 /// Puts SBOOT's voltage back (at least what any allowed rate needs) and stops setting it. For

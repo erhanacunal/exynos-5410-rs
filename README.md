@@ -11,7 +11,14 @@ cite its files.
 
 - `exynos_5410_rs/`: startup, exceptions, console, panic, `link.x`, and:
   - `cpu`: CP15 state, cluster / core / core type (A15 or A7), caches, generic timer, cycle counter
-  - `mmu`: identity map, caches on (L1 + the cluster's L2), maintenance by address and by set/way
+  - `mmu`: identity map, caches on (L1 + the cluster's L2), maintenance by address and by set/way;
+    the kernel's sections privileged only, `0x2000_0000..0x4000_0000` left for user mode
+  - `user` (feature `user`): user mode and address spaces, as the tablet's HAL has them: `enter`
+    runs a `Context` unprivileged until an `svc`, an interrupt or a fault takes the core back;
+    `AddressSpace`, a process's table (4 KiB pages, an ASID, W^X; its tables PXN and in a domain
+    the kernel keeps closed)
+  - `pstore`: a few lines kept in the last MiB of DRAM across a restart, for a test with no
+    console to leave its report to the next program (ferrite-ui-xxl's firmware logs it)
   - `smp`: starting cores 1-3 of the boot cluster through the secure firmware's pen
   - `kfc`: the Cortex-A7 cluster: its power and clock state, and starting its cores 1-3 beside
     the A15s (MMU and data cache off, the clusters not being coherent), with uncached mailboxes
@@ -124,6 +131,12 @@ cite its files.
   `firmware/audio/`), the speaker path, and 1 kHz tones through I2S0, from the CPU and by DMA;
   keys to play them again on either output or one channel, change the volume and mute while
   one plays, loop AIF1 back to I2S0's receiver, turn MCLK1 off and on, read and write registers
+- `user_test/`: user mode on core 0: two processes' registers (r0-r12, SP, LR, d0-d31, FPSCR)
+  kept across calls, timer interrupts and the kernel's VFP use; an endless loop preempted;
+  faults (the kernel's memory, the SoC's, null, holes, code written, data run, a privileged
+  instruction); two ASIDs, live pages unmapped and made not executable; the kernel's own touch
+  of the window a domain fault, its run of a user page with the domain open a permission fault
+  (PXN); a call's cost. Leaves its report in the `pstore` and restarts the phone
 - `kfc_test/`: the Cortex-A7 cluster as SBOOT left it (power, KPLL, `vdd_kfc`, the SYSRAM boot
   words), then its cores started from the keyboard, each reporting its ID registers,
   cache sizes and its clock every 10 ms; `a` starts cores 1-3, turns voltage scaling on and
@@ -415,6 +428,18 @@ core 1 started in 269 us
   turns the key lights on and off; power off and on (`k`) works again after the fix.
 - The phone gets warm running this (the battery, on a cable, stays cool): one core polls at
   about 800 MHz without `wfi`, and SBOOT's clocks stay on.
+
+`user_test` (2026-12-03, the A15 r2p3 at SBOOT's 800 MHz, sent over WiFi, its report read
+from the firmware's log after the restart):
+
+- Every check passes: 2000 + 2000 calls of two processes with 155 interrupts in between and no
+  register changed, the faults' kinds, addresses and status as on the tablet, 1000 rounds of
+  two ASIDs with no mix-up.
+- `ID_MMFR0` 0x10201105: VMSA support 5, PXN implemented. A user page run by the kernel with
+  the user window's domain open (as in user mode) gives a permission fault (IFSR 0x0F): the
+  PXN of the page table's first-level descriptor.
+- A call to the kernel and back: 1177 ns (942 cycles), the tablet's A9 452 ns at 1000 MHz:
+  both save and load all of d0-d31 each way.
 
 `irq_test`:
 

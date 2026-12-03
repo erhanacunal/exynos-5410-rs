@@ -11,6 +11,8 @@ default = ["panic-handler"]
 panic-handler = []
 # The global allocator, TLSF over the region link.x reserves: the `heap` module.
 heap = ["dep:rlsf"]
+# User mode and address spaces: the `user` module (needs a global allocator).
+user = []
 # Async tasks with Embassy, time on the MCT: the `embassy` module.
 embassy = ["dep:embassy-executor", "dep:embassy-time-driver", "dep:embassy-time-queue-utils", "dep:critical-section"]
 # The BCM4335 as an embassy-net device, run by an async task: the `embassy::wifi` module.

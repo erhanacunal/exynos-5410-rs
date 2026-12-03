@@ -70,6 +70,7 @@ pub mod mmu;
 pub mod nvram;
 #[cfg(feature = "panic-handler")]
 mod panic;
+pub mod pstore;
 pub mod smc;
 pub mod smp;
 pub mod standby;
@@ -79,6 +80,8 @@ pub mod wpa;
 pub mod soc;
 pub mod thermal;
 pub mod time;
+#[cfg(feature = "user")]
+pub mod user;
 
 mod mmio;
 

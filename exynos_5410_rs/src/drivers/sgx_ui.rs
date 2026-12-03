@@ -26,6 +26,12 @@
 //! tried: the caller keeps its primitives inside the blocks itself. The PBE writes all four
 //! bytes: the targets keep alpha.
 //!
+//! The render targets (one for each size of area) and outputs (one for each destination and
+//! background) are kept, made on top of the GPU's memory after the start; when one more is
+//! needed than are kept ([`TARGETS`], [`OUTPUTS`]: windows and pictures come and go at other
+//! addresses), all of them go at once (the targets cleaned up by the microkernel, their memory
+//! handed back: [`sgx_mem::Memory::release`]) and the frame makes what it needs again.
+//!
 //! [`Gpu::power_down`] / [`Gpu::power_up`]: its clocks stopped and started (standby).
 
 use alloc::vec::Vec;
@@ -167,6 +173,9 @@ pub enum Error {
     Program,
     /// More render targets or outputs than are kept.
     TooMany,
+    /// The microkernel did not clean up a render target ([`TARGETS`] or [`OUTPUTS`] reached):
+    /// its memory stays the GPU's.
+    Cleanup(sgx_uk::CleanupError),
     /// A render not done within a second: the GPU hangs.
     Timeout,
 }
@@ -349,6 +358,9 @@ pub struct Gpu {
     target: Option<Target>,
     targets: Vec<((u32, u32), RenderTarget)>,
     outputs: Vec<(OutputKey, Output)>,
+    /// Where the GPU's memory stood before the first of `targets` and `outputs` was made: what
+    /// [`forget`](Self::forget) hands back.
+    kept_from: Option<sgx_mem::Mark>,
     arena: Arena,
     /// The TA's and the render's status words.
     status: Buffer,
@@ -395,6 +407,7 @@ impl Gpu {
             target: None,
             targets: Vec::new(),
             outputs: Vec::new(),
+            kept_from: None,
             arena,
             status,
             indices,
@@ -424,6 +437,8 @@ impl Gpu {
     /// `program` in GPU memory: its vertex program, and its pixel program once for each
     /// [`Blend`].
     pub fn shaders(&mut self, program: &'static Program) -> Result<Shaders, Error> {
+        // (below the kept targets and outputs: they go back to where memory stood before them)
+        self.forget()?;
         let n = program.attributes.len();
         if n == 0
             || n > MAX_ATTRIBUTES
@@ -512,6 +527,49 @@ impl Gpu {
         Ok(())
     }
 
+    /// The render target for an area of `width` x `height` and the output into `surface` over
+    /// `background`, kept or made: all those kept dropped first ([`forget`](Self::forget)) if
+    /// one is needed past [`TARGETS`] or [`OUTPUTS`].
+    fn target_output(&mut self, surface: Surface, background: &SgxTexture) -> Result<(usize, usize), Error> {
+        let size = (surface.width, surface.height);
+        let key = (surface.va, surface.width, surface.height, surface.stride, background.va);
+        let new_target = !self.targets.iter().any(|(s, _)| *s == size);
+        let new_output = !self.outputs.iter().any(|(o, _)| *o == key);
+        if (new_target && self.targets.len() == TARGETS) || (new_output && self.outputs.len() == OUTPUTS) {
+            self.forget()?;
+        }
+        if self.kept_from.is_none() {
+            self.kept_from = Some(self.base.memory.mark());
+        }
+        let t = self.render_target(size.0, size.1)?;
+        let o = self.output(t, surface, background)?;
+        Ok((t, o))
+    }
+
+    /// The kept render targets cleaned up by the microkernel and the outputs dropped, their
+    /// memory handed back (each render was waited for: the GPU uses none of it). If a cleanup
+    /// fails, the memory stays as it is (none of it is used again).
+    fn forget(&mut self) -> Result<(), Error> {
+        let mut failed = None;
+        for (_, target) in self.targets.drain(..) {
+            if let Err(e) = sgx_render::destroy_target(&self.base.uk, target) {
+                failed.get_or_insert(e);
+            }
+        }
+        self.outputs.clear();
+        let Some(mark) = self.kept_from.take() else {
+            return Ok(());
+        };
+        if let Some(e) = failed {
+            return Err(Error::Cleanup(e));
+        }
+        self.base.memory.release(mark);
+        // (the pages unmapped; what is made there next is new at addresses the GPU read)
+        self.base.mapped();
+        self.base.uk.owe_cache_control(sgx_uk::CC_INVAL_DATA);
+        Ok(())
+    }
+
     /// The render target for an area of `width` x `height`: kept, or made.
     fn render_target(&mut self, width: u32, height: u32) -> Result<usize, Error> {
         if let Some(k) = self.targets.iter().position(|(size, _)| *size == (width, height)) {
@@ -552,13 +610,12 @@ impl Gpu {
     /// One render of `meshes` into `surface` over `background`, waited for.
     fn render(
         &mut self,
-        t: usize,
         surface: Surface,
         background: &SgxTexture,
         meshes: &[SgxMesh],
         partial: bool,
     ) -> Result<u64, Error> {
-        let o = self.output(t, surface, background)?;
+        let (t, o) = self.target_output(surface, background)?;
         let mut scene = Scene::new(&mut self.arena, &self.base.programs, &self.outputs[o].1, meshes)?;
         scene.skip_empty = partial;
         // (the frame's memory, the clear's texels and the caller's textures are new at
@@ -707,7 +764,6 @@ impl<'g> Frame<'g> {
         let begin = gpu.mct.micros();
         let target = gpu.target.ok_or(Error::BadTarget)?;
         let (w, h) = (area.width as u32, area.height as u32);
-        let t = gpu.render_target(w, h)?;
         let at = target.address + area.y * target.stride + area.x * 4;
         let surface = Surface { va: gpu.device(at).ok_or(Error::BadTarget)?, width: w, height: h, stride: target.stride as u32 };
         // the first render over the clear colour, the next ones over what it left
@@ -794,7 +850,7 @@ impl<'g> Frame<'g> {
         let mut rendering = 0;
         for (n, scene) in meshes.chunks(MAX_MESHES).enumerate() {
             let background = if n == 0 { &cleared } else { &loaded };
-            rendering += gpu.render(t, surface, background, scene, partial)?;
+            rendering += gpu.render(surface, background, scene, partial)?;
         }
         let total = gpu.mct.micros() - begin;
         Ok(Times { gp_us: built - begin, pps_us: rendering, total_us: total, clean_us: 0, clean_bytes: 0 })

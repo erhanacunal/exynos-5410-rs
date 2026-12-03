@@ -1,9 +1,10 @@
 //! Adaptive supply voltage (ASV): the voltage this particular chip needs for each rate of the
-//! A15 and the A7 cluster, from what the factory fused into the chip ID block.
+//! A15 and the A7 cluster and of the GPU, from what the factory fused into the chip ID block.
 //!
 //! From the vendor kernel's `mach-exynos/asv-exynos5410.c` and its tables
-//! (`mach/asv-exynos5410.h` `arm_asv_volt_info`, `kfc_asv_volt_info`). Both clusters take the
-//! same group (`exynos5410_get_asv_group_kfc` is `_arm`'s twin), each with its own offsets. The fuses give either a speed group
+//! (`mach/asv-exynos5410.h` `arm_asv_volt_info`, `kfc_asv_volt_info`, `g3d_asv_volt_info`).
+//! All three take the same group (`exynos5410_get_asv_group_kfc` and `_g3d` are `_arm`'s
+//! twins), each with its own offsets. The fuses give either a speed group
 //! (`CHIP_ID3[3]` set: group A ± B, plus voltage offsets in `CHIP_ID4`), or a leakage current
 //! (IDS, `CHIP_ID3[31:24]`) and a speed monitor reading (HPM, `CHIP_ID4[6:0]`) mapped to a
 //! group by `refer_table_get_asv`. Three lots, and chips with no HPM value, take group 0, the
@@ -151,6 +152,15 @@ const KFC_VOLTS: [(u32, [u32; 13]); 12] = [
     (300, [950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000]),
     (200, [950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000, 950000]),
 ];
+/// `g3d_asv_volt_info`: the GPU's (`vdd_g3d`) voltage for each rate, in µV, by group.
+const G3D_VOLTS: [(u32, [u32; 13]); 6] = [
+    (532, [1150000, 1137500, 1125000, 1100000, 1087500, 1075000, 1062500, 1050000, 1037500, 1025000, 1012500, 1000000, 1000000]),
+    (480, [1100000, 1087500, 1075000, 1062500, 1050000, 1037500, 1025000, 1012500, 1000000, 987500, 975000, 962500, 950000]),
+    (350, [987500, 975000, 962500, 950000, 937500, 925000, 925000, 912500, 912500, 900000, 900000, 900000, 900000]),
+    (266, [950000, 937500, 925000, 912500, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000]),
+    (177, [925000, 912500, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000]),
+    (89, [925000, 912500, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000, 900000]),
+];
 /// `BASE_VOLTAGE_OFFSET`: above it a speed group's "up" offset applies, at or below the "down".
 const OFFSET_SPLIT_UV: u32 = 1_000_000;
 
@@ -177,6 +187,8 @@ pub struct Asv {
     pub arm_offsets: [u32; 2],
     /// The A7's, likewise (`CHIP_ID4[13:12]` and `[15:14]`).
     pub kfc_offsets: [u32; 2],
+    /// The GPU's, likewise (`CHIP_ID4[25:24]` and `[27:26]`).
+    pub g3d_offsets: [u32; 2],
 }
 
 impl Asv {
@@ -215,7 +227,20 @@ impl Asv {
         };
         let arm_offsets = [(chip_id4 >> 8) & 3, (chip_id4 >> 10) & 3];
         let kfc_offsets = [(chip_id4 >> 12) & 3, (chip_id4 >> 14) & 3];
-        Self { chip_id3, chip_id4, lot, ids, hpm, speed_group, special, group: group.min(12), arm_offsets, kfc_offsets }
+        let g3d_offsets = [(chip_id4 >> 24) & 3, (chip_id4 >> 26) & 3];
+        Self {
+            chip_id3,
+            chip_id4,
+            lot,
+            ids,
+            hpm,
+            speed_group,
+            special,
+            group: group.min(12),
+            arm_offsets,
+            kfc_offsets,
+            g3d_offsets,
+        }
     }
 
     /// The A15's voltage for `mhz` in µV (`get_match_volt(ID_ARM, ...)`), with the speed
@@ -228,6 +253,12 @@ impl Asv {
     /// offset; `None` for a rate not in the table.
     pub fn kfc_microvolts(&self, mhz: u32) -> Option<u32> {
         self.microvolts(&KFC_VOLTS, self.kfc_offsets, mhz)
+    }
+
+    /// The GPU's voltage for `mhz` in µV (`get_match_volt(ID_G3D, ...)`), with the speed
+    /// group's offset; `None` for a rate not in the table.
+    pub fn g3d_microvolts(&self, mhz: u32) -> Option<u32> {
+        self.microvolts(&G3D_VOLTS, self.g3d_offsets, mhz)
     }
 
     /// `exynos5410_apply_volt_offset` on `table`'s entry for `mhz`.

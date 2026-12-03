@@ -57,6 +57,7 @@ pub mod drivers;
 #[cfg(feature = "embassy")]
 pub mod embassy;
 pub mod exceptions;
+pub mod g3dfreq;
 pub mod gpt;
 #[cfg(feature = "heap")]
 pub mod heap;
@@ -64,6 +65,7 @@ pub mod input;
 pub mod irq;
 pub mod kfc;
 pub mod kfcfreq;
+pub mod load;
 pub mod mmu;
 pub mod nvram;
 #[cfg(feature = "panic-handler")]

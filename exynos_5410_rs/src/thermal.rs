@@ -12,6 +12,9 @@
 //! Each reading also tells [`cpufreq::set_cold`] whether the coldest sensor is at or below
 //! 20 °C, which raises the voltage when [`cpufreq::enable_voltage_scaling`] is on.
 //!
+//! A governor by load asks for a rate with [`Governor::demand`]: the clock is the lower of
+//! that and what the trips allow (without one, the trips' limit).
+//!
 //! Nothing runs by itself: call [`Governor::poll`] often (a main loop, or a timer interrupt).
 
 use crate::cpufreq;
@@ -85,6 +88,8 @@ pub struct Governor<'a> {
     pub interval_us: u64,
     trip: Option<usize>,
     mhz: u32,
+    /// The rate asked for by load ([`demand`](Self::demand)); `u32::MAX` none.
+    demand: u32,
     last_us: Option<u64>,
     mct: Mct,
 }
@@ -98,7 +103,17 @@ impl<'a> Governor<'a> {
         let mhz = cpufreq::init()?;
         let mct = Mct::new();
         mct.start();
-        Some(Self { tmu, trips, hysteresis: HYSTERESIS, interval_us: INTERVAL_US, trip: None, mhz, last_us: None, mct })
+        Some(Self {
+            tmu,
+            trips,
+            hysteresis: HYSTERESIS,
+            interval_us: INTERVAL_US,
+            trip: None,
+            mhz,
+            demand: u32::MAX,
+            last_us: None,
+            mct,
+        })
     }
 
     /// The sensors.
@@ -128,14 +143,34 @@ impl<'a> Governor<'a> {
         if let Some(celsius) = celsius {
             self.trip = decide(self.trips, self.hysteresis, self.trip, celsius);
         }
-        let limit = self.trip.map_or(u32::MAX, |index| self.trips[index].max_mhz);
-        let target = cpufreq::floor_level(limit.min(cpufreq::ceiling_mhz())).mhz;
         let mut report = Report { celsius, trip: self.trip, mhz: self.mhz, changed: false, error: None };
         if let Some(coldest) = self.tmu.coldest()
             && let Err(error) = cpufreq::set_cold(coldest <= COLD_CELSIUS)
         {
             report.error = Some(error);
         }
+        self.apply(&mut report);
+        report
+    }
+
+    /// The highest rate the trips allow now, in MHz (the clock's ceiling if none holds).
+    pub fn limit_mhz(&self) -> u32 {
+        let limit = self.trip.map_or(u32::MAX, |index| self.trips[index].max_mhz);
+        cpufreq::floor_level(limit.min(cpufreq::ceiling_mhz())).mhz
+    }
+
+    /// Asks for `mhz` (the load's), set now if it changes the rate: the level at or below the
+    /// lower of it and [`limit_mhz`](Self::limit_mhz). `u32::MAX`: the limit itself.
+    pub fn demand(&mut self, mhz: u32) -> Report {
+        self.demand = mhz;
+        let mut report = Report { celsius: None, trip: self.trip, mhz: self.mhz, changed: false, error: None };
+        self.apply(&mut report);
+        report
+    }
+
+    /// The rate set to the lower of the trips' limit and the demand.
+    fn apply(&mut self, report: &mut Report) {
+        let target = cpufreq::floor_level(self.limit_mhz().min(self.demand)).mhz;
         if target != self.mhz {
             match cpufreq::set_mhz(target) {
                 Ok(()) => {
@@ -146,7 +181,6 @@ impl<'a> Governor<'a> {
                 Err(error) => report.error = Some(error),
             }
         }
-        report
     }
 
     /// The hottest reading, without changing anything.

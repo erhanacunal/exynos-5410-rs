@@ -230,6 +230,7 @@ pub fn run(init: impl FnOnce(Spawner)) -> ! {
         unsafe { executor.poll() };
         // An event since the last one, a wake-up during the poll, ends this at once.
         // SAFETY: waits for an event or an interrupt, nothing else.
-        unsafe { core::arch::asm!("wfe", options(nostack, preserves_flags)) };
+        // (counted as the core asleep: `load`)
+        crate::load::sleeping(|| unsafe { core::arch::asm!("wfe", options(nostack, preserves_flags)) });
     }
 }

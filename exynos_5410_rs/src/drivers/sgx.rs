@@ -20,6 +20,8 @@
 //! (`SGX_MP_CORE_SELECT`). Reading any of them with the power domain off stops the bus, so
 //! every read here checks [`is_powered`] first.
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use crate::drivers::mct::Mct;
 use crate::{mmio, soc};
 
@@ -63,12 +65,32 @@ const DIV_TOP3_G3D: u32 = 0x3F;
 const GATE_SGX_CORE: u32 = 1 << 8;
 const GATE_SGX_HYD: u32 = (1 << 12) | (1 << 11) | (1 << 10) | (1 << 9) | (1 << 6) | (1 << 5) | (1 << 4) | (1 << 1);
 
-/// VPLL at 350 MHz: `exynos5_vpll_div` `{350000000, 3, 175, 2, 0}`, P 3, M 175, S 2, K 0.
-const VPLL_P: u32 = 3;
-const VPLL_M: u32 = 175;
-const VPLL_S: u32 = 2;
-/// The rate the GPU runs at here.
+/// The rate the GPU starts at (the driver's default), and the one the microkernel's timer is
+/// set for (`sgx_uk`: at another rate its ticks are that much longer or shorter).
 pub const CLOCK_HZ: u32 = 350_000_000;
+
+/// The rates VPLL is set to: `exynos5_vpll_div`'s (MHz, P, M, S; K 0), fastest first.
+pub const RATES: [(u32, u32, u32, u32); 6] =
+    [(532, 3, 133, 1), (480, 3, 240, 2), (350, 3, 175, 2), (266, 3, 133, 2), (177, 2, 118, 3), (89, 3, 178, 4)];
+
+/// The rate VPLL is set to (and started at again after standby), in MHz.
+static RATE_MHZ: AtomicU32 = AtomicU32::new(CLOCK_HZ / 1_000_000);
+
+/// The rate VPLL is set to, in MHz ([`set_rate`]).
+pub fn rate_mhz() -> u32 {
+    RATE_MHZ.load(Ordering::Relaxed)
+}
+
+/// VPLL relocked at `mhz`, one of [`RATES`] (else nothing), as [`start_vpll`] does: the GPU
+/// runs on the crystal for the ~100 µs of the lock, so it must be idle. Its voltage is the
+/// caller's ([`g3dfreq`](crate::g3dfreq) sets both, in order).
+pub fn set_rate(mhz: u32) -> Result<(), Error> {
+    if !RATES.iter().any(|r| r.0 == mhz) {
+        return Ok(());
+    }
+    RATE_MHZ.store(mhz, Ordering::Relaxed);
+    start_vpll()
+}
 
 /// `EUR_CR_CLKGATECTL`: clock gating of the core's units.
 pub const CLKGATECTL: usize = 0x0000;
@@ -259,15 +281,17 @@ pub fn power_on() -> Result<(), Error> {
     }
 }
 
-/// Starts VPLL at 350 MHz as `exynos5_vpll_set_rate` and `exynos5_vpll_ctrl` do: `mout_vpll`
+/// Starts VPLL at [`rate_mhz`] as `exynos5_vpll_set_rate` and `exynos5_vpll_ctrl` do: `mout_vpll`
 /// to the crystal, P, M, S and the enable bit in `CON0`, K 0, lock time 3000 × P, wait for the
 /// lock, open the `CON2` gate, `mout_vpll` back to FOUT_VPLL. Nothing else this crate drives
 /// runs from VPLL (FIMD takes MPLL/BPLL).
 pub fn start_vpll() -> Result<(), Error> {
+    let mhz = rate_mhz();
+    let &(_, p, m, s) = RATES.iter().find(|r| r.0 == mhz).unwrap_or(&RATES[2]);
     mmio::modify(CLKSRC_TOP2, TOP2_MOUT_VPLL, 0);
     let con0 = mmio::read(VPLL_CON0) & !((0x3FF << 16) | (0x3F << 8) | 0x7);
-    mmio::write(VPLL_LOCK, 3000 * VPLL_P);
-    mmio::write(VPLL_CON0, con0 | PLL_ENABLE | (VPLL_M << 16) | (VPLL_P << 8) | VPLL_S);
+    mmio::write(VPLL_LOCK, 3000 * p);
+    mmio::write(VPLL_CON0, con0 | PLL_ENABLE | (m << 16) | (p << 8) | s);
     mmio::modify(VPLL_CON1, 0xFFFF, 0);
     let mct = Mct::new();
     let begin = mct.micros();

@@ -77,7 +77,7 @@ pub fn disable() {
 pub fn wait() {
     // SAFETY: `dsb` and `wfi` only order memory accesses and suspend the core until the next
     // wake-up event.
-    unsafe { asm!("dsb", "wfi", options(nostack, preserves_flags)) };
+    crate::load::sleeping(|| unsafe { asm!("dsb", "wfi", options(nostack, preserves_flags)) });
 }
 
 /// Runs `f` with IRQs masked, restoring the previous mask after.

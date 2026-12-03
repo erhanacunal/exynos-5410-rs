@@ -42,11 +42,11 @@ use super::sgx;
 use super::sgx_mem::{self, Arena, Buffer, Packed};
 use super::sgx_mmu::{GENERAL_HEAP, PDS_PIXEL_HEAP, PDS_VERTEX_HEAP, Page};
 use super::sgx_render::{
-    self, Blend as SgxBlend, Buffers, Cull, Depth, Element, Factor, IndexBuffer, Layout, MAX_MESHES, Mesh as SgxMesh, Output,
+    self, Blend as SgxBlend, Buffers, Cull, Element, Factor, IndexBuffer, Layout, Mesh as SgxMesh, Output,
     OwnPixelProgram, OwnVertex, PixelShader, RenderTarget, Scene, Shading, Status, Surface, TexelLayout,
     Texture as SgxTexture, VertexBuffer, VertexProgram, Viewport, Wrap,
 };
-pub use super::sgx_render::TexelFormat;
+pub use super::sgx_render::{Compare, Depth, MAX_MESHES, TexelFormat};
 use super::sgx_uk::{self, Blobs};
 use crate::{cpu, soc};
 
@@ -67,6 +67,9 @@ const PIECE: u32 = 65535;
 /// What a render with [`Frame::only`] keeps to: blocks of 2 x 2 tiles (32 pixels), as the
 /// tiling engine bins primitives (measured).
 pub const BLOCK: usize = 32;
+
+/// (measuring) frames started, renders kicked, meshes drawn, pixels of the frames' areas
+pub static STATS: [core::sync::atomic::AtomicU32; 4] = [const { core::sync::atomic::AtomicU32::new(0) }; 4];
 
 /// Render targets kept (one for each size of area).
 const TARGETS: usize = 8;
@@ -643,6 +646,7 @@ struct Kept {
     uniforms: [u32; MAX_UNIFORM_WORDS],
     textures: [SgxTexture; MAX_SAMPLERS],
     blend: Blend,
+    depth: Depth,
 }
 
 /// The draws of a frame ([`Gpu::frame`]).
@@ -736,6 +740,7 @@ impl<'g> Frame<'g> {
                     wrap_t: Wrap::ClampToEdge,
                 }; MAX_SAMPLERS],
                 blend: Blend::Off,
+                depth: Depth::OFF,
             }),
             textures: 0,
         }
@@ -824,7 +829,7 @@ impl<'g> Frame<'g> {
                     indices: &[],
                     shading: Shading::Gouraud,
                     viewport: Some(viewport),
-                    depth: Depth::OFF,
+                    depth: k.depth,
                     transform: None,
                     colour: None,
                     texture: None,
@@ -847,6 +852,13 @@ impl<'g> Frame<'g> {
             })
             .collect();
         let built = gpu.mct.micros();
+        {
+            use core::sync::atomic::Ordering::Relaxed;
+            STATS[0].fetch_add(1, Relaxed);
+            STATS[1].fetch_add(meshes.len().div_ceil(MAX_MESHES) as u32, Relaxed);
+            STATS[2].fetch_add(meshes.len() as u32, Relaxed);
+            STATS[3].fetch_add(w * h, Relaxed);
+        }
         let mut rendering = 0;
         for (n, scene) in meshes.chunks(MAX_MESHES).enumerate() {
             let background = if n == 0 { &cleared } else { &loaded };
@@ -1009,6 +1021,18 @@ impl Draw<'_, '_> {
     pub fn blend(mut self, blend: Blend) -> Self {
         if let Some(kept) = self.kept.as_mut() {
             kept.blend = blend;
+        }
+        self
+    }
+
+    /// How its pixels meet the depth the ISP keeps for the render (on chip; each render
+    /// starts from the background's 1.0): the vertex program's third output (z, 0 to 1 in
+    /// clip space) against it. [`Depth::OFF`] unless set. An opaque draw (no blend) that
+    /// writes depth hides what a later draw puts behind it, and the ISP runs no pixel
+    /// program for what it hides, the ones drawn before it included.
+    pub fn depth(mut self, depth: Depth) -> Self {
+        if let Some(kept) = self.kept.as_mut() {
+            kept.depth = depth;
         }
         self
     }

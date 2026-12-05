@@ -1,16 +1,18 @@
 //! The charging screen, when SBOOT starts this because a charger was plugged into a phone that
 //! was off: as the stock firmware's (`lpm`), a battery filling green with the charge in
-//! percent under it, for [`SHOW_MS`], then the screen off ([`standby`]) until the power key.
+//! percent under it, for [`SHOW_MS`], then the screen off until the power key: the display
+//! and its supplies off, the A15s at [`standby::STANDBY_MHZ`], the key, the UART and the cable
+//! still looked at every [`DARK_POLL_MS`].
 //!
 //! - A short press of the power key shows it again for [`SHOW_MS`].
 //! - A long press (2 s) turns the phone on: [`run`] returns, and the power-on goes on as any
 //!   other (WiFi, then the saved application).
-//! - The cable pulled out: power off, as the stock firmware does. Looked at while the screen is
-//!   on and when it comes back on (standby wakes on the power key only).
-//! - Keys on the UART: `r`, `d`, `p`, `i` as ever; `b` turns the phone on as a long press does.
+//! - The cable pulled out: power off, as the stock firmware does.
+//! - Keys on the UART, the screen on or off: `r`, `d`, `p`, `i` as ever; `b` turns the phone
+//!   on as a long press does.
 //!
-//! What says it is such a power-on: SBOOT's command line, `lpcharge=1` (Samsung's
-//! `poweroff_charging`) or `androidboot.mode=charger`; or a build with `UART_BOOT_CHARGE=1`,
+//! What says it is such a power-on: `androidboot.mode=charger` on SBOOT's command line
+//! (measured, I9500XXUHOH6: there is no `lpcharge=1`); or a build with `UART_BOOT_CHARGE=1`,
 //! to try the screen by running that build from RAM ([`simulated`]): it does not power off
 //! when no cable is in at its start.
 
@@ -23,8 +25,8 @@ use exynos_5410_rs::drivers::max77803::{ChargeState, Max77803};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu;
 use exynos_5410_rs::drivers::s6e8fa0::{self, aid};
-use exynos_5410_rs::standby::{self, Options, PowerButton, Press, Screen};
-use exynos_5410_rs::{BootArgs, console, cpufreq, irq, println};
+use exynos_5410_rs::standby::{self, PowerButton, Press};
+use exynos_5410_rs::{BootArgs, console, cpufreq, println};
 
 /// How long the screen stays on after the power-on or a press of the power key.
 const SHOW_MS: u64 = 8000;
@@ -36,6 +38,8 @@ const FRAME_MS: u64 = 33;
 const RISE_MS: u64 = 1500;
 /// The battery full before it starts again from the charge.
 const HOLD_MS: u64 = 500;
+/// How often the key, the UART and the cable are looked at while the screen is off.
+const DARK_POLL_MS: u64 = 5;
 /// How often the gauge and the charger are read.
 const READ_MS: u64 = 1000;
 /// Our own buffer, if SBOOT's is not a whole screen: free DRAM above SBOOT's (8 MiB at
@@ -81,7 +85,7 @@ pub fn requested(args: &BootArgs) -> bool {
         return true;
     }
     let Some(cmdline) = Atags::new(args.r2).and_then(|tags| tags.cmdline()) else { return false };
-    cmdline.split(' ').any(|word| word == "lpcharge=1" || word == "androidboot.mode=charger")
+    cmdline.split(' ').any(|word| word == "androidboot.mode=charger")
 }
 
 /// What the gauge and the charger said last.
@@ -238,7 +242,6 @@ enum Leave {
 /// Needs the MMU on. Returns with the screen black, the display on.
 pub fn run(mct: Mct, args: &BootArgs) {
     println!("uart_boot: charging{}: the power key held turns the phone on", if simulated() { " (simulated)" } else { "" });
-    irq::init();
     cpufreq::init();
     let gauge = Max17048::new();
     gauge.init();
@@ -280,16 +283,16 @@ pub fn run(mct: Mct, args: &BootArgs) {
         if let Leave::PowerOn = leave {
             break;
         }
-        let screen = Screen { fb: &fb, calibration: calibration.as_ref(), level };
-        console::flush();
-        match standby::enter(mct, &mut button, Options { screen: Some(screen), ..Options::default() }) {
-            Ok(report) if report.press == Press::Long => break,
-            Ok(_) => {}
-            Err(error) => println!("uart_boot: charging: standby {:?}", error),
+        if let Err(error) = display::power_off() {
+            println!("uart_boot: charging: display off {:?}", error);
+            continue;
         }
-        battery = read_battery(gauge, charger, Some(battery));
-        if watch_cable && !battery.cable {
-            unplugged();
+        let leave = dark(mct, &mut battery, &mut button, gauge, charger, watch_cable, args);
+        if let Err(error) = display::power_on(&fb, calibration.as_ref(), level) {
+            println!("uart_boot: charging: display on {:?}", error);
+        }
+        if let Leave::PowerOn = leave {
+            break;
         }
     }
     println!("uart_boot: charging: turning the phone on");
@@ -349,6 +352,52 @@ fn show(
             return Leave::Timeout;
         }
     }
+}
+
+/// The screen off, the A15s slow, until the power key (or `b`) says otherwise: [`Leave::Timeout`]
+/// to show the screen again, [`Leave::PowerOn`] to turn the phone on. The clock is put back.
+fn dark(
+    mct: Mct,
+    battery: &mut Battery,
+    button: &mut PowerButton,
+    gauge: Max17048,
+    charger: Max77803,
+    watch_cable: bool,
+    args: &BootArgs,
+) -> Leave {
+    let before_mhz = (cpufreq::arm_hz() + 500_000) / 1_000_000;
+    let slowed =
+        cpufreq::ceiling_mhz() != 0 && before_mhz != standby::STANDBY_MHZ && cpufreq::set_mhz(standby::STANDBY_MHZ).is_ok();
+    let uart = console::uart();
+    let mut last_read = mct.micros() / 1000;
+    let leave = 'dark: loop {
+        match button.poll(mct) {
+            Some(Press::Long) => break Leave::PowerOn,
+            Some(Press::Short) => break Leave::Timeout,
+            None => {}
+        }
+        while let Some(byte) = uart.try_read_byte() {
+            match byte {
+                b'b' => break 'dark Leave::PowerOn,
+                b'i' => crate::report(args),
+                b'r' | b'd' | b'p' => crate::key(byte, args),
+                _ => {}
+            }
+        }
+        let now = mct.micros() / 1000;
+        if now - last_read >= READ_MS {
+            last_read = now;
+            *battery = read_battery(gauge, charger, Some(*battery));
+            if watch_cable && !battery.cable {
+                unplugged();
+            }
+        }
+        mct.delay_ms(DARK_POLL_MS);
+    };
+    if slowed && let Err(error) = cpufreq::set_mhz(cpufreq::floor_level(before_mhz).mhz) {
+        println!("uart_boot: charging: the clock back {:?}", error);
+    }
+    leave
 }
 
 fn unplugged() -> ! {

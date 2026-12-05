@@ -19,6 +19,8 @@ pub const WRAP_S: u32 = u32::MAX / soc::MCT_CLOCK_HZ;
 
 /// Each core's time asleep, in MCT counts, wrapping (only the core itself adds to its own).
 static ASLEEP: [AtomicU32; CPU_COUNT] = [const { AtomicU32::new(0) }; CPU_COUNT];
+/// Each core's sleeps since boot, wrapping (only the core itself adds to its own).
+static SLEEPS: [AtomicU32; CPU_COUNT] = [const { AtomicU32::new(0) }; CPU_COUNT];
 
 /// Runs `sleep` (a `wfe` or `wfi`), its time counted as this core's asleep. The MCT must run.
 #[inline]
@@ -30,6 +32,8 @@ pub fn sleeping<R>(sleep: impl FnOnce() -> R) -> R {
     if let Some(total) = ASLEEP.get(cpu::id()) {
         // (the only writer: a load and a store)
         total.store(total.load(Ordering::Relaxed).wrapping_add(slept), Ordering::Relaxed);
+        let count = &SLEEPS[cpu::id()];
+        count.store(count.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
     }
     r
 }
@@ -38,4 +42,10 @@ pub fn sleeping<R>(sleep: impl FnOnce() -> R) -> R {
 /// difference of two readings with `wrapping_sub`.
 pub fn asleep(core: usize) -> u32 {
     ASLEEP[core].load(Ordering::Relaxed)
+}
+
+/// Core `core`'s sleeps since boot, wrapping: how often it woke, with [`asleep`] how long it
+/// slept each time.
+pub fn sleeps(core: usize) -> u32 {
+    SLEEPS[core].load(Ordering::Relaxed)
 }

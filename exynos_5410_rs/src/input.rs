@@ -25,6 +25,9 @@
 //! - keys: GPX wake-up interrupts on both edges, the level read when the event is made;
 //! - console: UART2's receive interrupt.
 //!
+//! A caller that sleeps some other way than [`Input::wait`] (an async task) hears that a handler
+//! flagged something by [`set_notify`].
+//!
 //! One [`Input`] at a time: the handlers share module state.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
@@ -173,12 +176,31 @@ static RX: [AtomicU8; RING] = [const { AtomicU8::new(0) }; RING];
 static RX_HEAD: AtomicUsize = AtomicUsize::new(0);
 static RX_TAIL: AtomicUsize = AtomicUsize::new(0);
 static RX_DROPPED: AtomicU32 = AtomicU32::new(0);
+/// What the handlers call after they flag something, 0 for nothing: [`set_notify`].
+static NOTIFY: AtomicUsize = AtomicUsize::new(0);
+
+/// Has every handler call `notify` after it flags something, in IRQ mode, IRQs masked: it
+/// should only wake whoever calls [`Input::poll`] (an embassy `Signal`, say).
+pub fn set_notify(notify: fn()) {
+    NOTIFY.store(notify as usize, Ordering::Release);
+}
+
+fn notify() {
+    let notify = NOTIFY.load(Ordering::Acquire);
+    if notify != 0 {
+        // SAFETY: the slot only ever holds 0 or a `fn()` stored by `set_notify`.
+        let notify: fn() = unsafe { core::mem::transmute::<usize, fn()>(notify) };
+        notify();
+    }
+}
 
 fn on_eint(_id: u16) {
+    let mut flagged = false;
     for (i, (_, line, _)) in BUTTONS.iter().enumerate() {
         if line.is_pending() {
             line.clear();
             BUTTON_EVENTS.fetch_or(1 << i, Ordering::Release);
+            flagged = true;
         }
     }
     let attention = synaptics::ATTENTION_LINE;
@@ -187,6 +209,10 @@ fn on_eint(_id: u16) {
         attention.mask();
         attention.clear();
         TOUCH_PENDING.store(true, Ordering::Release);
+        flagged = true;
+    }
+    if flagged {
+        notify();
     }
 }
 
@@ -195,6 +221,7 @@ fn on_touchkey(_id: u16) {
     if line.is_pending() {
         line.clear();
         TOUCHKEY_PENDING.store(true, Ordering::Release);
+        notify();
     }
 }
 
@@ -211,6 +238,7 @@ fn on_console(_id: u16) {
         }
     }
     uart.clear_rx_interrupt();
+    notify();
 }
 
 fn take_console_byte() -> Option<u8> {

@@ -33,6 +33,12 @@ static UNHANDLED: AtomicU32 = AtomicU32::new(0);
 static LAST_UNHANDLED: AtomicU32 = AtomicU32::new(0);
 static SPURIOUS: AtomicU32 = AtomicU32::new(0);
 
+/// Handlers that share an ID with another source's ([`register_shared`]): an ID each, and its
+/// handler, 0 for none.
+const SHARED_SLOTS: usize = 4;
+static SHARED_IDS: [AtomicU32; SHARED_SLOTS] = [const { AtomicU32::new(u32::MAX) }; SHARED_SLOTS];
+static SHARED: [AtomicUsize; SHARED_SLOTS] = [const { AtomicUsize::new(0) }; SHARED_SLOTS];
+
 /// Sets the GIC up for this core with every interrupt disabled, and closes every source of the
 /// interrupt combiner. IRQs stay masked on the core: [`enable`] after registering the handlers.
 pub fn init() {
@@ -52,6 +58,45 @@ pub fn register(id: u16, handler: Handler) {
     assert!(index < MAX_IRQS);
     HANDLERS[index].store(handler as usize, Ordering::Release);
     Gic::new().enable(id);
+}
+
+/// Binds `handler` to interrupt `id` beside the one [`register`] binds, for an ID several
+/// drivers' sources share (EINT16-31's SPI 32): [`dispatch`] runs that one, then this, and
+/// each looks at its own sources. Enables the ID at the GIC if it is not yet (routed to this
+/// core), else leaves it where it is routed.
+///
+/// # Panics
+///
+/// If `id` is not below [`MAX_IRQS`], or the slots for such handlers are all taken.
+pub fn register_shared(id: u16, handler: Handler) {
+    assert!((id as usize) < MAX_IRQS);
+    let slot = (0..SHARED_SLOTS)
+        .find(|&i| SHARED_IDS[i].load(Ordering::Acquire) == u32::from(id) && SHARED[i].load(Ordering::Acquire) == handler as usize)
+        .or_else(|| (0..SHARED_SLOTS).find(|&i| SHARED_IDS[i].compare_exchange(u32::MAX, u32::from(id), Ordering::AcqRel, Ordering::Acquire).is_ok()))
+        .expect("irq: no slot left for a shared handler");
+    SHARED[slot].store(handler as usize, Ordering::Release);
+    let gic = Gic::new();
+    if !gic.is_enabled(id) {
+        gic.enable(id);
+    }
+}
+
+/// Runs the shared handlers bound to `id`; whether there was one.
+fn dispatch_shared(id: u16) -> bool {
+    let mut any = false;
+    for (slot, handler) in SHARED_IDS.iter().zip(&SHARED) {
+        if slot.load(Ordering::Acquire) != u32::from(id) {
+            continue;
+        }
+        let handler = handler.load(Ordering::Acquire);
+        if handler != 0 {
+            // SAFETY: the slot only ever holds 0 or a `Handler` stored by `register_shared`.
+            let handler: Handler = unsafe { core::mem::transmute::<usize, Handler>(handler) };
+            handler(id);
+            any = true;
+        }
+    }
+    any
 }
 
 /// Disables interrupt `id` at the GIC and removes its handler.
@@ -98,10 +143,15 @@ pub fn dispatch() {
         let index = irq.id() as usize;
         let handler = HANDLERS.get(index).map_or(0, |slot| slot.load(Ordering::Acquire));
         if handler != 0 {
-            COUNTS[index].fetch_add(1, Ordering::Relaxed);
             // SAFETY: the slot only ever holds 0 or a `Handler` stored by `register`.
             let handler: Handler = unsafe { core::mem::transmute::<usize, Handler>(handler) };
             handler(irq.id());
+        }
+        let shared = dispatch_shared(irq.id());
+        if handler != 0 || shared {
+            if let Some(count) = COUNTS.get(index) {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
         } else {
             gic.disable(irq.id());
             UNHANDLED.fetch_add(1, Ordering::Relaxed);

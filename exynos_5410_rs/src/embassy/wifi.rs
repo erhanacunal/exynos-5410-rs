@@ -1,6 +1,6 @@
 //! A joined [`Bcm4335`] as an `embassy-net` device, served by an async task that sleeps until the
-//! chip's host wake line pulses: the 4412 crate's `embassy::wifi`, the line's edge seen by its
-//! pending bit.
+//! chip's host wake line pulses: the 4412 crate's `embassy::wifi`, the line's edge latched in its
+//! pending bit and its interrupt waking the task.
 //!
 //! [`new`] takes the chip, joined to its network ([`Bcm4335::connect`]) with its host wake line on
 //! ([`Bcm4335::enable_host_wake`]), and the handshake state that joined it. It returns the
@@ -14,9 +14,11 @@
 //! the runner reads only when there may be something:
 //!
 //! - after a rising edge on [`HOST_WAKE`](bcm4335::HOST_WAKE), which the pin's wake-up interrupt
-//!   latches in its pending bit, masked (no core takes it): the firmware pulses the line, shorter
-//!   than a look at its level can catch. The runner looks at the bit every [`EDGE_POLL`] while it
-//!   waits, a read of a register, not of the chip;
+//!   latches in its pending bit: the firmware pulses the line, shorter than a look at its level
+//!   can catch. While the runner waits the interrupt is unmasked; it comes on SPI 32, which
+//!   EINT16-31 share (the keys, the touch screen's line), through a handler of its own beside
+//!   theirs ([`irq::register_shared`]), which masks it and wakes the runner. Out of a wait it
+//!   stays masked, the edge only latched;
 //! - while frames the chip announced are not all read, or an event was kept;
 //! - every [`BACKSTOP`] regardless: what such a read finds counts as missed by the line;
 //! - every [`ROOM_POLL`] while the stack has a frame to send and the firmware no room for it: the
@@ -41,20 +43,25 @@
 //! # Cores
 //!
 //! The channels between the runner and the stack are not shared across cores: run the runner and
-//! `embassy_net`'s runner on the same executor, on any core (the edge is no interrupt).
+//! `embassy_net`'s runner on the same executor, on any core. The edge's interrupt goes where SPI
+//! 32 is routed (the core that enabled it first, as a rule core 0), and the wake-up reaches the
+//! runner's core by `sev`.
 
 use core::cell::Cell;
-use core::future::pending;
+use core::future::{pending, poll_fn};
+use core::task::Poll;
 
 use embassy_futures::select::{Either, select, select4};
 use embassy_net_driver_channel as ch;
 use embassy_net_driver_channel::driver::{HardwareAddress, LinkState};
 use embassy_sync::blocking_mutex::CriticalSectionMutex;
+use embassy_sync::waitqueue::AtomicWaker;
 use embassy_time::{Duration, Instant, Timer};
 
 use crate::drivers::bcm4335::{self, Activity, Bcm4335, Error};
 use crate::drivers::eint::{Eint, Trigger};
 use crate::drivers::gpio::Pull;
+use crate::irq;
 use crate::wpa::Supplicant;
 
 /// Bytes of the longest Ethernet frame on a network with the usual packet size, 1500 bytes.
@@ -63,8 +70,6 @@ pub const MTU: usize = 1514;
 pub const BACKSTOP: Duration = Duration::from_millis(50);
 /// How often the chip is read while a frame waits for room in the firmware.
 pub const ROOM_POLL: Duration = Duration::from_micros(200);
-/// How often the host wake line's pending bit is looked at while the runner waits.
-pub const EDGE_POLL: Duration = Duration::from_micros(250);
 
 /// How long the runner reads and writes before it lets the other tasks run: see
 /// [Sharing the core](self#sharing-the-core). A frame takes about 170 us to read, 115 us to write.
@@ -134,13 +139,39 @@ pub struct Runner<'d> {
     channel: ch::Runner<'d, MTU>,
 }
 
-/// The host wake line's rising edges, latched in its wake-up interrupt's pending bit (masked).
+/// The host wake line's interrupt.
+const HOST_WAKE: Eint = Eint::of(bcm4335::HOST_WAKE);
+/// The runner waiting for an edge.
+static WAKER: AtomicWaker = AtomicWaker::new();
+/// Interrupts taken for the line.
+static INTERRUPTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The host wake line's interrupts taken so far.
+pub fn interrupts() -> u32 {
+    INTERRUPTS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// SPI 32's handler for the host wake line: an edge while the runner waits (the line unmasked)
+/// masks it, so that it stops interrupting, and wakes the runner. The other lines on the SPI
+/// are their handlers'.
+fn on_interrupt(_id: u16) {
+    if HOST_WAKE.is_masked() || !HOST_WAKE.is_pending() {
+        return;
+    }
+    HOST_WAKE.mask();
+    INTERRUPTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    WAKER.wake();
+}
+
+/// The host wake line's rising edges, latched in its wake-up interrupt's pending bit; the
+/// interrupt unmasked only while the runner waits.
 struct Wake(Eint);
 
 impl Wake {
     fn new() -> Self {
-        let wake = Wake(Eint::of(bcm4335::HOST_WAKE));
+        let wake = Wake(HOST_WAKE);
         wake.arm();
+        irq::register_shared(HOST_WAKE.gic_irq(), on_interrupt);
         wake
     }
 
@@ -148,6 +179,11 @@ impl Wake {
     fn arm(&self) {
         self.0.configure(Trigger::RisingEdge, Pull::None);
         self.0.clear();
+    }
+
+    /// No more interrupts (an edge still latched).
+    fn quiet(&self) {
+        self.0.mask();
     }
 
     /// Whether an edge came since the last look; clears it.
@@ -159,11 +195,24 @@ impl Wake {
         edge
     }
 
-    /// Until an edge has come (left pending for [`take`](Self::take)).
+    /// Until an edge has come (left pending for [`take`](Self::take)), at once if one has.
     async fn wait_latched(&self) {
-        while !self.0.is_pending() {
-            Timer::after(EDGE_POLL).await;
-        }
+        let eint = self.0;
+        poll_fn(|cx| {
+            // Masked here: by the handler, by an earlier poll, or by `arm`.
+            eint.mask();
+            if eint.is_pending() {
+                return Poll::Ready(());
+            }
+            // Registered before the unmask, so that the interrupt finds it; an edge latched
+            // between the look and the unmask reaches the GIC on the unmask.
+            WAKER.register(cx.waker());
+            eint.unmask();
+            Poll::Pending
+        })
+        .await;
+        // (left unmasked if the runner went on for another reason: the next edge then wakes it
+        // once, needlessly, and is masked)
     }
 }
 
@@ -232,6 +281,7 @@ impl Port<'_> {
             Either::First(error) => Served::Lost(error),
             Either::Second(()) => Served::Stopped,
         };
+        wake.quiet();
         state.set_link_state(LinkState::Down);
         served
     }
@@ -251,6 +301,7 @@ impl Runner<'_> {
         let (state, mut rx, mut tx) = channel.split();
         let mut link = Link { chip: &mut chip, supplicant: &mut supplicant, report, stats: Stats::ZERO };
         let error = link.serve(&wake, &mut rx, &mut tx).await;
+        wake.quiet();
         state.set_link_state(LinkState::Down);
         (error, chip)
     }

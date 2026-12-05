@@ -18,8 +18,10 @@ HOST       ?= $(EXYNOS_HOST)
 
 .PHONY: build bin img tar flash send disasm clean
 
+# The application alone, with its own features of exynos_5410_rs: a build of the whole
+# workspace unites them, and `heap` / `user` link `alloc` into applications with no allocator.
 build:
-	cargo build --release
+	cargo build --release -p $(APP)
 
 bin: build
 	$(TOOLS)/rust-objcopy -O binary $(ELF) $(BIN)

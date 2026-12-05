@@ -6,7 +6,9 @@
 .DESCRIPTION
     Targets, run from anywhere (the script works from its own directory):
 
-      build    cargo build --release (every application of the workspace)
+      build    cargo build --release -p <app>: the application alone, with its own features
+               of exynos_5410_rs (a build of the whole workspace unites them: `heap` and
+               `user` link `alloc` into applications that have no allocator)
       bin      build, then <app>.bin with rust-objcopy
       img      bin, then <app>.img, an Android boot image laid out as the stock BOOT.img
       tar      img, then <app>.tar.md5 for Odin's AP slot (boot.img inside)
@@ -105,7 +107,7 @@ function Invoke-Python([string[]] $Arguments) {
 
 function Step-Build {
     Push-Location $Root
-    try { Invoke-Checked 'cargo' @('build', '--release') }
+    try { Invoke-Checked 'cargo' @('build', '--release', '-p', $App) }
     finally { Pop-Location }
     if (-not (Test-Path $Elf)) { Fail "no ELF for '$App': $Elf (is it a workspace member?)" }
 }

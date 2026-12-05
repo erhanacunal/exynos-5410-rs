@@ -182,7 +182,7 @@ kernel and is checked by `cpu_test` and `smp_test` (see [Measured](#measured) an
 ## Build
 
 ```sh
-cargo build --release
+cargo build --release -p cpu_test
 make bin APP=cpu_test         # target/armv7a-none-eabihf/release/cpu_test.bin
 make img APP=uart_boot        # uart_boot.img, an Android boot image
 make tar APP=uart_boot        # uart_boot.tar.md5, for Odin's AP slot
@@ -190,6 +190,10 @@ make tar APP=uart_boot        # uart_boot.tar.md5, for Odin's AP slot
 
 On Windows, `make.ps1` has the same targets: `.\make.ps1 img -App uart_boot`,
 `.\make.ps1 send -App cpu_test -Port COM5 -Monitor`. `Get-Help .\make.ps1 -Detailed` lists them.
+
+Build one application at a time (`-p`, as the scripts do): a build of the whole workspace unites
+the features each asks of `exynos_5410_rs`, and `heap` or `user` (async_test's, user_test's)
+then link `alloc` into applications that have no allocator, which fail to link.
 
 The target (`armv7a-none-eabihf`, tuned for the Cortex-A15; the A7 runs the same code) is set in
 `.cargo/config.toml`, the toolchain in `rust-toolchain.toml`.

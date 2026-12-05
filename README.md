@@ -264,6 +264,17 @@ saves the image as the one to boot, the one before kept as `ferrite/ferrite.old`
 an application may write the file itself (ferrite-ui-xxl's `fr firmware`). Without the file,
 or with a bad one, `uart_boot` keeps waiting.
 
+### Charging while off
+
+A charger plugged into a phone that is off makes SBOOT start `uart_boot` too, with `lpcharge=1`
+(or `androidboot.mode=charger`) on the command line. `uart_boot` then shows the charging
+screen (`uart_boot/src/charge.rs`), as the stock firmware does: a battery filling green and
+the charge in percent, the screen off after 8 s, back on at a short press of the power key.
+Holding the key 2 s turns the phone on (WiFi, then the saved application); pulling the cable
+out powers it off. `GET /info` shows SBOOT's command line and the PMIC's power-on cause. A
+build with `UART_BOOT_CHARGE=1` shows the screen at every power-on, to try it from RAM
+(`cargo build --release -p uart_boot`, then `httpboot.py`).
+
 ### Over WiFi
 
 With the WiFi chip's firmware and a network in `firmware/wifi/` (`bcmdhd_sta.bin`,

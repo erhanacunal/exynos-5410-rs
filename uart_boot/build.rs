@@ -20,6 +20,8 @@ fn main() {
     let folder = PathBuf::from("../firmware/wifi");
     println!("cargo:rerun-if-changed=../firmware/wifi");
     println!("cargo:rerun-if-env-changed=UART_BOOT_BUILT_IN");
+    // `charge.rs`: 1 shows the charging screen at every power-on, to try it from RAM.
+    println!("cargo:rerun-if-env-changed=UART_BOOT_CHARGE");
     let built_in = env::var("UART_BOOT_BUILT_IN").map_or(true, |value| value != "0");
     for name in FILES {
         let source = folder.join(name);

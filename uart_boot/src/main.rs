@@ -45,6 +45,12 @@
 //! With WiFi the MMU and caches are on: [`start`] powers the chip off, writes everything out to
 //! DRAM and turns them off first, so the application finds the state the UART path leaves.
 //!
+//! # A charger plugged into a phone that was off
+//!
+//! SBOOT starts this then too, saying so on the command line: [`charge`] shows a battery
+//! filling, the screen going off after some seconds, until the power key is held, which turns
+//! the phone on as above. `GET /info` shows SBOOT's command line and the PMIC's power-on cause.
+//!
 //! Keys while waiting: `r` restart, `d` restart into download mode, `p` power off, `i` print
 //! the boot state again, `s` stay here (no autoboot this power-on), `b` boot the saved
 //! application now.
@@ -54,18 +60,21 @@
 
 extern crate alloc;
 
+mod charge;
 mod crc;
 mod net;
 mod storage;
 
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use exynos_5410_rs::atags::{Atags, Tag};
 use exynos_5410_rs::drivers::bcm4335;
 use exynos_5410_rs::drivers::gpio::{Pull, keys};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
+use exynos_5410_rs::drivers::s2mps11::{REG_OFFSRC, REG_PWRONSRC, S2mps11};
+use exynos_5410_rs::drivers::hsi2c;
 use exynos_5410_rs::{BootArgs, chipid, console, cpu, mmu, println, soc};
 
 exynos_5410_rs::entry!(main);
@@ -86,6 +95,24 @@ const GAP_MS: u64 = 2000;
 const UART_FIRST_MS: u64 = 2000;
 /// Without WiFi, the UART alone for this long more before the saved application boots.
 const AUTOBOOT_MS: u64 = 3000;
+
+/// SBOOT's `r2`: its ATAGS.
+static ATAGS: AtomicU32 = AtomicU32::new(0);
+
+/// What `GET /info` answers: SBOOT's command line, whether this is a charger's power-on, and
+/// the PMIC's causes of the last power-on and power-off.
+pub fn info() -> alloc::string::String {
+    use core::fmt::Write;
+    let mut text = alloc::string::String::new();
+    let args = BootArgs { r0: 0, r1: 0, r2: ATAGS.load(Ordering::Relaxed), load_addr: 0 };
+    let cmdline = Atags::new(args.r2).and_then(|tags| tags.cmdline());
+    let _ = writeln!(text, "cmdline: {}", cmdline.unwrap_or("<none>"));
+    let _ = writeln!(text, "charging power-on: {}", charge::requested(&args));
+    let pmic = S2mps11::new();
+    pmic.bus().init(hsi2c::DEFAULT_SPEED_HZ);
+    let _ = writeln!(text, "PWRONSRC {:x?}, OFFSRC {:x?}", pmic.read(REG_PWRONSRC), pmic.read(REG_OFFSRC));
+    text
+}
 
 /// Set: the saved application is not booted this power-on.
 static STAY: AtomicBool = AtomicBool::new(false);
@@ -342,6 +369,9 @@ fn report(args: &BootArgs) {
         args.load_addr,
     );
     println!("uart_boot: r0 {:#x} r1 {:#x} r2 {:#x}", args.r0, args.r1, args.r2);
+    if let Some(cmdline) = Atags::new(args.r2).and_then(|tags| tags.cmdline()) {
+        println!("uart_boot: cmdline {}", cmdline);
+    }
     if let Some(tags) = Atags::new(args.r2) {
         for tag in tags {
             if let Tag::Mem { start, size } = tag {
@@ -356,15 +386,23 @@ fn main(args: BootArgs) -> ! {
     mct.start();
     // Whatever the bootloader left unmasked: this program polls.
     console::uart().mask_interrupts();
+    ATAGS.store(args.r2, Ordering::Relaxed);
     println!();
     report(&args);
     println!("uart_boot: send a .bin (tools/uartboot.py) to {:#x}; keys r d p i s b", STAGE);
     if volume_down_held() {
         hold("volume down held");
     }
-    uart_for(mct, UART_FIRST_MS, &args);
+    let charging = charge::requested(&args);
+    if !charging {
+        uart_for(mct, UART_FIRST_MS, &args);
+    }
     // The MMU first: the allocator USERDATA's ext4 needs takes a lock with exclusive accesses.
     mmu::enable();
+    if charging {
+        // Returns when the phone is to be turned on.
+        charge::run(mct, &args);
+    }
     storage::init();
     if !stay() {
         println!("uart_boot: then {}/{}, unless asked to stay (s, volume down, an image)", storage::SAVED_DIR, storage::SAVED_FILE);

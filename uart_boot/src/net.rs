@@ -8,6 +8,7 @@
 //! | Request | Does |
 //! |---|---|
 //! | `GET /` | a page saying what is here |
+//! | `GET /info` | SBOOT's command line, whether it is a charger's power-on, the PMIC's power-on and -off causes |
 //! | `POST /boot` (or `PUT`) | runs the body from RAM, like `EXYNBOOT` |
 //! | `POST /save` (or `PUT`) | saves the body as the application to boot (`ferrite/ferrite.bin`), then runs it |
 //! | `POST /system/<NAME>` (or `PUT`) | saves the body as `system/<NAME>` on USERDATA: `wifi.txt`, `wififw.bin`, `wifinv.txt` |
@@ -78,6 +79,7 @@ const USAGE: &[u8] = b"uart_boot on the Exynos 5410 (Galaxy S4 GT-I9500)\n\
 POST (or PUT) a .bin, or a boot.img, to /boot to run it from RAM.\n\
 POST (or PUT) a .bin to /save to save it as the application to boot (ferrite/ferrite.bin), then run it.\n\
 POST (or PUT) a file to /system/<NAME> to save it on USERDATA (wifi.txt, wififw.bin, wifinv.txt).\n\
+GET /info: SBOOT's command line and the power-on's cause.\n\
 Optional header X-CRC32: <8 hex digits>, the CRC-32 of the body.\n\
 curl --data-binary @app.bin http://<this address>/boot\n";
 
@@ -417,7 +419,11 @@ impl Server<'_> {
                 }
             },
             (b"GET", b"/") => return self.answer("200 OK", USAGE, None),
-            (b"GET", _) => return self.answer("404 Not Found", b"Not found: GET /, POST /boot, /save, /system/<NAME>\n", None),
+            (b"GET", b"/info") => {
+                let info = crate::info();
+                return self.answer("200 OK", info.as_bytes(), None);
+            }
+            (b"GET", _) => return self.answer("404 Not Found", b"Not found: GET /, /info, POST /boot, /save, /system/<NAME>\n", None),
             _ => return self.answer("405 Method Not Allowed", b"GET /, POST /boot, /save, /system/<NAME>\n", None),
         };
         crate::hold("a request over HTTP");

@@ -381,6 +381,9 @@ pub mod event_code {
 const IOCTL_UP: u32 = 2;
 const IOCTL_SET_INFRA: u32 = 20;
 const IOCTL_SET_PM: u32 = 86;
+/// `WLC_SET_PM`'s values: `PM_OFF`, `PM_FAST` (`brcmf_cfg80211_set_power_mgmt`).
+const PM_OFF: u32 = 0;
+const PM_FAST: u32 = 2;
 const IOCTL_SCAN_TIMES: [(u32, u32); 3] = [(185, 40), (187, 40), (258, 120)];
 /// Events asked of the firmware for scanning and joining.
 const EVENTS: [u32; 9] = [
@@ -2028,6 +2031,15 @@ impl Bcm4335 {
             let _ = self.disassociate();
         }
         result
+    }
+
+    /// The radio's power saving while joined (`brcmf_cfg80211_set_power_mgmt`): on, `PM_FAST`
+    /// (PM2), the radio asleep between the access point's beacons and awake again a while after
+    /// each frame (the firmware's `pm2_sleep_ret`, 200 ms), frames for it held by the access
+    /// point meanwhile; off, `PM_OFF`, always awake, as [`prepare_radio`](Self::prepare_radio)
+    /// leaves it. Android's default is PM2.
+    pub fn set_power_save(&mut self, on: bool) -> Result<(), Error> {
+        self.ioctl_set_int(IOCTL_SET_PM, if on { PM_FAST } else { PM_OFF })
     }
 
     /// Leaves the network joined or being joined (`brcmf_link_down`).

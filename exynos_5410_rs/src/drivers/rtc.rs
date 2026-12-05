@@ -33,6 +33,11 @@ const CAP_SEL: u8 = 0x03;
 /// `S2MPS11_RTC_SEC`, the first of seven: seconds, minutes, hours, weekday, day, month, year.
 const SEC: u8 = 0x04;
 
+/// `S2MPS11_ALARM0_SEC`, the first of alarm 0's seven, laid out as the time's.
+const ALARM0_SEC: u8 = 0x0B;
+/// `ALARM_ENABLE_MASK`: the field takes part in the comparison.
+const ALARM_ENABLE: u8 = 1 << 7;
+
 /// `BCD_EN_MASK` in `CTRL`.
 const CTRL_BCD: u8 = 1 << 0;
 /// `MODEL24_MASK` in `CTRL`.
@@ -180,5 +185,68 @@ impl Rtc {
             self.write_reg(CAP_SEL, CAP_SEL_MARK)?;
         }
         Ok(cleared)
+    }
+
+    /// Sets alarm 0 to `time` and turns it on (`s2mps11_rtc_set_alarm`; the update as the
+    /// mainline driver's for this chip, `WUDR`): seconds to year compared, the weekday not.
+    /// When the clock reaches it, the PMIC raises `RTCA0` in `INT2`, and its interrupt line
+    /// if `INT2M` lets it ([`s2mps11::INT2_RTCA0`](crate::drivers::s2mps11::INT2_RTCA0)).
+    /// Returns how long `WUDR` took to clear, in µs, as [`set`](Self::set).
+    pub fn set_alarm(&self, mct: Mct, time: DateTime) -> Result<Option<u64>, Error> {
+        if !time.is_valid() || !(2000..2128).contains(&time.year) {
+            return Err(Error::Range(time));
+        }
+        let hour = time.hour | if time.hour >= 12 { HOUR_PM } else { 0 };
+        let data = [
+            ALARM0_SEC,
+            time.second | ALARM_ENABLE,
+            time.minute | ALARM_ENABLE,
+            hour | ALARM_ENABLE,
+            1 << time.weekday(),
+            time.day | ALARM_ENABLE,
+            time.month | ALARM_ENABLE,
+            (time.year - 2000) as u8 | ALARM_ENABLE,
+        ];
+        self.bus.write(ADDRESS, &data)?;
+        self.write_update(mct, true)
+    }
+
+    /// Turns alarm 0 off (`s2mps11_rtc_stop_alarm`): its fields out of the comparison.
+    pub fn stop_alarm(&self, mct: Mct) -> Result<Option<u64>, Error> {
+        let mut data = [0; 8];
+        data[0] = ALARM0_SEC;
+        self.bus.write_read(ADDRESS, &[ALARM0_SEC], &mut data[1..])?;
+        for field in &mut data[1..] {
+            *field &= !ALARM_ENABLE;
+        }
+        self.bus.write(ADDRESS, &data)?;
+        self.write_update(mct, false)
+    }
+
+    /// Alarm 0's registers as they are: seconds to year, bit 7 of each its enable.
+    pub fn alarm(&self) -> Result<[u8; 7], Error> {
+        let mut data = [0; 7];
+        self.bus.write_read(ADDRESS, &[ALARM0_SEC], &mut data)?;
+        Ok(data)
+    }
+
+    /// Copies the written alarm registers in (`WUDR`) and waits for it to be done; `alarm`:
+    /// with bit 0 set, as `s2mps11_rtc_set_time_reg(info, 1)` sets it for an alarm (without it
+    /// the alarm written is not the one compared).
+    fn write_update(&self, mct: Mct, alarm: bool) -> Result<Option<u64>, Error> {
+        let update = self.read_reg(UPDATE)?;
+        let update = if alarm { update | UPDATE_RUDR } else { update & !UPDATE_RUDR };
+        self.write_reg(UPDATE, update | UPDATE_WUDR)?;
+        mct.delay_us(UPDATE_US);
+        let start = mct.micros();
+        loop {
+            let waited = mct.micros() - start;
+            if self.read_reg(UPDATE)? & UPDATE_WUDR == 0 {
+                return Ok(Some(waited));
+            }
+            if waited > WUDR_TIMEOUT_US {
+                return Ok(None);
+            }
+        }
     }
 }

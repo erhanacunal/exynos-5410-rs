@@ -638,6 +638,176 @@ __exynos_switch_entry:
     bx      lr
 .size __exynos_switch_entry, . - __exynos_switch_entry
 
+@ Suspend to RAM (`suspend`). The context, `suspend::Context`: what a function call keeps
+@ (sp, lr, r4-r11, d8-d15, FPSCR), then the CP15 state the MMU and the threads use.
+.equ SLEEP_CTX_SP, 0
+.equ SLEEP_CTX_LR, 4
+.equ SLEEP_CTX_R4, 8
+.equ SLEEP_CTX_D8, 40
+.equ SLEEP_CTX_FPSCR, 104
+.equ SLEEP_CTX_SCTLR, 108
+.equ SLEEP_CTX_TTBR0, 112
+.equ SLEEP_CTX_TTBR1, 116
+.equ SLEEP_CTX_TTBCR, 120
+.equ SLEEP_CTX_DACR, 124
+.equ SLEEP_CTX_CONTEXTIDR, 128
+.equ SLEEP_CTX_TPIDRURW, 132
+.equ SLEEP_CTX_TPIDRURO, 136
+.equ SLEEP_CTX_TPIDRPRW, 140
+.equ SLEEP_CTX_CPACR, 144
+
+@ u32 __exynos_sleep_suspend(context r0, finish r1): saves the state above as a call would
+@ leave it, then calls finish(context) on the same stack. If finish returns (the chip did not
+@ sleep), returns 0. After a sleep the core comes back out of this function through
+@ __exynos_sleep_resume, with r0 = 1.
+.global __exynos_sleep_suspend
+.type __exynos_sleep_suspend, %function
+__exynos_sleep_suspend:
+    str     sp, [r0, #SLEEP_CTX_SP]
+    str     lr, [r0, #SLEEP_CTX_LR]
+    add     r3, r0, #SLEEP_CTX_R4
+    stmia   r3, {r4-r11}
+    add     r3, r0, #SLEEP_CTX_D8
+    vstmia  r3, {d8-d15}
+    vmrs    r3, fpscr
+    str     r3, [r0, #SLEEP_CTX_FPSCR]
+    mrc     p15, 0, r3, c1, c0, 0           @ SCTLR
+    str     r3, [r0, #SLEEP_CTX_SCTLR]
+    mrc     p15, 0, r3, c2, c0, 0           @ TTBR0
+    str     r3, [r0, #SLEEP_CTX_TTBR0]
+    mrc     p15, 0, r3, c2, c0, 1           @ TTBR1
+    str     r3, [r0, #SLEEP_CTX_TTBR1]
+    mrc     p15, 0, r3, c2, c0, 2           @ TTBCR
+    str     r3, [r0, #SLEEP_CTX_TTBCR]
+    mrc     p15, 0, r3, c3, c0, 0           @ DACR
+    str     r3, [r0, #SLEEP_CTX_DACR]
+    mrc     p15, 0, r3, c13, c0, 1          @ CONTEXTIDR
+    str     r3, [r0, #SLEEP_CTX_CONTEXTIDR]
+    mrc     p15, 0, r3, c13, c0, 2          @ TPIDRURW
+    str     r3, [r0, #SLEEP_CTX_TPIDRURW]
+    mrc     p15, 0, r3, c13, c0, 3          @ TPIDRURO
+    str     r3, [r0, #SLEEP_CTX_TPIDRURO]
+    mrc     p15, 0, r3, c13, c0, 4          @ TPIDRPRW
+    str     r3, [r0, #SLEEP_CTX_TPIDRPRW]
+    mrc     p15, 0, r3, c1, c0, 2           @ CPACR
+    str     r3, [r0, #SLEEP_CTX_CPACR]
+    mov     r4, r0                          @ finish keeps r4 (AAPCS)
+    blx     r1
+    ldr     lr, [r4, #SLEEP_CTX_LR]
+    ldr     r4, [r4, #SLEEP_CTX_R4]
+    mov     r0, #0
+    bx      lr
+.size __exynos_sleep_suspend, . - __exynos_sleep_suspend
+
+@ The vendor kernel's sleep magic (plat-s5p/sleep.S): the word before the resume entry, for
+@ the bootloader to check that an image is there to resume to.
+    .p2align 2
+    .word   0x2bedf00d
+
+@ Where the secure firmware sends the core that wakes from sleep (INFORM0 of the Non-secure
+@ SYSRAM page, `suspend`). MMU off. Sets up what a fresh core needs (vectors, the mode stacks of
+@ block 4 * cluster + n, VFP), invalidates the cluster's caches (it was powered off: nothing in
+@ them), turns the MMU on, puts the CP15 state back, and returns from __exynos_sleep_suspend
+@ with r0 = 1. Marks its way on the UART, unwaited (`R` at the entry, `M` with the MMU on): seen
+@ only if the bootloader left the console set up.
+.global __exynos_sleep_resume
+.type __exynos_sleep_resume, %function
+@ A character into the console's transmit register (UART2's UTXH), unwaited: where the resume
+@ got to, if the UART still has the settings the bootloader gave it. r0, r1.
+.macro SLEEP_MARK char
+    movw    r0, #0x0020
+    movt    r0, #0x12C2
+    mov     r1, #\char
+    str     r1, [r0]
+.endm
+
+__exynos_sleep_resume:
+    SLEEP_MARK 'R'
+    ENTER_SVC
+    QUIESCE_CPU
+
+    mrc     p15, 0, r0, c0, c0, 5           @ MPIDR
+    and     r10, r0, #0xff                  @ core within the cluster
+    ubfx    r9, r0, #8, #4                  @ cluster
+    cmp     r10, #4
+    bhs     __exynos_halt
+
+    movw    r0, #:lower16:__exynos_vectors
+    movt    r0, #:upper16:__exynos_vectors
+    mcr     p15, 0, r0, c12, c0, 0          @ VBAR
+    isb
+
+    movw    r0, #:lower16:__stacks_per_cpu
+    movt    r0, #:upper16:__stacks_per_cpu
+    add     r1, r10, r9, lsl #2
+    mul     r2, r0, r1                      @ block 4 * cluster + n
+    cps     #MODE_FIQ
+    movw    sp, #:lower16:__fiq_stack_top
+    movt    sp, #:upper16:__fiq_stack_top
+    add     sp, sp, r2
+    cps     #MODE_IRQ
+    movw    sp, #:lower16:__irq_stack_top
+    movt    sp, #:upper16:__irq_stack_top
+    add     sp, sp, r2
+    cps     #MODE_ABT
+    movw    sp, #:lower16:__abt_stack_top
+    movt    sp, #:upper16:__abt_stack_top
+    add     sp, sp, r2
+    cps     #MODE_UND
+    movw    sp, #:lower16:__und_stack_top
+    movt    sp, #:upper16:__und_stack_top
+    add     sp, sp, r2
+    cps     #MODE_SVC
+
+    ENABLE_VFP __exynos_halt
+
+    bl      __exynos_dcache_inv_all
+    bl      __exynos_mmu_on
+    cmp     r0, #0
+    bne     __exynos_halt
+    SLEEP_MARK 'M'
+
+    movw    r0, #:lower16:__exynos_sleep_context_addr
+    movt    r0, #:upper16:__exynos_sleep_context_addr
+    ldr     r0, [r0]
+    ldr     r1, [r0, #SLEEP_CTX_TTBCR]
+    mcr     p15, 0, r1, c2, c0, 2
+    ldr     r1, [r0, #SLEEP_CTX_TTBR1]
+    mcr     p15, 0, r1, c2, c0, 1
+    ldr     r1, [r0, #SLEEP_CTX_TTBR0]
+    mcr     p15, 0, r1, c2, c0, 0
+    ldr     r1, [r0, #SLEEP_CTX_CONTEXTIDR]
+    mcr     p15, 0, r1, c13, c0, 1
+    ldr     r1, [r0, #SLEEP_CTX_DACR]
+    mcr     p15, 0, r1, c3, c0, 0
+    ldr     r1, [r0, #SLEEP_CTX_TPIDRURW]
+    mcr     p15, 0, r1, c13, c0, 2
+    ldr     r1, [r0, #SLEEP_CTX_TPIDRURO]
+    mcr     p15, 0, r1, c13, c0, 3
+    ldr     r1, [r0, #SLEEP_CTX_TPIDRPRW]
+    mcr     p15, 0, r1, c13, c0, 4
+    mov     r1, #0
+    mcr     p15, 0, r1, c8, c7, 0           @ TLBIALL
+    mcr     p15, 0, r1, c7, c5, 0           @ ICIALLU
+    mcr     p15, 0, r1, c7, c5, 6           @ BPIALL
+    dsb
+    isb
+    ldr     r1, [r0, #SLEEP_CTX_SCTLR]
+    mcr     p15, 0, r1, c1, c0, 0
+    isb
+
+    ldr     r3, [r0, #SLEEP_CTX_FPSCR]
+    vmsr    fpscr, r3
+    add     r3, r0, #SLEEP_CTX_D8
+    vldmia  r3, {d8-d15}
+    add     r3, r0, #SLEEP_CTX_R4
+    ldmia   r3, {r4-r11}
+    ldr     sp, [r0, #SLEEP_CTX_SP]
+    ldr     lr, [r0, #SLEEP_CTX_LR]
+    mov     r0, #1
+    bx      lr
+.size __exynos_sleep_resume, . - __exynos_sleep_resume
+
 DCACHE_ALL_LEVELS __exynos_dcache_inv_all, 6
 DCACHE_ALL_LEVELS __exynos_dcache_clean_all, 10
 DCACHE_ALL_LEVELS __exynos_dcache_flush_all, 14

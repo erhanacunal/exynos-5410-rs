@@ -74,6 +74,7 @@ pub mod pstore;
 pub mod smc;
 pub mod smp;
 pub mod standby;
+pub mod suspend;
 pub mod switcher;
 pub mod wifi;
 pub mod wpa;

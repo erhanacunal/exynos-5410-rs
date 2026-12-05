@@ -1,0 +1,11 @@
+[package]
+name = "suspend_test"
+version = "0.1.0"
+edition = "2024"
+description = "Suspend to RAM: the chip's sleep mode, woken by the PMIC's alarm or the power key"
+license = "MIT"
+
+[dependencies]
+exynos_5410_rs = { path = "../exynos_5410_rs" }
+exynos_5410_ext4 = { path = "../exynos_5410_ext4" }
+linked_list_allocator = "0.10.6"

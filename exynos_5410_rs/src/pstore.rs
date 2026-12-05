@@ -37,17 +37,29 @@ pub fn write(text: &[u8]) {
 
 /// The text the previous program left, if a record is there; it is gone after this.
 pub fn take() -> Option<&'static [u8]> {
-    let base = ADDRESS as *mut u32;
+    let text = read();
+    clear();
+    text
+}
+
+/// The text the previous program left, if a record is there; it stays, for the next program
+/// too, until [`clear`]: a program that may stop before it has kept it elsewhere reads it so.
+pub fn read() -> Option<&'static [u8]> {
+    let base = ADDRESS as *const u32;
     // SAFETY: as in `write`: the header's words are in the record's place.
     let (magic, len, crc) = unsafe { (base.read_volatile(), base.add(1).read_volatile(), base.add(2).read_volatile()) };
     if magic != MAGIC || len as usize > CAPACITY {
         return None;
     }
     // SAFETY: inside the record's place; nothing writes it while the text is borrowed but
-    // `write`, which no program calls after taking the previous one's record.
+    // `write`, which no program calls after reading the previous one's record.
     let text = unsafe { core::slice::from_raw_parts((ADDRESS + HEADER) as *const u8, len as usize) };
-    // SAFETY: the header's first word.
-    unsafe { base.write_volatile(0) };
-    mmu::clean_dcache_range(ADDRESS, 4);
     (crc32::crc32(text) == crc).then_some(text)
+}
+
+/// Forgets the record.
+pub fn clear() {
+    // SAFETY: the header's first word, in the record's place.
+    unsafe { (ADDRESS as *mut u32).write_volatile(0) };
+    mmu::clean_dcache_range(ADDRESS, 4);
 }

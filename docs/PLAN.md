@@ -403,9 +403,15 @@ GPUs took teams years). Phases, each a stopping point:
   governor from a timer interrupt, the body bias: the kernel sets `BB_CON0` (PMU + 0x780) to
   `ABB_X080` for group 3 (`arm_asv_abb_info`); what SBOOT leaves there is not read yet.
 
+- Suspend to RAM (`suspend`, `suspend_test`, README, 2026-12-05): the phone goes to sleep
+  and nothing wakes it (power key, PMIC alarm, SoC RTC tick); the wake-up does not reach
+  S-Boot's non-secure trampoline. Everything on the PMU's side matches the vendor kernel; left
+  untried: MobiCore started and asked to be ready to sleep as the kernel's `drivers/gud` does.
+  Parked: standby stays the light one (`wfi`).
+
 - Heap, Embassy, RTC, standby (done, README): next for them, async drivers (the UART's
   receive, EINT pins, I2C and the eMMC awaited on their interrupts, as the 4412 crate has),
-  the RTC's alarm (ALARM0, the PMIC's interrupt line) to wake from standby, standby on the
+  the RTC's alarm (ALARM0, now in `drivers::rtc`) to wake from standby, standby on the
   A7s (`switcher`) with the A15 cluster off, WiFi kept connected through standby in the
   firmware's power save instead of off (its host-wake line), cores
   powered off instead of parked. Done: the touch screen and keys, WiFi held in reset and

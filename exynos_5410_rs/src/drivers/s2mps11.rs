@@ -19,8 +19,16 @@ use crate::soc;
 
 /// `S2MPS11_REG_ID`: chip ID and revision.
 pub const REG_ID: u8 = 0x00;
-/// `S2MPS11_REG_INT1M`, first interrupt mask register.
+/// `S2MPS11_REG_INT1`, the first of three interrupt registers, cleared when read.
+pub const REG_INT1: u8 = 0x01;
+/// `S2MPS11_REG_INT1M`, first interrupt mask register (a set bit masks); `INT2M` and `INT3M`
+/// follow.
 pub const REG_INT1M: u8 = 0x04;
+/// `S2MPS11_IRQ_RTCA0_MASK`, in `INT2` and `INT2M`: the RTC's alarm 0.
+pub const INT2_RTCA0: u8 = 1 << 2;
+/// The PMIC's interrupt line to the SoC: `AP_PMIC_IRQ`, EINT7, GPX0(7), low while an unmasked
+/// interrupt is pending (`board-universal5410-pmic-sec.c` `sec_cfg_irq`).
+pub const IRQ_PIN: crate::drivers::gpio::Pin = crate::drivers::gpio::GPX0.pin(7);
 /// `S2MPS11_REG_ST1`: status (power key, charger, RTC alarms).
 pub const REG_ST1: u8 = 0x07;
 /// `S2MPS11_REG_OFFSRC`: the cause of the last power-off.

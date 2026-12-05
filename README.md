@@ -45,11 +45,15 @@ cite its files.
     and with its PMIC supplies off and on
   - `drivers::{hsi2c, s2mps11}`: the HS-I2C master (polled) and the S2MPS11 PMIC on HS-I2C1
   - `drivers::rtc`, `time`: the S2MPS11's real-time clock (the vendor kernel's `rtc0`), read
-    and set, and calendar dates to and from seconds since 1970
+    and set, its alarm 0 (the PMIC's interrupt line, EINT7), and calendar dates to and from
+    seconds since 1970
   - `standby`: light standby on the power key: the display, the touch screen and touch keys
     (`Input::suspend`/`resume`) off with their supplies, WiFi held in reset, cores 1-3 parked
     by a software interrupt, the A15s at 200 MHz, core 0 in `wfi` with only the power key's
     interrupt enabled; short and long presses told apart
+  - `suspend` (experimental: the phone sleeps and does not wake): the chip's sleep mode as the
+    vendor kernel enters it, through the secure monitor's `SMC_CMD_SLEEP`, the state of the
+    blocks that lose power saved and put back, and the resume entry in `startup.s`
   - `wifi`: WiFi from nothing to a joined network in one call: the chip's firmware started at
     the fastest SDIO clock that loads it, a scan, a WPA2-PSK join (`uart_boot` and
     `standby_test` use it)
@@ -125,6 +129,13 @@ cite its files.
   how much of it in `wfi`, how long each worker stood still, and the RTC against the MCT;
   `wifi` joins the network first (the firmware built in from `firmware/wifi/`), takes a lease
   and answers pings, then joins again after each standby
+- `suspend_test/`: suspend to RAM (`suspend`): the display and WiFi off, the local power
+  domains off, the PMIC's alarm checked awake, then a sleep to be woken by the SoC RTC's tick
+  (10 s), the PMIC's alarm (20 s) or the power key; what each block looked like on waking.
+  Its report goes to the `pstore` and to USERDATA's `xxl/pstore.txt` (a restart by the keys
+  loses DRAM; ferrite-ui-xxl's `GET /api/pstore`). Constants: `RESTART` (the bootloader boots
+  on waking instead of resuming: the wake-up alone), `DUMP_ONLY` (the non-secure SYSRAM page
+  printed, no sleep). It does not wake (README)
 - `audio_test/`: the WM5102 codec's bus (SPI2), clock and pins as SBOOT left them, then the
   codec from reset to AIF1 clocking out 48 kHz I2S, and I2S0's pins sampled to count BCLK's and
   LRCLK's edges; then the ES325 booted into passthrough (its firmware built in from
@@ -649,6 +660,43 @@ from the firmware's log after the restart):
   in reset, and the PC's pings went unanswered from the moment standby began. Standby 23.3 s,
   94 % in `wfi`, cores parked all of it. Joined again in 3.9 s, the same address in 2.2 s,
   pings answered again.
+
+`suspend_test` (2026-12-05, `suspend`; sent over WiFi, read on the console): the phone does
+not wake.
+
+- The sleep is entered: the `SMC_CMD_SLEEP` does not return, and a line CPU1 was printing
+  stops mid-word a few milliseconds after it, the same place each time.
+- Nothing wakes it: the power key (EINT18), the PMIC's alarm (EINT7; its line checked high
+  before, the alarm checked awake: the line falls 1-2 s after it is set) and the SoC RTC's
+  tick (`WAKEUP_MASK` bit 2, no EINT; its count moves 3277 in 100 ms before). Only a long
+  press of the power key brings the phone back, through S-Boot from power-on (`RST_STAT`
+  0x100).
+- With `INFORM1` left clear, a wake-up that reached the normal world would boot S-Boot again
+  (below): its banner never showed. So the wake-up dies before any code of ours, in the
+  hardware or in the secure monitor's resume.
+- The same as the vendor kernel, checked: the `SYS_SLEEP` column (127 registers, generated
+  again from `pmu.c` and compared), the LPI masks, the dummy transitions and the memory power
+  registers, the central sequencer, `INFORM0`-`2` (`INFORM0`/`1` in the non-secure SYSRAM
+  page, `0x02073008`/`0C`, as `CONFIG_ARM_TRUSTZONE` has them; the PMU's own written too),
+  `IROM_DATA2`, the clock sources unmasked, `CLKGATE_IP_GSCL0`, the wake-up masks, the XXTI.
+  Added for the tests, without a change: the local power domains off (all seven were on),
+  `PS_HOLD_CONTROL`'s enable (S-Boot leaves 0x5300: driven high already), the A15s'
+  serialized wake-up and `UP_SCHEDULER` (`exynos_pmu_init`), the boot core's state word
+  cleared (`SYSRAM_NS + 0x28`, as Linux's 5420 code does). The PMIC's rails: bucks 1-10 always
+  on, LDO 1-4 always on, LDO 5-13 and 17 off with PWREN, as the kernel's `opmode_data` has
+  them.
+- The non-secure SYSRAM page (`0x02073000`) starts with S-Boot's trampoline for a core
+  entering the normal world (in HYP mode): it drops to SVC, reads the core's state word
+  (`+0x28 + 4 * core`): `CORE_SWITCH` waits for `+0x14`, `C2_STATE` for `+0x24`; then if the
+  PMU's `INFORM1` (`0x10040804`) is not 0 it clears it and jumps to the PMU's `INFORM0`; else
+  `RESET` jumps to `0x43E00000` (S-Boot); else it waits for `+0x1C` (the secondary cores'
+  entry). The state words as S-Boot leaves them: core 0 `RESET` (1), cores 1-3
+  `SECONDARY_RESET` (2).
+- What differs from the kernel and is left: MobiCore. S-Boot starts it and tears it down
+  before the kernel ("MobiCore RTM has been uninitialized"); the kernel starts it again, and
+  its driver asks it to be ready to sleep before every suspend (`drivers/gud`, `pm.c`).
+- Found on the way: the PMIC's alarm needs `RUDR` set with `WUDR` (`s2mps11_rtc_set_time_reg`
+  with `alarm_enable`); without it the alarm written is never compared (`drivers::rtc`).
 
 `audio_test` (the WM5102 codec on SPI2, `drivers::{spi, wm5102}`):
 

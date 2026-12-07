@@ -45,7 +45,7 @@ const HEAP_BYTES: usize = 24 << 20;
 #[repr(C, align(64))]
 struct Heap(UnsafeCell<[u8; HEAP_BYTES]>);
 
-// SAFETY: only `main` touches it, once, to hand it to the allocator.
+// SAFETY: only `run` touches it, once, to hand it to the allocator.
 unsafe impl Sync for Heap {}
 
 static HEAP: Heap = Heap(UnsafeCell::new([0; HEAP_BYTES]));
@@ -124,33 +124,33 @@ fn pattern(offset: usize, piece: &mut [u8]) {
     }
 }
 
-fn counter(fs: &mut Fs) -> Result<u32, ext4_rs::Error> {
-    let ino = match fs.lookup(COUNTER_FILE)? {
+async fn counter(fs: &mut Fs) -> Result<u32, ext4_rs::Error> {
+    let ino = match fs.lookup(COUNTER_FILE).await? {
         Some(ino) => ino,
-        None => fs.create(COUNTER_FILE)?,
+        None => fs.create(COUNTER_FILE).await?,
     };
     let mut raw = [0u8; 4];
-    let count = if fs.read_at(ino, 0, &mut raw)? == 4 { u32::from_le_bytes(raw) } else { 0 } + 1;
-    fs.write_at(ino, 0, &count.to_le_bytes())?;
-    fs.sync()?;
+    let count = if fs.read_at(ino, 0, &mut raw).await? == 4 { u32::from_le_bytes(raw) } else { 0 } + 1;
+    fs.write_at(ino, 0, &count.to_le_bytes()).await?;
+    fs.sync().await?;
     Ok(count)
 }
 
-fn write_test(fs: &mut Fs, mct: &Mct) -> Result<(), ext4_rs::Error> {
-    let ino = match fs.lookup(TEST_FILE)? {
+async fn write_test(fs: &mut Fs, mct: &Mct) -> Result<(), ext4_rs::Error> {
+    let ino = match fs.lookup(TEST_FILE).await? {
         Some(ino) => ino,
-        None => fs.create(TEST_FILE)?,
+        None => fs.create(TEST_FILE).await?,
     };
     let mut piece = vec![0u8; PIECE];
     let begin = mct.micros();
     let mut done = 0;
     while done < TEST_BYTES {
         pattern(done, &mut piece);
-        fs.write_at(ino, done as u64, &piece)?;
+        fs.write_at(ino, done as u64, &piece).await?;
         done += PIECE;
     }
-    fs.set_len(ino, TEST_BYTES as u64)?;
-    fs.sync()?;
+    fs.set_len(ino, TEST_BYTES as u64).await?;
+    fs.sync().await?;
     let write_us = mct.micros() - begin;
 
     let begin = mct.micros();
@@ -158,7 +158,7 @@ fn write_test(fs: &mut Fs, mct: &Mct) -> Result<(), ext4_rs::Error> {
     let mut wrong = None;
     done = 0;
     while done < TEST_BYTES {
-        let got = fs.read_at(ino, done as u64, &mut piece)?;
+        let got = fs.read_at(ino, done as u64, &mut piece).await?;
         pattern(done, &mut expected);
         if got != PIECE || piece != expected {
             wrong.get_or_insert(done);
@@ -184,7 +184,7 @@ fn write_test(fs: &mut Fs, mct: &Mct) -> Result<(), ext4_rs::Error> {
     Ok(())
 }
 
-fn list(fs: &mut Fs) {
+async fn list(fs: &mut Fs) {
     println!("root:");
     let result = fs.read_dir(ext4_rs::ROOT_INO, |entry| {
         let kind = match entry.kind {
@@ -194,15 +194,16 @@ fn list(fs: &mut Fs) {
         };
         println!("  {} {}", kind, core::str::from_utf8(entry.name).unwrap_or("?"));
         true
-    });
+    })
+    .await;
     if let Err(error) = result {
         println!("  read_dir: {:?}", error);
     }
 }
 
-fn check(fs: &mut Fs, mct: &Mct) {
+async fn check(fs: &mut Fs, mct: &Mct) {
     let begin = mct.micros();
-    match fs.check() {
+    match fs.check().await {
         Ok(report) => {
             println!(
                 "check, {} ms: {} dirs, {} files, {} bytes in files, {} blocks and {} inodes used, {} problems",
@@ -238,7 +239,12 @@ fn stats(fs: &Fs) {
     );
 }
 
-fn main(_args: BootArgs) -> ! {
+fn main(args: BootArgs) -> ! {
+    // The card's transfers are polled: each future is ready on its first poll.
+    exynos_5410_ext4::block_on(run(args))
+}
+
+async fn run(_args: BootArgs) -> ! {
     let mct = Mct::new();
     mct.start();
     println!("\n=== ext4_test ===");
@@ -315,7 +321,7 @@ fn main(_args: BootArgs) -> ! {
         let options = userdata::format_options(uuid(&mct, &seed));
         println!("formatting USERDATA...");
         let begin = mct.micros();
-        let result = ext4_rs::format(&mut device, &options);
+        let result = ext4_rs::format(&mut device, &options).await;
         let ms = (mct.micros() - begin) / 1000;
         let s = device.stats();
         match result {
@@ -325,21 +331,21 @@ fn main(_args: BootArgs) -> ! {
     }
 
     let begin = mct.micros();
-    let mut fs = match Ext4::mount(device, MountOptions::default()) {
+    let mut fs = match Ext4::mount(device, MountOptions::default()).await {
         Ok(fs) => fs,
         Err(error) => halt(&alloc::format!("mount: {:?}", error)),
     };
     println!("mounted in {} ms", (mct.micros() - begin) / 1000);
     stats(&fs);
-    match counter(&mut fs) {
+    match counter(&mut fs).await {
         Ok(count) => println!("{}: {}", COUNTER_FILE, count),
         Err(error) => println!("{}: {:?}", COUNTER_FILE, error),
     }
-    if let Err(error) = write_test(&mut fs, &mct) {
+    if let Err(error) = write_test(&mut fs, &mct).await {
         println!("write test: {:?}, device {:?}", error, fs.device().stats());
     }
-    list(&mut fs);
-    check(&mut fs, &mct);
+    list(&mut fs).await;
+    check(&mut fs, &mct).await;
     stats(&fs);
     println!("device: {:?}", fs.device().stats());
 
@@ -347,18 +353,18 @@ fn main(_args: BootArgs) -> ! {
     let key = loop {
         match wait_key() {
             b'w' => {
-                if let Err(error) = write_test(&mut fs, &mct) {
+                if let Err(error) = write_test(&mut fs, &mct).await {
                     println!("write test: {:?}", error);
                 }
             }
-            b'l' => list(&mut fs),
-            b'c' => check(&mut fs, &mct),
+            b'l' => list(&mut fs).await,
+            b'c' => check(&mut fs, &mct).await,
             key @ (b'r' | b'd') => break key,
             _ => {}
         }
     };
     // Unmounted, so that the next mount finds it clean.
-    match fs.unmount() {
+    match fs.unmount().await {
         Ok(_) => println!("unmounted"),
         Err(error) => println!("unmount: {:?}", error),
     }

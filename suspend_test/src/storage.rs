@@ -77,25 +77,29 @@ pub fn save(text: &[u8]) -> Result<(), Error> {
     // SAFETY: one user at a time; the device, and so the borrow, is dropped by the unmount.
     let bounce: &'static mut [u8] = unsafe { &mut *BOUNCE.0.get() };
     let device = PartitionBlocks::new(writer, bounce, || 0).ok_or(Error::Gpt)?;
-    let mut fs = Ext4::mount(device, OPTIONS)?;
-    let result = (|| {
-        if fs.lookup(DIR)?.is_none() {
-            fs.mkdir(DIR)?;
+    // The card's transfers are polled: each future is ready on its first poll.
+    exynos_5410_ext4::block_on(async {
+        let mut fs = Ext4::mount(device, OPTIONS).await?;
+        let result = async {
+            if fs.lookup(DIR).await?.is_none() {
+                fs.mkdir(DIR).await?;
+            }
+            let (file, temporary) = (format!("{DIR}/{FILE}"), format!("{DIR}/{FILE}.new"));
+            if fs.lookup(&temporary).await?.is_some() {
+                fs.remove(&temporary).await?;
+            }
+            let ino = fs.create(&temporary).await?;
+            fs.write_at(ino, 0, text).await?;
+            if fs.lookup(&file).await?.is_some() {
+                fs.remove(&file).await?;
+            }
+            fs.rename(&temporary, &file).await?;
+            fs.sync().await
         }
-        let (file, temporary) = (format!("{DIR}/{FILE}"), format!("{DIR}/{FILE}.new"));
-        if fs.lookup(&temporary)?.is_some() {
-            fs.remove(&temporary)?;
-        }
-        let ino = fs.create(&temporary)?;
-        fs.write_at(ino, 0, text)?;
-        if fs.lookup(&file)?.is_some() {
-            fs.remove(&file)?;
-        }
-        fs.rename(&temporary, &file)?;
-        fs.sync()
-    })();
-    let unmounted = fs.unmount();
-    result?;
-    unmounted?;
-    Ok(())
+        .await;
+        let unmounted = fs.unmount().await;
+        result?;
+        unmounted?;
+        Ok(())
+    })
 }

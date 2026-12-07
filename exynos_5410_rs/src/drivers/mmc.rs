@@ -517,6 +517,27 @@ impl Mmc {
     }
 
     fn run_dma(&self, lba: u32, start: usize, length: usize, write: bool) -> Result<(), Error> {
+        let dma_done = self.start_dma(lba, start, length, write)?;
+        let mut polls = 0;
+        loop {
+            if let Some(result) = dma_progress(dma_done) {
+                result?;
+                break;
+            }
+            polls += 1;
+            if polls == POLL_LIMIT {
+                return Err(Error::Dma(dma_state()));
+            }
+        }
+        if length != BLOCK_SIZE {
+            wait(|| mmio::read(RINTSTS) & INT_ACD != 0)?;
+        }
+        Ok(())
+    }
+
+    /// A transfer's start (as [`run_dma`](Self::run_dma) begins): the controller and the IDMAC
+    /// set, the command sent; the `IDSTS` bit that ends its data phase.
+    fn start_dma(&self, lba: u32, start: usize, length: usize, write: bool) -> Result<u32, Error> {
         wait(|| mmio::read(STATUS) & STATUS_BUSY == 0)?;
         reset_ctrl(CTRL_FIFO_RESET)?;
         mmio::write(BLKSIZ, BLOCK_SIZE as u32);
@@ -545,7 +566,8 @@ impl Mmc {
         mmio::modify(CTRL, 0, CTRL_DMA_ENABLE);
         reset_ctrl(CTRL_DMA_RESET)?;
         mmio::modify(BMOD, 0, BMOD_SWRESET);
-        // As Linux enables them; with `CTRL_INT_ENABLE` off none leaves the controller.
+        // As Linux enables them (a polled transfer's end is seen by them too). The IDMAC's
+        // aren't gated by `CTRL_INT_ENABLE`: the async ones close the line at the GIC.
         mmio::write(IDINTEN, IDSTS_NI | IDSTS_RI | IDSTS_TI);
         mmio::write(IDSTS, IDSTS_ALL);
         mmio::write(DBADDR, ring as u32);
@@ -561,29 +583,7 @@ impl Mmc {
             (true, false) => (Command::WriteMultipleBlock, IDSTS_TI),
         };
         self.command(command, lba)?;
-
-        let mut polls = 0;
-        loop {
-            let status = mmio::read(RINTSTS);
-            let dma = mmio::read(IDSTS);
-            if status & DATA_ERRORS != 0 {
-                return Err(Error::Data(status));
-            }
-            if dma & IDSTS_ERRORS != 0 {
-                return Err(Error::Dma(dma_state()));
-            }
-            if status & INT_DATA_OVER != 0 && dma & dma_done != 0 {
-                break;
-            }
-            polls += 1;
-            if polls == POLL_LIMIT {
-                return Err(Error::Dma(dma_state()));
-            }
-        }
-        if !single {
-            wait(|| mmio::read(RINTSTS) & INT_ACD != 0)?;
-        }
-        Ok(())
+        Ok(dma_done)
     }
 
     /// Whether the FIFO is 64 bits wide, rather than 32.
@@ -812,6 +812,19 @@ fn stop_dma() {
     let _ = wait(|| mmio::read(CTRL) & CTRL_DMA_RESET == 0);
 }
 
+/// One look at a started transfer: None while its data phase goes on, else how it ended.
+fn dma_progress(dma_done: u32) -> Option<Result<(), Error>> {
+    let status = mmio::read(RINTSTS);
+    let dma = mmio::read(IDSTS);
+    if status & DATA_ERRORS != 0 {
+        return Some(Err(Error::Data(status)));
+    }
+    if dma & IDSTS_ERRORS != 0 {
+        return Some(Err(Error::Dma(dma_state())));
+    }
+    (status & INT_DATA_OVER != 0 && dma & dma_done != 0).then_some(Ok(()))
+}
+
 /// Polls `ready` until it holds, or [`POLL_LIMIT`] times.
 fn wait(ready: impl Fn() -> bool) -> Result<(), Error> {
     let mut polls = 0;
@@ -823,3 +836,240 @@ fn wait(ready: impl Fn() -> bool) -> Result<(), Error> {
     }
     Ok(())
 }
+
+/// Async DMA transfers (feature `embassy`): the data phase awaits the controller's interrupt
+/// ([`IRQ`], to core 0 through [`irq`](crate::irq): [`on_interrupt`] its handler), the wait
+/// for a write to be programmed sleeps between looks. The rest is the polled transfer's. The
+/// interrupt is open at the GIC, and the controller's masks (`CTRL_INT_ENABLE`, `INTMASK`) let
+/// it through, only while a transfer waits; its handler closes them again ([`irq::register`]
+/// once routes it to core 0; the IDMAC's own aren't gated by the controller's switch).
+///
+/// One async transfer at a time, from any core (a lock); polled ones must not run meanwhile.
+#[cfg(feature = "embassy")]
+mod asynch {
+    use core::future::poll_fn;
+    use core::sync::atomic::{AtomicU32, Ordering};
+    use core::task::Poll;
+
+    use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+    use embassy_sync::mutex::Mutex;
+    use embassy_sync::waitqueue::AtomicWaker;
+    use embassy_time::{Duration, Instant};
+
+    use super::{
+        BLOCK_SIZE, CTRL, CTRL_INT_ENABLE, DATA_ERRORS, DMA_CHUNK_BYTES, Error, FIFOTH, INT_ACD, INT_DATA_OVER,
+        INTMASK, Mmc, POLL_LIMIT, PROTECTED_BLOCKS, PartitionWriter, R1_READY_FOR_DATA, RINTSTS, STATE_TRANSFER,
+        STATUS, STATUS_BUSY, card_state, check_dma_buffer, dma_progress, dma_state, stop_dma, wait,
+    };
+    use crate::drivers::gic::Gic;
+    use crate::{mmio, mmu};
+
+    /// The vendor kernel's `IRQ_HSMMC0` (`EXYNOS5_IRQ_HSMMC0`, `IRQ_SPI(75)`), `dw_mmc.0`'s.
+    pub const IRQ: u16 = 32 + 75;
+    /// Longer than any transfer of [`DMA_CHUNK_BYTES`] should take, or a write to program.
+    const TIMEOUT: Duration = Duration::from_millis(2000);
+    /// Between looks at a card that is programming.
+    const BUSY_POLL: Duration = Duration::from_micros(50);
+
+    static WAKER: AtomicWaker = AtomicWaker::new();
+    /// One async transfer at a time: the controller and the descriptor ring are one each.
+    static LOCK: Mutex<CriticalSectionRawMutex, ()> = Mutex::new(());
+    static INTERRUPTS: AtomicU32 = AtomicU32::new(0);
+
+    /// Interrupts the async transfers have taken, since the start.
+    pub fn interrupts() -> u32 {
+        INTERRUPTS.load(Ordering::Relaxed)
+    }
+
+    /// The controller's interrupt handler (register it for [`IRQ`]): closes the controller's
+    /// interrupts, whatever raised it, and wakes the waiting transfer, which looks at the
+    /// status itself.
+    pub fn on_interrupt(_id: u16) {
+        quiet();
+        INTERRUPTS.fetch_add(1, Ordering::Relaxed);
+        WAKER.wake();
+    }
+
+    /// The controller's interrupts off, and its line at the GIC (the IDMAC's aren't gated by
+    /// `CTRL_INT_ENABLE`: a finished transfer's status holds the line up till the next).
+    fn quiet() {
+        Gic::new().disable_mask(IRQ as usize / 32, 1 << (IRQ % 32));
+        mmio::modify(CTRL, CTRL_INT_ENABLE, 0);
+        mmio::write(INTMASK, 0);
+    }
+
+    /// The line open at the GIC, routed where [`irq::register`](crate::irq::register) put it.
+    fn open_line() {
+        Gic::new().enable_mask(IRQ as usize / 32, 1 << (IRQ % 32));
+    }
+
+    /// A started transfer. Dropped before it is `finished` (its future dropped), it lets the
+    /// transfer end, polled, before stopping the IDMAC: the buffer it borrowed may be reused
+    /// next. At most one command, 1 MiB.
+    struct InFlight {
+        dma_done: u32,
+        multiple: bool,
+        finished: bool,
+        fifoth: u32,
+    }
+
+    impl Drop for InFlight {
+        fn drop(&mut self) {
+            quiet();
+            if !self.finished {
+                let mut polls = 0;
+                while dma_progress(self.dma_done).is_none() && polls < POLL_LIMIT {
+                    polls += 1;
+                }
+                if self.multiple {
+                    // Nowhere to report it: the next transfer finds the controller as it is.
+                    let _ = wait(|| mmio::read(RINTSTS) & INT_ACD != 0);
+                }
+            }
+            stop_dma();
+            mmio::write(FIFOTH, self.fifoth);
+        }
+    }
+
+    /// Awaits the end of the data phase of a started transfer, until `deadline` (looked at
+    /// each time it is polled: no timer, so a future polled with any waker works, its caller
+    /// polling it again now and then if the interrupt may be lost).
+    async fn wait_data(dma_done: u32, deadline: Instant) -> Result<(), Error> {
+        poll_fn(|cx| {
+            if let Some(result) = dma_progress(dma_done) {
+                return Poll::Ready(result);
+            }
+            if Instant::now() > deadline {
+                quiet();
+                return Poll::Ready(Err(Error::Dma(dma_state())));
+            }
+            WAKER.register(cx.waker());
+            // The data-over interrupt until it has come; the IDMAC's (`IDINTEN`) ends it.
+            let over = if mmio::read(RINTSTS) & INT_DATA_OVER == 0 { INT_DATA_OVER } else { 0 };
+            mmio::write(INTMASK, DATA_ERRORS | over);
+            mmio::modify(CTRL, 0, CTRL_INT_ENABLE);
+            open_line();
+            // What finished before the interrupt was on still ends the wait now.
+            match dma_progress(dma_done) {
+                Some(result) => {
+                    quiet();
+                    Poll::Ready(result)
+                }
+                None => Poll::Pending,
+            }
+        })
+        .await
+    }
+
+    impl Mmc {
+        /// One command's worth, as `transfer_dma`, with the data phase awaited.
+        async fn transfer_dma_async(&self, lba: u32, start: usize, length: usize, write: bool) -> Result<(), Error> {
+            let multiple = length != BLOCK_SIZE;
+            let mut transfer = InFlight { dma_done: 0, multiple, finished: true, fifoth: self.fifoth };
+            // (a failed start: the drop stops what was started)
+            transfer.dma_done = self.start_dma(lba, start, length, write)?;
+            transfer.finished = false;
+            let result = wait_data(transfer.dma_done, Instant::now() + TIMEOUT).await;
+            // Done, failed or timed out: nothing is left to wait for.
+            transfer.finished = true;
+            result?;
+            if multiple {
+                wait(|| mmio::read(RINTSTS) & INT_ACD != 0)?;
+            }
+            Ok(())
+        }
+
+        /// Reads as [`read_blocks_dma`](Self::read_blocks_dma) does, awaiting each MiB instead
+        /// of polling for it. Needs the handler for [`IRQ`] and the `embassy` time driver.
+        ///
+        /// Dropping the future lets the command under way end, polled, then stops; `buffer`
+        /// then holds part of the data.
+        pub async fn read_blocks_async(&self, lba: u32, buffer: &mut [u8]) -> Result<(), Error> {
+            check_dma_buffer(buffer)?;
+            let _lock = LOCK.lock().await;
+            let mut lba = lba;
+            for chunk in buffer.chunks_mut(DMA_CHUNK_BYTES) {
+                let (start, len) = (chunk.as_ptr() as usize, chunk.len());
+                // Before the IDMAC writes: no dirty line may be evicted over its data.
+                mmu::invalidate_dcache_range(start, len);
+                let result = self.transfer_dma_async(lba, start, len, false).await;
+                // Lines the CPU fetched meanwhile are stale.
+                mmu::invalidate_dcache_range(start, len);
+                result?;
+                lba += (len / BLOCK_SIZE) as u32;
+            }
+            Ok(())
+        }
+
+        /// As `write_blocks_dma`, awaiting the data and sleeping while the card programs.
+        async fn write_blocks_async(&self, lba: u32, data: &[u8], rca: u16) -> Result<(), Error> {
+            check_dma_buffer(data)?;
+            if u64::from(lba) < PROTECTED_BLOCKS {
+                return Err(Error::Protected(u64::from(lba)));
+            }
+            let _lock = LOCK.lock().await;
+            let mut lba = lba;
+            for chunk in data.chunks(DMA_CHUNK_BYTES) {
+                let (start, len) = (chunk.as_ptr() as usize, chunk.len());
+                mmu::clean_dcache_range(start, len);
+                self.transfer_dma_async(lba, start, len, true).await?;
+                self.wait_programmed_async(rca).await?;
+                lba += (len / BLOCK_SIZE) as u32;
+            }
+            Ok(())
+        }
+
+        /// As `wait_programmed`, yielding between looks, [`BUSY_POLL`] apart (no timer: polled
+        /// with any waker).
+        async fn wait_programmed_async(&self, rca: u16) -> Result<(), Error> {
+            let deadline = Instant::now() + TIMEOUT;
+            while mmio::read(STATUS) & STATUS_BUSY != 0 {
+                if Instant::now() > deadline {
+                    return Err(Error::Timeout(mmio::read(RINTSTS)));
+                }
+                pause(BUSY_POLL).await;
+            }
+            loop {
+                let status = self.read_status(rca)?;
+                if status & R1_READY_FOR_DATA != 0 && card_state(status) == STATE_TRANSFER {
+                    return Ok(());
+                }
+                if Instant::now() > deadline {
+                    return Err(Error::NotReady(status));
+                }
+                pause(BUSY_POLL).await;
+            }
+        }
+    }
+
+    /// At least `time`, yielding (waking itself) meanwhile: the executor's other tasks run.
+    async fn pause(time: Duration) {
+        let until = Instant::now() + time;
+        poll_fn(|cx| {
+            if Instant::now() >= until {
+                return Poll::Ready(());
+            }
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })
+        .await
+    }
+
+    impl PartitionWriter {
+        /// As [`write`](Self::write), the transfer awaited: see [`Mmc::read_blocks_async`].
+        /// Dropping the future lets the command under way end: part of the blocks written.
+        pub async fn write_async(&self, block: u64, data: &[u8]) -> Result<(), Error> {
+            let lba = self.check(block, data.len())?;
+            self.card.write_blocks_async(lba, data, self.rca).await
+        }
+
+        /// As [`read`](Self::read), the transfer awaited.
+        pub async fn read_async(&self, block: u64, buffer: &mut [u8]) -> Result<(), Error> {
+            let lba = self.check(block, buffer.len())?;
+            self.card.read_blocks_async(lba, buffer).await
+        }
+    }
+}
+
+#[cfg(feature = "embassy")]
+pub use asynch::{IRQ, interrupts, on_interrupt};

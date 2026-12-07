@@ -14,7 +14,7 @@ heap = ["dep:rlsf"]
 # User mode and address spaces: the `user` module (needs a global allocator).
 user = []
 # Async tasks with Embassy, time on the MCT: the `embassy` module.
-embassy = ["dep:embassy-executor", "dep:embassy-time-driver", "dep:embassy-time-queue-utils", "dep:critical-section"]
+embassy = ["dep:embassy-executor", "dep:embassy-time-driver", "dep:embassy-time-queue-utils", "dep:critical-section", "dep:embassy-sync", "dep:embassy-time"]
 # The BCM4335 as an embassy-net device, run by an async task: the `embassy::wifi` module.
 wifi-net = ["embassy", "dep:embassy-net-driver-channel", "dep:embassy-futures", "dep:embassy-sync", "dep:embassy-time"]
 

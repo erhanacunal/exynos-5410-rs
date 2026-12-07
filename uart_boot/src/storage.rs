@@ -120,7 +120,7 @@ pub fn init() {
 }
 
 /// Mounts USERDATA, runs `work`, unmounts.
-fn with_fs<T>(work: impl FnOnce(&mut Fs) -> Result<T, Error>) -> Result<T, Error> {
+fn with_fs<T>(work: impl AsyncFnOnce(&mut Fs) -> Result<T, Error>) -> Result<T, Error> {
     let card = Mmc::new().map_err(Error::Card)?;
     let mut entries = [EMPTY; MAX_ENTRIES];
     let (header, count) = gpt::read(|lba, block| card.read_blocks(lba, block), &mut entries).map_err(|_| Error::Gpt)?;
@@ -136,12 +136,15 @@ fn with_fs<T>(work: impl FnOnce(&mut Fs) -> Result<T, Error>) -> Result<T, Error
     // the unmount below before the next call.
     let bounce: &'static mut [u8] = unsafe { &mut *BOUNCE.0.get() };
     let device = PartitionBlocks::new(writer, bounce, || 0).ok_or(Error::Gpt)?;
-    let mut fs = Ext4::mount(device, OPTIONS)?;
-    let result = work(&mut fs);
-    let unmounted = fs.unmount();
-    let value = result?;
-    unmounted?;
-    Ok(value)
+    // The card's transfers are polled: each future is ready on its first poll.
+    exynos_5410_ext4::block_on(async {
+        let mut fs = Ext4::mount(device, OPTIONS).await?;
+        let result = work(&mut fs).await;
+        let unmounted = fs.unmount().await;
+        let value = result?;
+        unmounted?;
+        Ok(value)
+    })
 }
 
 fn path(name: &str) -> String {
@@ -153,10 +156,10 @@ fn saved_path(name: &str) -> String {
 }
 
 /// Fills `data` from `ino` at `at`, all of it, or `NotFound` if the file ends first.
-fn read_exact(fs: &mut Fs, ino: u32, at: u64, data: &mut [u8]) -> Result<(), Error> {
+async fn read_exact(fs: &mut Fs, ino: u32, at: u64, data: &mut [u8]) -> Result<(), Error> {
     let mut done = 0;
     while done < data.len() {
-        let read = fs.read_at(ino, at + done as u64, &mut data[done..])?;
+        let read = fs.read_at(ino, at + done as u64, &mut data[done..]).await?;
         if read == 0 {
             return Err(Error::NotFound);
         }
@@ -168,16 +171,16 @@ fn read_exact(fs: &mut Fs, ino: u32, at: u64, data: &mut [u8]) -> Result<(), Err
 /// The saved application read into the start of `stage` and checked against its CRC: its
 /// length and CRC.
 pub fn read_saved(stage: &mut [u8]) -> Result<(usize, u32), Error> {
-    with_fs(|fs| {
-        let ino = fs.lookup(&saved_path(SAVED_FILE))?.ok_or(Error::NotFound)?;
+    with_fs(async |fs| {
+        let ino = fs.lookup(&saved_path(SAVED_FILE)).await?.ok_or(Error::NotFound)?;
         let mut header = [0u8; SAVED_HEADER];
-        read_exact(fs, ino, 0, &mut header)?;
+        read_exact(fs, ino, 0, &mut header).await?;
         let word = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap_or_default());
         let (len, want) = (word(8) as usize, word(12));
         if &header[..8] != crate::MAGIC_BOOT || len == 0 || len > stage.len() {
             return Err(Error::BadHeader);
         }
-        read_exact(fs, ino, SAVED_HEADER as u64, &mut stage[..len])?;
+        read_exact(fs, ino, SAVED_HEADER as u64, &mut stage[..len]).await?;
         let got = crate::crc::crc32(&stage[..len]);
         if got != want {
             return Err(Error::BadCrc(got));
@@ -189,46 +192,46 @@ pub fn read_saved(stage: &mut [u8]) -> Result<(usize, u32), Error> {
 /// Saves `image`, whose CRC is `crc`, as the application to boot: written whole under a
 /// temporary name first, then the one before renamed to [`SAVED_OLD`] and this one in its place.
 pub fn save(image: &[u8], crc: u32) -> Result<(), Error> {
-    with_fs(|fs| {
-        if fs.lookup(SAVED_DIR)?.is_none() {
-            fs.mkdir(SAVED_DIR)?;
+    with_fs(async |fs| {
+        if fs.lookup(SAVED_DIR).await?.is_none() {
+            fs.mkdir(SAVED_DIR).await?;
         }
         let temporary = saved_path(".ferrite.new");
-        if fs.lookup(&temporary)?.is_some() {
-            fs.remove(&temporary)?;
+        if fs.lookup(&temporary).await?.is_some() {
+            fs.remove(&temporary).await?;
         }
-        let ino = fs.create(&temporary)?;
+        let ino = fs.create(&temporary).await?;
         let mut header = [0u8; SAVED_HEADER];
         header[..8].copy_from_slice(crate::MAGIC_BOOT);
         header[8..12].copy_from_slice(&(image.len() as u32).to_le_bytes());
         header[12..].copy_from_slice(&crc.to_le_bytes());
-        fs.write_at(ino, 0, &header)?;
+        fs.write_at(ino, 0, &header).await?;
         for (index, piece) in image.chunks(PIECE).enumerate() {
-            fs.write_at(ino, (SAVED_HEADER + index * PIECE) as u64, piece)?;
+            fs.write_at(ino, (SAVED_HEADER + index * PIECE) as u64, piece).await?;
         }
-        fs.sync()?;
+        fs.sync().await?;
         let (file, old) = (saved_path(SAVED_FILE), saved_path(SAVED_OLD));
-        if fs.lookup(&file)?.is_some() {
-            if fs.lookup(&old)?.is_some() {
-                fs.remove(&old)?;
+        if fs.lookup(&file).await?.is_some() {
+            if fs.lookup(&old).await?.is_some() {
+                fs.remove(&old).await?;
             }
-            fs.rename(&file, &old)?;
+            fs.rename(&file, &old).await?;
         }
-        fs.rename(&temporary, &file)?;
-        fs.sync()?;
+        fs.rename(&temporary, &file).await?;
+        fs.sync().await?;
         Ok(())
     })
 }
 
 /// The whole of `DIR/name`.
 pub fn read_file(name: &str) -> Result<Vec<u8>, Error> {
-    with_fs(|fs| {
-        let ino = fs.lookup(&path(name))?.ok_or(Error::NotFound)?;
-        let size = fs.metadata(ino)?.size as usize;
+    with_fs(async |fs| {
+        let ino = fs.lookup(&path(name)).await?.ok_or(Error::NotFound)?;
+        let size = fs.metadata(ino).await?.size as usize;
         let mut data = vec![0u8; size];
         let mut done = 0;
         while done < size {
-            let read = fs.read_at(ino, done as u64, &mut data[done..])?;
+            let read = fs.read_at(ino, done as u64, &mut data[done..]).await?;
             if read == 0 {
                 break;
             }
@@ -241,21 +244,21 @@ pub fn read_file(name: &str) -> Result<Vec<u8>, Error> {
 
 /// Replaces `DIR/name` with `data`, making `DIR` if needed.
 pub fn write_file(name: &str, data: &[u8]) -> Result<(), Error> {
-    with_fs(|fs| {
-        if fs.lookup(DIR)?.is_none() {
-            fs.mkdir(DIR)?;
+    with_fs(async |fs| {
+        if fs.lookup(DIR).await?.is_none() {
+            fs.mkdir(DIR).await?;
         }
         let temporary = format!("{}/.{}.new", DIR, name);
-        if fs.lookup(&temporary)?.is_some() {
-            fs.remove(&temporary)?;
+        if fs.lookup(&temporary).await?.is_some() {
+            fs.remove(&temporary).await?;
         }
-        let ino = fs.create(&temporary)?;
+        let ino = fs.create(&temporary).await?;
         for (index, piece) in data.chunks(PIECE).enumerate() {
-            fs.write_at(ino, (index * PIECE) as u64, piece)?;
+            fs.write_at(ino, (index * PIECE) as u64, piece).await?;
         }
-        fs.sync()?;
-        fs.rename(&temporary, &path(name))?;
-        fs.sync()?;
+        fs.sync().await?;
+        fs.rename(&temporary, &path(name)).await?;
+        fs.sync().await?;
         Ok(())
     })
 }

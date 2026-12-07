@@ -55,6 +55,9 @@ pub struct PartitionBlocks<'a> {
     blocks: u64,
     clock: fn() -> u32,
     stats: Stats,
+    /// transfers awaited (`set_async`)
+    #[cfg(feature = "embassy")]
+    asynch: bool,
 }
 
 fn dma_ok(buffer: &[u8]) -> bool {
@@ -75,7 +78,15 @@ impl<'a> PartitionBlocks<'a> {
             return None;
         }
         let blocks = writer.bounds().1 / SECTORS;
-        Some(Self { writer, bounce, blocks, clock, stats: Stats::default() })
+        Some(Self {
+            writer,
+            bounce,
+            blocks,
+            clock,
+            stats: Stats::default(),
+            #[cfg(feature = "embassy")]
+            asynch: false,
+        })
     }
 
     /// What the device has done so far.
@@ -100,19 +111,59 @@ impl<'a> PartitionBlocks<'a> {
     }
 }
 
+impl PartitionBlocks<'_> {
+    /// Its transfers awaited from now on (the IDMAC's interrupt; feature `embassy`), or
+    /// polled (until then: at boot, before interrupts and executors run).
+    #[cfg(feature = "embassy")]
+    pub fn set_async(&mut self, on: bool) {
+        self.asynch = on;
+    }
+
+    async fn read_sectors(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), mmc::Error> {
+        #[cfg(feature = "embassy")]
+        if self.asynch {
+            return self.writer.read_async(sector, buf).await;
+        }
+        self.writer.read(sector, buf)
+    }
+
+    async fn write_sectors(&mut self, sector: u64, data: &[u8]) -> Result<(), mmc::Error> {
+        #[cfg(feature = "embassy")]
+        if self.asynch {
+            return self.writer.write_async(sector, data).await;
+        }
+        self.writer.write(sector, data)
+    }
+
+    /// As [`read_sectors`](Self::read_sectors), from the bounce buffer: `len` bytes.
+    async fn read_bounced(&mut self, sector: u64, len: usize) -> Result<(), mmc::Error> {
+        let bounce = core::mem::take(&mut self.bounce);
+        let result = self.read_sectors(sector, &mut bounce[..len]).await;
+        self.bounce = bounce;
+        result
+    }
+
+    async fn write_bounced(&mut self, sector: u64, len: usize) -> Result<(), mmc::Error> {
+        let bounce = core::mem::take(&mut self.bounce);
+        let result = self.write_sectors(sector, &bounce[..len]).await;
+        self.bounce = bounce;
+        result
+    }
+}
+
 impl BlockDevice for PartitionBlocks<'_> {
-    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
+    async fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
         let sector = self.sector(block, buf.len())?;
         self.stats.reads += 1;
         self.stats.blocks_read += (buf.len() / BLOCK_BYTES) as u64;
         if dma_ok(buf) {
-            let result = self.writer.read(sector, buf);
+            let result = self.read_sectors(sector, buf).await;
             return self.failed(result);
         }
         let step = self.bounce.len();
         let mut at = sector;
         for chunk in buf.chunks_mut(step) {
-            let result = self.writer.read(at, &mut self.bounce[..chunk.len()]);
+            let result = self.read_bounced(at, chunk.len()).await;
             self.failed(result)?;
             chunk.copy_from_slice(&self.bounce[..chunk.len()]);
             self.stats.bounced += (chunk.len() / BLOCK_BYTES) as u64;
@@ -121,19 +172,19 @@ impl BlockDevice for PartitionBlocks<'_> {
         Ok(())
     }
 
-    fn write(&mut self, block: u64, data: &[u8]) -> Result<(), IoError> {
+    async fn write(&mut self, block: u64, data: &[u8]) -> Result<(), IoError> {
         let sector = self.sector(block, data.len())?;
         self.stats.writes += 1;
         self.stats.blocks_written += (data.len() / BLOCK_BYTES) as u64;
         if dma_ok(data) {
-            let result = self.writer.write(sector, data);
+            let result = self.write_sectors(sector, data).await;
             return self.failed(result);
         }
         let step = self.bounce.len();
         let mut at = sector;
         for chunk in data.chunks(step) {
             self.bounce[..chunk.len()].copy_from_slice(chunk);
-            let result = self.writer.write(at, &self.bounce[..chunk.len()]);
+            let result = self.write_bounced(at, chunk.len()).await;
             self.failed(result)?;
             self.stats.bounced += (chunk.len() / BLOCK_BYTES) as u64;
             at += (chunk.len() / mmc::BLOCK_SIZE) as u64;
@@ -141,8 +192,8 @@ impl BlockDevice for PartitionBlocks<'_> {
         Ok(())
     }
 
-    fn flush(&mut self) -> Result<(), IoError> {
-        // `PartitionWriter::write` returns once the card has programmed the blocks.
+    async fn flush(&mut self) -> Result<(), IoError> {
+        // A write returns once the card has programmed the blocks.
         Ok(())
     }
 
@@ -152,5 +203,19 @@ impl BlockDevice for PartitionBlocks<'_> {
 
     fn now(&self) -> u32 {
         (self.clock)()
+    }
+}
+
+/// Runs `future` to its end on this core, polling it (no executor: at boot, in a test, in a
+/// bootloader). With polled transfers every future here ends at its first poll; an awaited
+/// one is polled again and again until its interrupt has come.
+pub fn block_on<F: core::future::Future>(future: F) -> F::Output {
+    let mut future = core::pin::pin!(future);
+    let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+    loop {
+        if let core::task::Poll::Ready(v) = future.as_mut().poll(&mut cx) {
+            return v;
+        }
+        core::hint::spin_loop();
     }
 }

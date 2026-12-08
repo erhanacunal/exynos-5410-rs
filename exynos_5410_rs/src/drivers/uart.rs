@@ -47,6 +47,12 @@ const UFSTAT_TX_FULL: u32 = 1 << 24;
 const INT_ALL: u32 = 0xF;
 /// The receive bit of `UINTP` and `UINTM`.
 const INT_RX: u32 = 1 << 0;
+/// The transmit bit of `UINTP` and `UINTM`.
+const INT_TX: u32 = 1 << 2;
+/// `UCON`: transmit in interrupt (or polling) mode, `S3C2410_UCON_TXIRQMODE`.
+const UCON_TX_IRQ_MODE: u32 = 1 << 2;
+/// `UCON`: the transmit interrupt is a level, `S3C2410_UCON_TXILEVEL`.
+const UCON_TX_LEVEL: u32 = 1 << 9;
 /// `UCON`: receive in interrupt (or polling) mode, `S3C2410_UCON_RXIRQMODE`.
 const UCON_RX_IRQ_MODE: u32 = 1 << 0;
 /// `UCON`: interrupt when bytes sit in the FIFO below its trigger level for a while,
@@ -216,6 +222,31 @@ impl Uart {
         mmio::modify(self.reg(UCON), 0, UCON_RX_IRQ_MODE | UCON_RX_TIMEOUT | UCON_RX_LEVEL);
         mmio::write(self.reg(UINTM), INT_ALL & !INT_RX);
         mmio::write(self.reg(UINTP), INT_ALL);
+    }
+
+    /// Makes the transmit interrupt a level, in interrupt mode (`S3C2410_UCON_DEFAULT`'s TX
+    /// bits): pending while the transmit FIFO holds no more than its trigger level (`UFCON`
+    /// bits 10:8). Its mask is left as it is.
+    pub fn set_tx_level_interrupt(&self) {
+        mmio::modify(self.reg(UCON), 0, UCON_TX_IRQ_MODE | UCON_TX_LEVEL);
+    }
+
+    /// Unmasks or masks the transmit interrupt, leaving the others: unmasked with nothing to
+    /// send, it comes back after every return.
+    pub fn set_tx_interrupt(&self, on: bool) {
+        let mask = mmio::read(self.reg(UINTM));
+        mmio::write(self.reg(UINTM), if on { mask & !INT_TX } else { mask | INT_TX });
+    }
+
+    /// Whether the transmit interrupt is pending.
+    pub fn tx_interrupt_pending(&self) -> bool {
+        mmio::read(self.reg(UINTP)) & INT_TX != 0
+    }
+
+    /// Clears a pending transmit interrupt, after filling the FIFO: with the FIFO still low it
+    /// becomes pending again.
+    pub fn clear_tx_interrupt(&self) {
+        mmio::write(self.reg(UINTP), INT_TX);
     }
 
     /// Clears the receive interrupt. Read the bytes first: it is raised again while they wait.

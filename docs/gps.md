@@ -131,6 +131,13 @@ Host to chip:
   GPS PRN's G2 delay in chips (IS-GPS-200's table), GLONASS k as i16; strategy GPS 06 then
   07, GLONASS 1C then 1D; band 00 GPS, 01 GLONASS. Ten slots (0-9).
 - 6.5 `slot`: free a slot once its search is done (18.1).
+- `gpsd` in continuous mode (`$pglirm,req_pos,1000`, 160 s indoors, nothing found): the cold
+  pass as above (06 / 1C, then 07 / 1D), nothing for 60 s, then from 108 s another phase:
+  GPS strategy 05 and 04, GLONASS 1B and 1A, and band 02 strategy 32 for ids 0x47-0x50
+  (`system` 00, the u16 0x0096, 0x018B, 0x0159, 0x034E, 0x031E, 0x03E0, 0x0165, 0x03E3, 0x036D,
+  0x0070: not SBAS's G2 delays nor its initial states; what they are not known), in slots up
+  to 0x1E. Id 0x42 (band 00, delay 339) is QZSS PRN 193's G2 delay. Their 18.0 states
+  include 0x13, 0x14, 0x18, 0x19, 0x1E, 0x26, 0x27: not known yet.
 - 0.13: stop. 0.9: the NvRAM record (above). 4.10 x6: once a second (`gpsd`'s periodic
   configuration; the first all-4.10 payload of its start-up).
 

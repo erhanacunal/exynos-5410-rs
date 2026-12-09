@@ -63,7 +63,12 @@ this crate has only the first step.
    blocks, every check right the first time, 697 ms; 30 ms after `GetOutOfLegacy` the chip
    sends its first frame (below), CRC right: seq 0, flags 0, payload
    `07 10 02 01 72 06 30 02 00 05` (the version at its end, big-endian).
-2. **INIT_STAGE A**: the ASIC's version over the packets below (ASIC, IFC, radio).
+2. **INIT_STAGE A** (`esw_wait4version`, 0x22af7c): the patched firmware sends its version
+   unasked (`gpsd` asks for it after 500 ms without, and sends `GetOutOfLegacy` again from the
+   third trial). The IFC version must be `'r'` (0x72), else "IFC Version from FW not
+   supported". The phone's packet, `07 10 02 01 72 06 30 02 00 05`: IFC 0x72, radio 0x06 (by
+   the order `gpsd` prints them, not yet checked in its decoder), ASIC 0x30020005, which `gpsd`
+   then calls 0x30100005. Done: INIT_STAGE A passes.
 3. **INIT_STAGE B**: the RF type and frequency plan (`gps.xml`: `GL_RF_47521_BRCM_EXT_LNA`,
    `FRQ_PLAN_26MHZ_2PPM_26MHZ_300PPB`), the high-speed clock.
 4. **INIT_STAGE C**: heartbeat, RTC capture, NvRAM read.

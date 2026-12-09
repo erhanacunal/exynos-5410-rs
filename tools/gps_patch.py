@@ -8,9 +8,12 @@ is Broadcom's, inside `gpsd`, so it is not in this repository. This script reads
     gps_patch.py GPSD [-o firmware/gps/47521_A0.bin]
 
 Only the one `gpsd` read in Ghidra is known (its SHA-256 below: I9500XXUHOH6's); another is
-refused. Its patch table for "47521_A0" (Ghidra 0x3aff00, file 0x39ef00: 16 bytes a segment,
-bank, address, data pointer, size) gives five segments when the patch "jumps to ROM", as it
-does for this chip (boot ROM version 0x30020005 with the 47521 RF type).
+refused. Its segment table (Ghidra 0x3aff00, file 0x39ef00: 16 bytes a segment, bank, address,
+data pointer, size) holds three patches one after another: five segments (46 KB), three
+(0x3aff50: 10.8 KB), two. For this chip (boot ROM version 0x30020005 with the 47521 RF type)
+`gpsd` loads the three, as its traffic shows (`gps_bridge.py`): bank 0 0x7000 and 0x7FEC,
+bank 1 0x8000. (The five load as well, every block's check right, but then the chip's
+acquisition asserts at its first GLONASS search.)
 
 Output: each segment as bank (1 byte), 3 zero bytes, address (4 bytes LE), size (4 bytes LE),
 then its bytes; after a magic "GPSPATCH" and the segment count (4 bytes LE).
@@ -28,8 +31,8 @@ SHA256 = "1d6e6e7d16bde906e6c3851d2f432067726a61cf99c5729eca1be2b8a522340d"
 # The two LOAD segments: (file offset, virtual address, size). Ghidra's addresses are these
 # virtual addresses + 0x10000 (it loads the PIE there).
 LOADS = [(0x0, 0x0, 0x39CE00), (0x39D848, 0x39E848, 0x1B084)]
-TABLE_47521_A0 = 0x39FF00  # virtual address
-SEGMENTS = 5  # "jump to ROM": the table's first five
+TABLE_47521_A0 = 0x39FF50  # virtual address: the table's second patch
+SEGMENTS = 3
 MAGIC = b"GPSPATCH"
 
 

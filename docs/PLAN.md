@@ -434,8 +434,10 @@ GPUs took teams years). Phases, each a stopping point:
   The buzz on touch and keys in `input_test`.
 - GPS line: the BCM47521 on UART1 (crystal clock, 921600 baud, flow control), its power and
   host wake pins (`drivers::gps`, `gps_test`); the boot ROM stage (version 0x30020005, the
-  ROM patch from `gpsd`, out of the ROM), the patched firmware's first packet decoded; its
-  messages (RPCs) and everything after (`gps.md`) not done.
+  ROM patch from `gpsd`, out of the ROM), the patched firmware's first packet decoded; the
+  packets' link and RPCs, `gpsd`'s start-up replayed, a cold search of every GPS and GLONASS
+  satellite by our own code (`drivers::gps::{link, search}`). The reports while tracking and
+  a fix not done (`gps.md`).
 - Battery and charger, read only: MAX17048 fuel gauge (voltage, state of charge, rate) and the
   MAX77803 charger's status, cable in and out (`battery_test`).
 - eMMC read, polled, through DW MMC channel 0 as SBOOT leaves it; the GPT; partitions compared

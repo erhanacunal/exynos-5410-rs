@@ -46,11 +46,14 @@ this crate has only the first step.
      mind).
    - The patch (`glmesrd_asicinit_patchloader.cpp`). The chip's name from the version
      (0x22daac): 0x30020004/5 is "4752_B2", but with the 47521 RF type `gpsd` uses 0x30100005,
-     "47521_A0", whose patch then "jumps to ROM" (0x226c58): the first 5 segments of its table
-     (Ghidra 0x3aff00, 16 bytes each: bank, address, data, size; 0x2b94d8):
-     bank 0 0x6000 4086 B, bank 0 0x7000 4060 B, bank 0 0x7FEC 4 B, bank 1 0x8000 6956 B,
-     bank 2 0x8000 31294 B (`esw_dev:47521_A0@215693`). `tools/gps_patch.py` writes them out
-     of `gpsd`.
+     "47521_A0". Its segment table (Ghidra 0x3aff00, 16 bytes each: bank, address, data, size;
+     0x2b94d8) holds three patches one after another: five segments (bank 0 0x6000 4086 B,
+     bank 0 0x7000 4060 B, bank 0 0x7FEC 4 B, bank 1 0x8000 6956 B, bank 2 0x8000 31294 B,
+     `esw_dev:47521_A0@215693`), three (0x3aff50), two. What `gpsd` sends this chip, as its
+     traffic shows: the second, bank 0 0x7000 4060 B, bank 0 0x7FEC 4 B, bank 1 0x8000
+     6777 B (10.8 KB, 4 blocks). The first loads too, every check right, and the chip
+     searches GPS on it, but asserts at its first GLONASS search (19.0 below, `ESW_ACQ_FC`);
+     on the second it doesn't. `tools/gps_patch.py` writes the second out of `gpsd`.
      - Bank (0x22b54c), at the start and when it changes: `FE 00 FD 61 16 bank 00 00 00 FC`,
        then `FF 00 FD 1F 94 FC`, answered `cmd 1F sub 94`, `b0` the bank.
      - Each segment in blocks of 0x1000 (one 4 bytes short if under 4 would be left). A block
@@ -62,8 +65,8 @@ this crate has only the first step.
    - `Bri_GetOutOfLegacy` (0x22aed8): `FE 00 FD 00 00 55 AA 00 FF FC`. No ESW image is loaded
      for this chip ("using ROM").
 
-   On the phone (`gps_test`): flow control answered, version 0x30020005, the patch in 13
-   blocks, every check right the first time, 697 ms; 30 ms after `GetOutOfLegacy` the chip
+   On the phone (`gps_test`): flow control answered, version 0x30020005, the patch in 4
+   blocks, every check right the first time, 164 ms (the first patch: 13 blocks, 697 ms); 30 ms after `GetOutOfLegacy` the chip
    sends its first frame (below), CRC right: seq 0, flags 0, payload
    `07 10 02 01 72 06 30 02 00 05` (the version at its end, big-endian).
 2. **INIT_STAGE A** (`esw_wait4version`, 0x22af7c): the patched firmware sends its version
@@ -83,12 +86,14 @@ After the BRI, everything is in frames (receive: 0x2b6030; send: 0x2b6510, 0x2b6
 
     E0 00 | seq | flags | fields | payload | crc | E0 01
 
-- Escapes inside: `E0 02` for 0xE0, `E0 03` for the XON character, `E0 04` for XOFF. A bare
-  XON or XOFF is flow control, not data. `E0 00` anywhere starts a new frame.
+- Escapes inside: `E0 02` for 0xE0, `E0 03` for the XON character (0x11), `E0 04` for XOFF
+  (0x13). Both ends always escape them; a packet with a bare 0x11 or 0x13 in it is dropped by
+  the chip (no ack). `E0 00` anywhere starts a new frame.
 - `seq`: the sender's sequence number, one more each packet; a gap is "Message Lost".
 - `flags`, each bit a one-byte field after it, in this order: bit 0 reliable (its field the
-  reliable sequence number, counted apart: the other end acks it), bit 1 the reliable
-  sequence number acknowledged (the chip sends an empty packet with only this for each), bit 2 the last valid reliable sequence number (the other end
+  reliable number, counted apart from `seq`: the other end acks it), bit 1 an ack: its field
+  the acked packet's **`seq`**, not its reliable number (either end; the chip sends an empty
+  packet with only this, or sets it on its next one), bit 2 the last valid reliable number (the other end
   saw a wrong one), bit 3 messages the chip lost, bit 4 garbage bytes the chip saw.
 - `crc`: CRC-8, polynomial 0x4D, MSB first, initial 0 (table at 0x360b40; 0x20ed4c), over
   `seq` to the end of the payload as sent unescaped, sent with its nibbles swapped.
@@ -100,6 +105,45 @@ After the BRI, everything is in frames (receive: 0x2b6030; send: 0x2b6510, 0x2b6
   The chip's first packet is class 16 method 2 (the version: IFC 'r', radio, ASIC). Classes
   seen from the host 0 to 6 (6: requests; 4: the biggest, configuration and tables), from
   the chip 16 to 20 (17.6 and 18.0 the most, per-channel reports by their look).
+
+## RPCs known so far (`drivers::gps::link`, `search`)
+
+Chip to host:
+
+- 16.0, once a second (and at some events): the chip's clock, its milliseconds at
+  `args[2..6]` big-endian.
+- 16.2: the version (above). 16.3 (26 bytes): the RTC capture / NvRAM record read, which the
+  host writes back by 0.9 in its start-up (`gpsd` a fresh one: a record's first byte is not
+  a simple checksum; zeros after the first two bytes do too).
+- 17.6: per band, once a second.
+- 18.0, a search's event: `01 slot sv time(u16 BE) state strategy`; state 0x5D or 0x35 started,
+  0x80 ended finding nothing, 0x90 ended (else).
+- 18.1: slots done: `01 08 count slots...`.
+- 19.0: an assert in the chip's firmware (`gpsd`'s decoder, 0x2114xx): `02 file 00`, then four
+  u16 BE, the first the line by its look. `file` a letter, `gpsd`'s names for them 'A'
+  `ESW_GCM_FC` to 'l' `LM_ONLY_UTILS_FC` ('F' `ESW_ACQ_FC`: acquisition). After it the chip
+  acks packets but sends no clock or search events. (`search::ChipAssert`.)
+
+Host to chip:
+
+- 6.0, search: `slot sv system delay(u16 BE) strategy 1F 01 band 00`. `sv` the GPS PRN, or a
+  GLONASS frequency channel k (-7..6) as 0x3B + k; `system` 00 GPS, 04 GLONASS; `delay` the
+  GPS PRN's G2 delay in chips (IS-GPS-200's table), GLONASS k as i16; strategy GPS 06 then
+  07, GLONASS 1C then 1D; band 00 GPS, 01 GLONASS. Ten slots (0-9).
+- 6.5 `slot`: free a slot once its search is done (18.1).
+- 0.13: stop. 0.9: the NvRAM record (above). 4.10 x6: once a second (`gpsd`'s periodic
+  configuration; the first all-4.10 payload of its start-up).
+
+## Our own start-up and search (`gps_test` key `a`)
+
+`gpsd`'s host packets up to its first search (20 packets, 260 RPCs, the same every run but
+0.9) are replayed: `tools/gps_startup.py` takes them out of a bridge log into the ignored
+`firmware/gps/startup.bin` (with the periodic 4.10 payload). 0.9 gets the chip's 16.3 index
+and count, the rest zeros. Then a cold search in `gpsd`'s order (GPS and GLONASS
+interleaved), each second's batch: the done slots freed, refilled, the 4.10s.
+
+On the phone (2026-12-09, indoors): the start-up in 110 ms, every packet acked first time; a
+30 s search, 59 searches started and ended, none found (indoors), no assert, nothing resent.
 
 ## Watching `gpsd` (`tools/gps_qemu.sh`, `gps_bridge.py`, `gps_log.py`)
 

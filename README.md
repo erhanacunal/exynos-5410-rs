@@ -89,7 +89,9 @@ cite its files.
     baud from the crystal as `gps.xml` has it), its power pin `GPS_PWR_EN` (GPX1(0)) and
     `GPS_HOST_WAKE` (GPX0(6), EINT6); `gps::bri`: the boot ROM (autobaud, flow control,
     version, the ROM patch checked block by block, out of the ROM); `gps::frame`: the packets
-    after it (framing, escapes, CRC-8); the protocol as far as known: [docs/gps.md](docs/gps.md);
+    after it (framing, escapes, CRC-8); `gps::link`: RPCs in packets, reliable packets acked
+    and resent; `gps::search`: satellite searches (GPS PRNs, GLONASS channels), their events,
+    the chip's asserts; the protocol as far as known: [docs/gps.md](docs/gps.md);
     `drivers::uart` sets up a UART of its own (clock, 8N1, baud, flow control, loopback)
   - `drivers::max17048`: the fuel gauge on its bit-banged bus (voltage, state of charge)
   - `drivers::mmc`, `gpt`, `crc32`: the eMMC through DW MMC channel 0 as SBOOT leaves it (reads
@@ -123,7 +125,9 @@ cite its files.
   pattern, the strength in steps
 - `gps_test/`: UART1 tested on itself (loopback) at each baud rate, the GPS powered and
   started as `gpsd` does (boot ROM, version, ROM patch from `firmware/gps/`, written by
-  `tools/gps_patch.py` from the stock `gpsd`), the packets after it decoded; listened to: what it sends in hex and ASCII, receive errors, CTS, `HOST_WAKE`; keys power,
+  `tools/gps_patch.py` from the stock `gpsd`), the packets after it decoded; `gpsd`'s start-up
+  replayed (`tools/gps_startup.py`) and a cold search of every satellite run by our own code;
+  a bridge for the stock `gpsd` under qemu (key `B`); listened to: what it sends in hex and ASCII, receive errors, CTS, `HOST_WAKE`; keys power,
   restart, baud, flow control
 - `battery_test/`: reads the fuel gauge and the charger every 5 s, writing nothing
 - `thermal_test/`: the temperature sensors, the A15 clock and voltage as SBOOT left them, the
@@ -533,13 +537,17 @@ from the firmware's log after the restart):
   `FF 00 FD 00 00 FC`), it answers at 921600 in 23 us: `FE 00 FD 00 00 05 00 02 30 FC`,
   hardware version 0x30020005, one `gpsd` supports.
 - The whole boot ROM stage as `gpsd` does it: flow control (echoed), the version, the ROM
-  patch (46400 bytes out of `gpsd`, `tools/gps_patch.py`, in 13 blocks: every sum and CRC the
-  chip returns right the first time, 697 ms), out of the ROM. 30 ms later the patched firmware
+  patch (10841 bytes out of `gpsd`, `tools/gps_patch.py`, in 4 blocks: every sum and CRC the
+  chip returns right the first time, 164 ms), out of the ROM. 30 ms later the patched firmware
   sends its first packet, framed, CRC right: `07 10 02 01 72 06 30 02 00 05`.
 - The stock `gpsd` run on a PC under qemu-arm drives the chip through `gps_test`'s bridge
   (`tools/gps_qemu.sh`, `gps_bridge.py`): the whole start-up and a fix attempt, every byte
-  logged and decoded (`gps_log.py`): the protocol's packets and RPCs to read. The protocol as
-  far as known: [docs/gps.md](docs/gps.md).
+  logged and decoded (`gps_log.py`): the protocol's packets and RPCs to read.
+- Our own code does what `gpsd` does up to a search: its start-up replayed in 110 ms, every
+  packet acked, then 30 s of searches over every GPS PRN and GLONASS channel, 10 slots (59
+  searches indoors, none found, no assert). A first try with the patch table's first patch
+  (46 KB) made the chip assert at its first GLONASS search (19.0, `ESW_ACQ_FC`); `gpsd` sends
+  this chip the second (10.8 KB). The protocol as far as known: [docs/gps.md](docs/gps.md).
 
 `battery_test`:
 

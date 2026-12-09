@@ -6,7 +6,8 @@
 //! ```
 //!
 //! Inside a frame `E0 02` stands for 0xE0, `E0 03` and `E0 04` for the XON and XOFF characters
-//! (none here: software flow control is not programmed, so neither is special). `E0 00` starts
+//! (0x11, 0x13): both ends escape them even with hardware flow control, and the chip drops a
+//! packet with them bare (it never acknowledges it). `E0 00` starts
 //! a frame anywhere. `crc` is [`crc8`] of `seq` to the end of the payload, its nibbles swapped.
 
 /// The escape byte.
@@ -17,12 +18,21 @@ pub const START: u8 = 0x00;
 pub const END: u8 = 0x01;
 /// After [`ESCAPE`]: the byte 0xE0.
 pub const LITERAL_ESCAPE: u8 = 0x02;
+/// After [`ESCAPE`]: the XON character, 0x11.
+pub const LITERAL_XON: u8 = 0x03;
+/// After [`ESCAPE`]: the XOFF character, 0x13.
+pub const LITERAL_XOFF: u8 = 0x04;
+/// XON and XOFF.
+pub const XON: u8 = 0x11;
+/// See [`XON`].
+pub const XOFF: u8 = 0x13;
 /// The longest frame content (`seq` to `crc`) `gpsd` takes.
 pub const MAX: usize = 4096;
 
-/// `flags` bit: a byte follows whose meaning is not known.
-pub const FLAG_UNKNOWN: u8 = 1 << 0;
-/// `flags` bit: the sequence number acknowledged follows.
+/// `flags` bit: a reliable packet; its reliable number follows (counted apart from the
+/// sequence numbers), which the other end acknowledges.
+pub const FLAG_RELIABLE: u8 = 1 << 0;
+/// `flags` bit: the sequence number acknowledged follows (of any packet, reliable or not).
 pub const FLAG_ACK: u8 = 1 << 1;
 /// `flags` bit: the last valid reliable sequence number follows (a wrong one was seen).
 pub const FLAG_WRONG_RELIABLE: u8 = 1 << 2;
@@ -120,9 +130,13 @@ impl Decoder {
                     self.state = State::Outside;
                     return Some(self.finish());
                 }
-                LITERAL_ESCAPE => {
+                LITERAL_ESCAPE | LITERAL_XON | LITERAL_XOFF => {
                     self.state = State::Inside;
-                    return self.keep(ESCAPE);
+                    return self.keep(match byte {
+                        LITERAL_ESCAPE => ESCAPE,
+                        LITERAL_XON => XON,
+                        _ => XOFF,
+                    });
                 }
                 START => {
                     self.state = State::Inside;
@@ -158,7 +172,7 @@ impl Decoder {
 }
 
 /// A packet's header: its sequence number, flags and the fields they announce, in the order of
-/// [`FLAG_UNKNOWN`]..[`FLAG_GARBAGE`]; the payload after them.
+/// [`FLAG_RELIABLE`]..[`FLAG_GARBAGE`]; the payload after them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header<'a> {
     /// The sender's sequence number.
@@ -205,9 +219,15 @@ pub fn encode(content: &[u8], out: &mut [u8]) -> Option<usize> {
     put(START, out)?;
     let crc = crc8(0, content).rotate_left(4);
     for &byte in content.iter().chain(core::iter::once(&crc)) {
-        if byte == ESCAPE {
+        let literal = match byte {
+            ESCAPE => Some(LITERAL_ESCAPE),
+            XON => Some(LITERAL_XON),
+            XOFF => Some(LITERAL_XOFF),
+            _ => None,
+        };
+        if let Some(literal) = literal {
             put(ESCAPE, out)?;
-            put(LITERAL_ESCAPE, out)?;
+            put(literal, out)?;
         } else {
             put(byte, out)?;
         }

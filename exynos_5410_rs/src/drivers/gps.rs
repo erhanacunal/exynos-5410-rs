@@ -21,6 +21,8 @@
 
 pub mod bri;
 pub mod frame;
+pub mod link;
+pub mod search;
 
 use crate::drivers::eint::{Eint, Trigger};
 use crate::drivers::gpio::{GPA0, GPX0, GPX1, Pin, Pull};

@@ -20,6 +20,8 @@
 
 use exynos_5410_rs::drivers::gps::bri::{self, Patch};
 use exynos_5410_rs::drivers::gps::frame::{self, Found, Header};
+use exynos_5410_rs::drivers::gps::link::{self, Link};
+use exynos_5410_rs::drivers::gps::search::{self, Event, Satellite};
 use exynos_5410_rs::drivers::gps::{self, Gps};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
@@ -30,6 +32,10 @@ exynos_5410_rs::entry!(main);
 
 /// The ROM patch, from `firmware/gps/` (empty if it was not there).
 static PATCH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/patch.bin"));
+/// gpsd's start-up (`tools/gps_startup.py`), empty if there was none at the build.
+static STARTUP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/startup.bin"));
+/// How long [`session`] searches.
+const SEARCH_MS: u64 = 30_000;
 /// Packets printed after the ROM.
 const PACKETS: usize = 12;
 
@@ -190,8 +196,277 @@ fn start_up(gps: &Gps, ms: u64) {
         }
     }
     gps.bri_leave();
-    println!("out of the boot ROM; frames for {} ms:", ms);
-    frames(gps, ms);
+    if STARTUP.is_empty() {
+        println!("out of the boot ROM; frames for {} ms (no start-up: tools/gps_startup.py):", ms);
+        frames(gps, ms);
+    } else {
+        session(gps, SEARCH_MS);
+    }
+}
+
+/// What the chip has said in a [`session`], and what the session prints of it.
+#[derive(Default)]
+struct Seen {
+    version: bool,
+    capture: Option<[u8; 26]>,
+    clock_ms: u32,
+    /// A second's batch has come (16.0): time to free and fill slots.
+    tick: bool,
+    done: [u8; 32],
+    done_count: usize,
+    started: u32,
+    ended: u32,
+    /// Ends whose state wasn't "nothing found".
+    other_ends: u32,
+    other: u32,
+    /// The chip reported an assert (19.0): the trace is printed.
+    asserted: bool,
+    trace: Trace,
+}
+
+/// The RPCs both ways with their times, kept for printing after a [`session`].
+struct Trace {
+    begin: u64,
+    count: usize,
+    entries: [(u32, u8, u8, u8, u16, [u8; 10]); TRACE],
+}
+
+const TRACE: usize = 300;
+
+impl Default for Trace {
+    fn default() -> Self {
+        Self { begin: Mct::new().micros(), count: 0, entries: [(0, 0, 0, 0, 0, [0; 10]); TRACE] }
+    }
+}
+
+impl Trace {
+    /// `way`: b'>' sent, b'<' received.
+    fn note(&mut self, way: u8, payload: &[u8]) {
+        let ms = ((Mct::new().micros() - self.begin) / 1000) as u32;
+        for rpc in link::rpcs(payload) {
+            if self.count < TRACE {
+                let mut first = [0u8; 10];
+                let n = rpc.args.len().min(10);
+                first[..n].copy_from_slice(&rpc.args[..n]);
+                self.entries[self.count] = (ms, way, rpc.class, rpc.method, rpc.args.len() as u16, first);
+                self.count += 1;
+            }
+        }
+    }
+
+    fn print(&self) {
+        for &(ms, way, class, method, length, first) in &self.entries[..self.count] {
+            let n = (length as usize).min(10);
+            println!("  {:6} {} {}.{} ({}) {:02x?}", ms, way as char, class, method, length, &first[..n]);
+        }
+    }
+}
+
+impl Seen {
+    fn take(&mut self, header: &Header) {
+        self.trace.note(b'<', header.payload);
+        for rpc in link::rpcs(header.payload) {
+            let key = (rpc.class, rpc.method);
+            if key == search::rpc::VERSION {
+                self.version = true;
+            } else if key == search::rpc::CAPTURE && rpc.args.len() == 26 && rpc.args[0] == 0 {
+                self.capture = rpc.args.try_into().ok();
+            } else if key == search::rpc::CLOCK && rpc.args.len() >= 6 {
+                self.clock_ms = u32::from_be_bytes([rpc.args[2], rpc.args[3], rpc.args[4], rpc.args[5]]);
+                self.tick = true;
+            } else if let Some(event) = Event::parse(&rpc) {
+                if event.started() {
+                    self.started += 1;
+                } else {
+                    self.ended += 1;
+                    if event.state != 0x80 {
+                        self.other_ends += 1;
+                        println!("  search end {:?} state {:#04x}", Satellite::from_id(event.satellite), event.state);
+                    }
+                }
+            } else if let Some(failed) = search::ChipAssert::parse(&rpc) {
+                self.asserted = true;
+                println!("  chip assert: {:?}", failed);
+            } else if let Some(slots) = search::done_slots(&rpc) {
+                for &slot in slots {
+                    if self.done_count < self.done.len() {
+                        self.done[self.done_count] = slot;
+                        self.done_count += 1;
+                    }
+                }
+            } else if !matches!(key, search::rpc::BAND | (16, 1) | (16, 3) | (20, 0) | (20, 1) | (20, 5)) {
+                self.other += 1;
+                if self.other <= 40 {
+                    let shown = rpc.args.len().min(24);
+                    println!("  {}.{} ({}): {:02x?}", rpc.class, rpc.method, rpc.args.len(), &rpc.args[..shown]);
+                }
+            }
+        }
+    }
+}
+
+/// The start-up packets of [`STARTUP`]: (reliable, payload), and the once-a-second payload.
+/// `gpsd`'s start-up packets (reliable, bytes) and its periodic payload.
+#[allow(clippy::type_complexity)]
+fn startup_packets() -> Option<(impl Iterator<Item = (bool, &'static [u8])>, &'static [u8])> {
+    let rest = STARTUP.strip_prefix(b"GPSSTART")?;
+    let count = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?);
+    let mut at = 4;
+    let mut packets = [(false, &[][..]); 64];
+    for packet in packets.iter_mut().take(count as usize) {
+        let flags = *rest.get(at)?;
+        let n = u16::from_le_bytes(rest.get(at + 1..at + 3)?.try_into().ok()?) as usize;
+        *packet = (flags & 1 != 0, rest.get(at + 3..at + 3 + n)?);
+        at += 3 + n;
+    }
+    let n = u16::from_le_bytes(rest.get(at..at + 2)?.try_into().ok()?) as usize;
+    let periodic = rest.get(at + 2..at + 2 + n)?;
+    Some((packets.into_iter().take(count as usize), periodic))
+}
+
+/// After the boot ROM, as gpsd: its start-up (the chip's RTC capture sent back in 0.9), then a
+/// cold search of every GPS PRN and GLONASS channel for `ms`, slots freed and filled each
+/// second; prints each second's counts and what isn't known.
+fn session(gps: &Gps, ms: u64) {
+    let mct = Mct::new();
+    let mut link = Link::new();
+    let mut seen = Seen::default();
+    let Some((packets, periodic)) = startup_packets() else {
+        println!("startup.bin doesn't parse");
+        return;
+    };
+    let begin = mct.micros();
+    while !seen.version && mct.micros() - begin < 1_000_000 {
+        link.poll(gps, &mut |h| seen.take(h));
+    }
+    println!("out of the boot ROM: version packet {}", if seen.version { "in" } else { "MISSING" });
+
+    // The start-up.
+    let mut buffer = [0u8; link::PAYLOAD_MAX];
+    for (index, (reliable, payload)) in packets.enumerate() {
+        let buffer = &mut buffer[..payload.len()];
+        buffer.copy_from_slice(payload);
+        // Where 0.9 is, the chip's capture goes.
+        let mut at = 0;
+        let mut echo = None;
+        for rpc in link::rpcs(payload) {
+            if (rpc.class, rpc.method) == search::rpc::RTC_ECHO && rpc.args.len() == 26 {
+                echo = Some(at + 3);
+            }
+            at += 3 + rpc.args.len();
+        }
+        if let Some(at) = echo {
+            let wait = mct.micros();
+            while seen.capture.is_none() && mct.micros() - wait < 1_000_000 {
+                link.poll(gps, &mut |h| seen.take(h));
+            }
+            let Some(capture) = seen.capture else {
+                println!("start-up: no RTC capture (16.3) from the chip to send back");
+                return;
+            };
+            // 0.9 writes the chip's NvRAM record, which 16.3 read: gpsd writes a fresh one (the
+            // RTC's time now, by a formula not known); here none, as a chip never used: index
+            // and count as read, the words zero.
+            buffer[at..at + 2].copy_from_slice(&capture[..2]);
+            buffer[at + 2..at + 26].fill(0);
+        }
+        seen.trace.note(b'>', buffer);
+        let sent = if reliable { link.send_reliable(gps, buffer, &mut |h| seen.take(h)) } else { link.send(gps, buffer) };
+        if let Err(error) = sent {
+            println!("start-up: packet {}: {:?}", index, error);
+            return;
+        }
+    }
+    println!(
+        "start-up sent in {} ms ({} resent); searching for {} s",
+        (mct.micros() - begin) / 1000,
+        link.counts.resent,
+        ms / 1000
+    );
+
+    // The search: every GPS PRN and GLONASS channel in gpsd's order (GPS and GLONASS
+    // interleaved, GPS by its plan), the first pass's strategy, then the next's.
+    const SLOTS: u8 = 10;
+    const GPSD_ORDER: [u8; 46] = [
+        0x0a, 0x16, 0x34, 0x1e, 0x1f, 0x35, 0x1d, 0x36, 0x11, 0x37, 0x0f, 0x38, 0x17, 0x39, 0x19, 0x3a, 0x1c, 0x3b,
+        0x15, 0x3c, 0x04, 0x3d, 0x14, 0x3e, 0x12, 0x3f, 0x08, 0x40, 0x18, 0x41, 0x13, 0x03, 0x1a, 0x0e, 0x0c, 0x10,
+        0x02, 0x01, 0x20, 0x05, 0x07, 0x1b, 0x0d, 0x06, 0x0b, 0x09,
+    ];
+    let order = |n: usize| -> (Satellite, u8) {
+        let id = GPSD_ORDER[n % GPSD_ORDER.len()];
+        let pass = (n >= GPSD_ORDER.len()) as usize;
+        match Satellite::from_id(id) {
+            Some(Satellite::Glonass(k)) => (Satellite::Glonass(k), search::STRATEGY_GLONASS[pass]),
+            _ => (Satellite::Gps(id), search::STRATEGY_GPS[pass]),
+        }
+    };
+    let mut next = 0usize;
+    let mut fill = [0u8; SLOTS as usize];
+    for (slot, entry) in fill.iter_mut().enumerate() {
+        *entry = slot as u8;
+    }
+    let mut to_fill = SLOTS as usize;
+    let start = mct.micros();
+    let mut seconds = 0;
+    seen.tick = false;
+    while mct.micros() - start < ms * 1000 {
+        link.poll(gps, &mut |h| seen.take(h));
+        // As gpsd: the first search right after the start-up, then each second.
+        if !seen.tick && seconds > 0 {
+            continue;
+        }
+        seen.tick = false;
+        seconds += 1;
+        // Free what is done, fill as many slots.
+        let mut payload = [0u8; link::PAYLOAD_MAX];
+        let mut n = 0;
+        for &slot in &seen.done[..seen.done_count] {
+            n += link::put_rpc(&mut payload, n, search::rpc::FREE.0, search::rpc::FREE.1, &search::free(slot)).unwrap_or(0);
+            if to_fill < fill.len() {
+                fill[to_fill] = slot;
+                to_fill += 1;
+            }
+        }
+        seen.done_count = 0;
+        seen.trace.note(b'>', &payload[..n]);
+        if n > 0 && link.send_reliable(gps, &payload[..n], &mut |h| seen.take(h)).is_err() {
+            println!("free: no ack");
+        }
+        n = 0;
+        for &slot in &fill[..to_fill] {
+            let (satellite, strategy) = order(next);
+            next += 1;
+            if let Some(args) = search::search(slot, satellite, strategy) {
+                n += link::put_rpc(&mut payload, n, search::rpc::SEARCH.0, search::rpc::SEARCH.1, &args).unwrap_or(0);
+            }
+        }
+        to_fill = 0;
+        seen.trace.note(b'>', &payload[..n]);
+        if n > 0 && link.send_reliable(gps, &payload[..n], &mut |h| seen.take(h)).is_err() {
+            println!("search: no ack");
+        }
+        seen.trace.note(b'>', periodic);
+        let _ = link.send(gps, periodic);
+        println!(
+            "{:3} s: chip {} ms, searches started {} ended {} (other ends {}), next {:?}, other RPCs {}, link {:?}",
+            seconds,
+            seen.clock_ms,
+            seen.started,
+            seen.ended,
+            seen.other_ends,
+            order(next).0,
+            seen.other,
+            link.counts
+        );
+    }
+    let mut payload = [0u8; 8];
+    let n = link::put_rpc(&mut payload, 0, search::rpc::STOP.0, search::rpc::STOP.1, &[]).unwrap_or(0);
+    let stopped = link.send_reliable(gps, &payload[..n], &mut |h| seen.take(h));
+    println!("stop: {:?}; link {:?}, errors {:#x}", stopped, link.counts, gps.take_errors());
+    if seen.asserted {
+        println!("trace (ms, way, class.method (length), arguments):");
+        seen.trace.print();
+    }
 }
 
 /// Decodes frames for `ms`; prints the first [`PACKETS`] and counts.

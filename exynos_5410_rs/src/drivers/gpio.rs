@@ -21,6 +21,9 @@ pub const GPX2: Bank = Bank::at(soc::GPX0_BASE + 0x40);
 /// See [`GPX0`].
 pub const GPX3: Bank = Bank::at(soc::GPX0_BASE + 0x60);
 
+/// GPA0, the first bank of the "right top" block: UART1 on pins 4-7 (RXD, TXD, CTS, RTS,
+/// function 2), the GPS chip's line (`gpio-exynos5410-3g-rev00.h:20-27`).
+pub const GPA0: Bank = Bank::at(soc::GPIO_RT_BASE);
 /// GPA2, in the "right top" block at +0x40: HS-I2C1's SDA and SCL on pins 2 and 3, the PMIC's
 /// bus (`GPIO_AP_PMIC_SDA`/`SCL`, `mach-exynos/include/mach/gpio-exynos5410-3g-rev00.h:35`;
 /// function 3, `mach-exynos/setup-hs-i2c1.c`). Bank offsets: the order of

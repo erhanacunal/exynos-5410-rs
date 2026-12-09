@@ -85,6 +85,10 @@ cite its files.
     back) with their LEDs
   - `drivers::{pwm, max77803, vibrator}`: the PWM timers, the MAX77803 (charger, MUIC, haptic)
     on its bit-banged bus, and the vibration motor (haptic driver, PWM timer 0, LDO14)
+  - `drivers::gps`: the GPS, a Broadcom BCM47521 on UART1 (GPA0(4-7), flow control, 921600
+    baud from the crystal as `gps.xml` has it), its power pin `GPS_PWR_EN` (GPX1(0)) and
+    `GPS_HOST_WAKE` (GPX0(6), EINT6): the line only, the chip's protocol is Broadcom's own;
+    `drivers::uart` sets up a UART of its own (clock, 8N1, baud, flow control, loopback)
   - `drivers::max17048`: the fuel gauge on its bit-banged bus (voltage, state of charge)
   - `drivers::mmc`, `gpt`, `crc32`: the eMMC through DW MMC channel 0 as SBOOT leaves it (reads
     polled or by the IDMAC; writes only through a `PartitionWriter`, USERDATA alone), the GUID
@@ -115,6 +119,9 @@ cite its files.
   the display off and on, change the brush; a finger or key going down buzzes the motor
 - `vibe_test/`: sets the vibration motor up and buzzes it from the console: short, long, a
   pattern, the strength in steps
+- `gps_test/`: UART1 tested on itself (loopback) at each baud rate, the GPS powered and
+  listened to: what it sends in hex and ASCII, receive errors, CTS, `HOST_WAKE`; keys power,
+  restart, baud, flow control
 - `battery_test/`: reads the fuel gauge and the charger every 5 s, writing nothing
 - `thermal_test/`: the temperature sensors, the A15 clock and voltage as SBOOT left them, the
   ASV fuses, a sweep of every allowed rate measured by the cycle counter at SBOOT's voltage and
@@ -508,6 +515,18 @@ from the firmware's log after the restart):
 - The motor runs, short, long and in a pattern, and the strength steps are felt from weak at
   10 to strong at 100, from the console and from the volume keys (home buzzes). Switching it on and off takes about 4.9 ms together, nearly all on the
   100 kHz bit-banged bus.
+
+`gps_test`:
+
+- SBOOT leaves UART1's pins on the UART's function (2) with pull-downs, its line unset
+  (`ULCON` 0, `UCON` 0x3000, `UBRDIV` 0), its clock from source 9 (`mout_cpll`) divided by
+  10; `GPS_PWR_EN` and `GPS_HOST_WAKE` inputs, low: the chip in standby.
+- UART1 from the crystal (24 MHz) passes its loopback test at 115200 to 1500000 baud, 921600
+  giving 923077 (+0.16 %).
+- Powered (`GPS_PWR_EN` high, 250 ms), the chip sends nothing for 3 s at any of 115200 to
+  1500000 baud: no byte, no receive error, `HOST_WAKE` low throughout. CTS reads active with the
+  chip off and on. As expected of a Broadcom GNSS chip: it waits for the host's protocol
+  (`glgps`'s), which is not done.
 
 `battery_test`:
 

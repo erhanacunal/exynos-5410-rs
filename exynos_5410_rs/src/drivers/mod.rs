@@ -12,6 +12,7 @@ pub mod fimd;
 pub mod g2d;
 pub mod gic;
 pub mod gpio;
+pub mod gps;
 pub mod gpu;
 pub mod hsi2c;
 pub mod i2c;

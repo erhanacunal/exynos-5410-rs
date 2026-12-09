@@ -1,6 +1,8 @@
 //! Driver for the Samsung UART, polled.
 //!
 //! The console's clocks, pins, line settings and baud rate are inherited from the bootloader.
+//! Another UART is set up here ([`Uart::clock_from_crystal`], [`Uart::configure`]): 8N1, the
+//! FIFOs on, the baud rate from the crystal, hardware flow control if asked for.
 //! The FIFO may be on or off: each status check follows the current `UFCON` setting.
 //!
 //! Register offsets and bits are those of the vendor kernel's
@@ -14,9 +16,13 @@ use crate::{mmio, soc};
 const ULCON: usize = 0x00;
 const UCON: usize = 0x04;
 const UFCON: usize = 0x08;
+/// `S3C2410_UMCON`: auto flow control, the RTS line.
+const UMCON: usize = 0x0C;
 const UTRSTAT: usize = 0x10;
 const UERSTAT: usize = 0x14;
 const UFSTAT: usize = 0x18;
+/// `S3C2410_UMSTAT`: the CTS line.
+const UMSTAT: usize = 0x1C;
 /// Byte access, as `samsung.c` `wr_regb` does.
 const UTXH: usize = 0x20;
 /// Byte access, as `samsung.c` `rd_regb` does.
@@ -31,6 +37,32 @@ const UINTM: usize = 0x38;
 
 /// `S3C2410_UFCON_FIFOMODE`.
 const UFCON_FIFO_ENABLE: u32 = 1 << 0;
+/// `S3C2410_UFCON_RESETRX` | `RESETTX`: empty both FIFOs (the bits clear themselves).
+const UFCON_RESET_BOTH: u32 = 3 << 1;
+/// `S5PV210_UFCON_RXTRIG4` | `TXTRIG4`, the board's `SMDK5410_UFCON_DEFAULT`.
+const UFCON_TRIGGERS_4: u32 = (1 << 4) | (1 << 8);
+/// `S3C2410_LCON_CS8`, no parity, one stop bit.
+const ULCON_8N1: u32 = 3;
+/// `UCON`: the transmitter's output fed back to the receiver, `S3C2443_UCON_LOOPBACK`.
+const UCON_LOOPBACK: u32 = 1 << 5;
+/// `S3C2410_UMCOM_AFC`: RTS and CTS run by the hardware.
+const UMCON_AFC: u32 = 1 << 4;
+/// `UMCON[7:5]`, the receive FIFO level at which RTS goes inactive under auto flow control:
+/// 0 is the FIFO's size less one, each step down an eighth less (`S3C2412_UMCON_AFC_63`..`_8`
+/// for a 64-byte FIFO).
+const UMCON_RTS_TRIGGER_SHIFT: u32 = 5;
+/// `S3C2410_UMSTAT_CTS`: CTS is active.
+const UMSTAT_CTS: u32 = 1 << 0;
+
+/// `CLKSRC_PERIC0` (CMU + 0x10250): UART n's source in bits `4n..4n+3`, 0 the crystal
+/// (`clock-exynos5410.c` `exynos5_clksrcs`, `exynos5_clkset_group_list[0]`).
+const CLKSRC_PERIC0: usize = soc::CMU_BASE + 0x1_0250;
+/// `CLKSRC_MASK_PERIC0` (+0x10350): bit `4n` lets UART n's source through.
+const CLKSRC_MASK_PERIC0: usize = soc::CMU_BASE + 0x1_0350;
+/// `CLKDIV_PERIC0` (+0x10558): UART n's divider less one in bits `4n..4n+3`.
+const CLKDIV_PERIC0: usize = soc::CMU_BASE + 0x1_0558;
+/// `CLKGATE_IP_PERIC` (+0x10950): bit n, UART n's bus clock (`exynos5_init_clocks`, "uart").
+const CLKGATE_IP_PERIC: usize = soc::CMU_BASE + 0x1_0950;
 /// `S3C2410_UTRSTAT_RXDR`.
 const UTRSTAT_RX_READY: u32 = 1 << 0;
 /// `S3C2410_UTRSTAT_TXFE`.
@@ -97,6 +129,21 @@ impl UartId {
             _ => None,
         }
     }
+}
+
+/// The divisors for `baud` from a `clock_hz` serial clock, as the kernel works them out
+/// (`samsung.c` `s3c24xx_serial_getclk`, `set_termios`: the clock over the baud rate in
+/// sixteenths of a bit, `UBRDIV` its whole bits less one, `UFRACVAL` the sixteenths), and the
+/// rate they give. `None` if the clock is too slow for it.
+pub const fn divisors(clock_hz: u32, baud: u32) -> Option<(u32, u32, u32)> {
+    if baud == 0 {
+        return None;
+    }
+    let sixteenths = (clock_hz + baud / 2) / baud;
+    if sixteenths < 16 {
+        return None;
+    }
+    Some((sixteenths / 16 - 1, sixteenths % 16, clock_hz / sixteenths))
 }
 
 /// Raw line configuration registers, as left behind by the bootloader.
@@ -258,6 +305,107 @@ impl Uart {
     /// 3 break. Reading clears them.
     pub fn take_errors(&self) -> u32 {
         mmio::read(self.reg(UERSTAT)) & 0xF
+    }
+
+    /// Clocks this UART from the crystal, [`soc::FIN_HZ`], undivided, and opens its bus clock's
+    /// gate; returns the serial clock's rate. Not for the console's UART, whose clock the
+    /// bootloader set and whose divisors match it.
+    pub fn clock_from_crystal(&self) -> u32 {
+        let n = self.id as u32;
+        mmio::modify(CLKSRC_PERIC0, 0xF << (4 * n), 0);
+        mmio::modify(CLKDIV_PERIC0, 0xF << (4 * n), 0);
+        mmio::modify(CLKSRC_MASK_PERIC0, 0, 1 << (4 * n));
+        mmio::modify(CLKGATE_IP_PERIC, 0, 1 << n);
+        soc::FIN_HZ
+    }
+
+    /// The serial clock's source field, divider field, source mask bit and gate bit for this
+    /// UART, as set.
+    pub fn clock_bits(&self) -> (u32, u32, bool, bool) {
+        let n = self.id as u32;
+        (
+            (mmio::read(CLKSRC_PERIC0) >> (4 * n)) & 0xF,
+            (mmio::read(CLKDIV_PERIC0) >> (4 * n)) & 0xF,
+            mmio::read(CLKSRC_MASK_PERIC0) & (1 << (4 * n)) != 0,
+            mmio::read(CLKGATE_IP_PERIC) & (1 << n) != 0,
+        )
+    }
+
+    /// Sets the line up as the board's kernel does (`universal5410_uartcfgs`, `set_termios`):
+    /// 8N1, `UCON` as its `SMDK5410_UCON_DEFAULT` with every interrupt masked (polled), the
+    /// FIFOs on and emptied, `baud` from `clock_hz`, auto flow control if
+    /// `flow_control` (RTS inactive from three quarters of the receive FIFO). Returns the
+    /// baud rate the divisors give, or `None`, changing nothing, if the clock is too slow.
+    pub fn configure(&self, clock_hz: u32, baud: u32, flow_control: bool) -> Option<u32> {
+        let (ubrdiv, ufracval, actual) = divisors(clock_hz, baud)?;
+        self.mask_interrupts();
+        mmio::write(self.reg(ULCON), ULCON_8N1);
+        mmio::write(
+            self.reg(UCON),
+            UCON_RX_IRQ_MODE | UCON_TX_IRQ_MODE | UCON_RX_TIMEOUT | UCON_RX_LEVEL | UCON_TX_LEVEL,
+        );
+        mmio::write(self.reg(UBRDIV), ubrdiv);
+        mmio::write(self.reg(UFRACVAL), ufracval);
+        mmio::write(self.reg(UFCON), UFCON_FIFO_ENABLE | UFCON_TRIGGERS_4 | UFCON_RESET_BOTH);
+        self.set_flow_control(flow_control);
+        let _ = self.take_errors();
+        Some(actual)
+    }
+
+    /// Changes the baud rate only, after the bytes queued have left; returns the rate the
+    /// divisors give, or `None`, changing nothing, if the clock is too slow.
+    pub fn set_baud(&self, clock_hz: u32, baud: u32) -> Option<u32> {
+        let (ubrdiv, ufracval, actual) = divisors(clock_hz, baud)?;
+        self.flush();
+        mmio::write(self.reg(UBRDIV), ubrdiv);
+        mmio::write(self.reg(UFRACVAL), ufracval);
+        Some(actual)
+    }
+
+    /// Hardware flow control on (RTS and CTS run by the UART, RTS inactive from level 2 of
+    /// `UMCON[7:5]`, three quarters of the receive FIFO) or off (RTS held active).
+    pub fn set_flow_control(&self, on: bool) {
+        let umcon = if on { UMCON_AFC | (2 << UMCON_RTS_TRIGGER_SHIFT) } else { 1 };
+        mmio::write(self.reg(UMCON), umcon);
+    }
+
+    /// Whether the peer's CTS is active (it will take bytes).
+    pub fn cts(&self) -> bool {
+        mmio::read(self.reg(UMSTAT)) & UMSTAT_CTS != 0
+    }
+
+    /// The transmitter fed back to the receiver inside the UART, or not: a test of the block,
+    /// its clock and divisors without the line.
+    pub fn set_loopback(&self, on: bool) {
+        mmio::modify(self.reg(UCON), UCON_LOOPBACK, if on { UCON_LOOPBACK } else { 0 });
+    }
+
+    /// Empties both FIFOs.
+    pub fn reset_fifos(&self) {
+        mmio::modify(self.reg(UFCON), 0, UFCON_RESET_BOTH);
+        while mmio::read(self.reg(UFCON)) & UFCON_RESET_BOTH != 0 {
+            core::hint::spin_loop();
+        }
+    }
+
+    /// Reads what has arrived into `buffer`, without waiting; returns how many bytes.
+    pub fn read_available(&self, buffer: &mut [u8]) -> usize {
+        let mut count = 0;
+        while count < buffer.len() {
+            match self.try_read_byte() {
+                Some(byte) => {
+                    buffer[count] = byte;
+                    count += 1;
+                }
+                None => break,
+            }
+        }
+        count
+    }
+
+    /// `UMCON` and `UMSTAT` as read.
+    pub fn modem_registers(&self) -> (u32, u32) {
+        (mmio::read(self.reg(UMCON)), mmio::read(self.reg(UMSTAT)))
     }
 
     /// Reads the line configuration inherited from the bootloader.

@@ -7,17 +7,19 @@
 //! The chip speaks Broadcom's binary protocol and may say nothing until spoken to: the dump
 //! shows whatever comes, in hex and ASCII, with counts, receive errors, CTS and `HOST_WAKE`.
 //!
-//! `a` speaks to the chip's boot ROM (BRI) as the stock `gpsd` does first
-//! (`GlMeSrdAsicinit::Bri_SendAutobaud`, `Bri_RequestHwVersion`): 16 bytes 0x80, then
-//! `FF 00 FD 00 00 FC`, sent raw, and listens 1 s.
+//! Then the start-up `gpsd` does ([`bri`]): autobaud and flow control, the hardware version, the
+//! ROM patch (`firmware/gps/47521_A0.bin`, from `tools/gps_patch.py`), out of the ROM; and the
+//! frames that come after, decoded ([`frame`]).
 //!
-//! Keys: `a` autobaud and version request, `p` power on / off, `r` restart (standby 250 ms, on 250 ms), `b` the next baud rate,
+//! Keys: `a` the start-up again, `p` power on / off, `r` restart (standby 250 ms, on 250 ms), `b` the next baud rate,
 //! `l` listen 3 s, `f` flow control on / off, `k` loopback test, `s` state, `R` restart the
 //! phone, `d` download mode. Bytes keep being counted between keys; `l` dumps them.
 
 #![no_std]
 #![no_main]
 
+use exynos_5410_rs::drivers::gps::bri::{self, Patch};
+use exynos_5410_rs::drivers::gps::frame::{self, Found, Header};
 use exynos_5410_rs::drivers::gps::{self, Gps};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
@@ -25,6 +27,11 @@ use exynos_5410_rs::drivers::uart::{Uart, UartId};
 use exynos_5410_rs::{BootArgs, console, mmu, print, println};
 
 exynos_5410_rs::entry!(main);
+
+/// The ROM patch, from `firmware/gps/` (empty if it was not there).
+static PATCH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/patch.bin"));
+/// Packets printed after the ROM.
+const PACKETS: usize = 12;
 
 /// Rates `glgps` and the chip's ROM may use; 921600 is `gps.xml`'s.
 const BAUDS: [u32; 5] = [921_600, 115_200, 230_400, 460_800, 1_500_000];
@@ -142,6 +149,103 @@ fn dump(bytes: &[u8]) {
     }
 }
 
+/// The start-up: restart, flow control, version, patch, out of the ROM, then frames for `ms`.
+fn start_up(gps: &Gps, ms: u64) {
+    let mct = Mct::new();
+    gps.restart();
+    match gps.bri_flow_control() {
+        Ok(()) => println!("boot ROM: flow control set"),
+        Err(error) => {
+            println!("boot ROM: flow control: {:x?}", error);
+            return;
+        }
+    }
+    match gps.hw_version() {
+        Ok(version) => println!(
+            "boot ROM: hardware version {:#010x}{}",
+            version,
+            if version == bri::HW_VERSION_I9500 { " (the GT-I9500's)" } else { "" }
+        ),
+        Err(error) => {
+            println!("boot ROM: version: {:x?}", error);
+            return;
+        }
+    }
+    let Some(patch) = Patch::parse(PATCH) else {
+        println!("no patch: run tools/gps_patch.py on the stock gpsd, then build again ({} bytes here)", PATCH.len());
+        return;
+    };
+    let begin = mct.micros();
+    match gps.load_patch(&patch) {
+        Ok(loaded) => println!(
+            "patch: {} bytes in {} blocks, {} sent again, {} ms",
+            loaded.bytes,
+            loaded.blocks,
+            loaded.retries,
+            (mct.micros() - begin) / 1000
+        ),
+        Err(error) => {
+            println!("patch: {:x?} after {} ms", error, (mct.micros() - begin) / 1000);
+            return;
+        }
+    }
+    gps.bri_leave();
+    println!("out of the boot ROM; frames for {} ms:", ms);
+    frames(gps, ms);
+}
+
+/// Decodes frames for `ms`; prints the first [`PACKETS`] and counts.
+fn frames(gps: &Gps, ms: u64) {
+    let mct = Mct::new();
+    // SAFETY: the one core here, the one user of BUFFER, and no reference outlives this call.
+    let raw = unsafe { &mut *core::ptr::addr_of_mut!(BUFFER) };
+    let mut decoder = frame::Decoder::new();
+    let (mut packets, mut bad, mut broken, mut total, mut kept) = (0, 0, 0, 0usize, 0usize);
+    let mut chunk = [0u8; 64];
+    let begin = mct.micros();
+    let mut first_us = None;
+    while mct.micros() - begin < ms * 1000 {
+        let n = gps.read(&mut chunk);
+        if n > 0 {
+            first_us.get_or_insert(mct.micros() - begin);
+        }
+        total += n;
+        for &byte in &chunk[..n] {
+            if kept < CAPTURE {
+                raw[kept] = byte;
+                kept += 1;
+            }
+            match decoder.push(byte) {
+                Some(Found::Packet(packet)) => {
+                    if packets < PACKETS {
+                        match Header::parse(packet) {
+                            Some(h) => {
+                                print!("  seq {:3} flags {:02x} fields {:x?} payload {}:", h.seq, h.flags, h.fields, h.payload.len());
+                                for b in h.payload.iter().take(40) {
+                                    print!(" {:02x}", b);
+                                }
+                                println!();
+                            }
+                            None => println!("  packet {:02x?}", &packet[..packet.len().min(40)]),
+                        }
+                    }
+                    packets += 1;
+                }
+                Some(Found::BadCrc(_)) => bad += 1,
+                Some(Found::Broken) => broken += 1,
+                None => {}
+            }
+        }
+    }
+    println!(
+        "{} bytes, first after {:?} us: {} packets, {} bad CRC, {} broken, {} garbage bytes, errors {:#x}",
+        total, first_us, packets, bad, broken, decoder.garbage, gps.take_errors()
+    );
+    if packets == 0 {
+        dump(&raw[..kept.min(DUMP)]);
+    }
+}
+
 fn main(_args: BootArgs) -> ! {
     let mct = Mct::new();
     mct.start();
@@ -161,16 +265,9 @@ fn main(_args: BootArgs) -> ! {
     println!("power on, {} ms", gps::POWER_DELAY_MS);
     gps.restart();
     listen(&gps, LISTEN_MS, 0);
-    match gps.hw_version(100) {
-        Some(version) => println!(
-            "boot ROM: hardware version {:#010x}{}",
-            version,
-            if version == gps::HW_VERSION_I9500 { " (the GT-I9500's)" } else { "" }
-        ),
-        None => println!("boot ROM: no hardware version"),
-    }
+    start_up(&gps, LISTEN_MS);
 
-    println!("Keys: a autobaud+version, p power, r restart, b baud, l listen, f flow control, k loopback, s state, R restart phone, d download");
+    println!("Keys: a start-up, p power, r restart, b baud, l listen, f flow control, k loopback, s state, R restart phone, d download");
     let console = console::uart();
     let mut baud_index = 0;
     let mut flow = true;
@@ -183,12 +280,7 @@ fn main(_args: BootArgs) -> ! {
         };
         match key {
             b'a' => {
-                gps.uart().reset_fifos();
-                gps.autobaud();
-                mct.delay_ms(5);
-                gps.write(&gps::BRI_HW_VERSION);
-                println!("sent autobaud and the version request at {} baud", gps.baud());
-                listen(&gps, 1000, pending);
+                start_up(&gps, LISTEN_MS);
                 pending = 0;
             }
             b'p' => {

@@ -87,8 +87,9 @@ cite its files.
     on its bit-banged bus, and the vibration motor (haptic driver, PWM timer 0, LDO14)
   - `drivers::gps`: the GPS, a Broadcom BCM47521 on UART1 (GPA0(4-7), flow control, 921600
     baud from the crystal as `gps.xml` has it), its power pin `GPS_PWR_EN` (GPX1(0)) and
-    `GPS_HOST_WAKE` (GPX0(6), EINT6), the boot ROM's autobaud and hardware version; the rest of
-    the chip's protocol, Broadcom's own, as far as known: [docs/gps.md](docs/gps.md);
+    `GPS_HOST_WAKE` (GPX0(6), EINT6); `gps::bri`: the boot ROM (autobaud, flow control,
+    version, the ROM patch checked block by block, out of the ROM); `gps::frame`: the packets
+    after it (framing, escapes, CRC-8); the protocol as far as known: [docs/gps.md](docs/gps.md);
     `drivers::uart` sets up a UART of its own (clock, 8N1, baud, flow control, loopback)
   - `drivers::max17048`: the fuel gauge on its bit-banged bus (voltage, state of charge)
   - `drivers::mmc`, `gpt`, `crc32`: the eMMC through DW MMC channel 0 as SBOOT leaves it (reads
@@ -120,8 +121,9 @@ cite its files.
   the display off and on, change the brush; a finger or key going down buzzes the motor
 - `vibe_test/`: sets the vibration motor up and buzzes it from the console: short, long, a
   pattern, the strength in steps
-- `gps_test/`: UART1 tested on itself (loopback) at each baud rate, the GPS powered, its boot
-  ROM's hardware version read, and listened to: what it sends in hex and ASCII, receive errors, CTS, `HOST_WAKE`; keys power,
+- `gps_test/`: UART1 tested on itself (loopback) at each baud rate, the GPS powered and
+  started as `gpsd` does (boot ROM, version, ROM patch from `firmware/gps/`, written by
+  `tools/gps_patch.py` from the stock `gpsd`), the packets after it decoded; listened to: what it sends in hex and ASCII, receive errors, CTS, `HOST_WAKE`; keys power,
   restart, baud, flow control
 - `battery_test/`: reads the fuel gauge and the charger every 5 s, writing nothing
 - `thermal_test/`: the temperature sensors, the A15 clock and voltage as SBOOT left them, the
@@ -529,8 +531,12 @@ from the firmware's log after the restart):
   chip off and on. It waits for the host.
 - Spoken to as the stock `gpsd` does first (its boot ROM: 16 bytes 0x80, then
   `FF 00 FD 00 00 FC`), it answers at 921600 in 23 us: `FE 00 FD 00 00 05 00 02 30 FC`,
-  hardware version 0x30020005, one `gpsd` supports. What else is known of the protocol:
-  [docs/gps.md](docs/gps.md).
+  hardware version 0x30020005, one `gpsd` supports.
+- The whole boot ROM stage as `gpsd` does it: flow control (echoed), the version, the ROM
+  patch (46400 bytes out of `gpsd`, `tools/gps_patch.py`, in 13 blocks: every sum and CRC the
+  chip returns right the first time, 697 ms), out of the ROM. 30 ms later the patched firmware
+  sends its first packet, framed, CRC right: `07 10 02 01 72 06 30 02 00 05`. The protocol as
+  far as known: [docs/gps.md](docs/gps.md).
 
 `battery_test`:
 

@@ -41,6 +41,9 @@ this crate has only the first step.
      configured, sets XON/XOFF characters; from then on bytes are escaped as in the packets
      below. Not used here.)
    - The version, as above (`cmd 00`).
+   - `FF 00 FD 1F 95 FC`, answered `cmd 1F sub 95`, all zeros on the phone (a status: seen
+     only in `gpsd`'s own traffic, below; `gps_test` doesn't send it and the chip doesn't
+     mind).
    - The patch (`glmesrd_asicinit_patchloader.cpp`). The chip's name from the version
      (0x22daac): 0x30020004/5 is "4752_B2", but with the 47521 RF type `gpsd` uses 0x30100005,
      "47521_A0", whose patch then "jumps to ROM" (0x226c58): the first 5 segments of its table
@@ -83,10 +86,36 @@ After the BRI, everything is in frames (receive: 0x2b6030; send: 0x2b6510, 0x2b6
 - Escapes inside: `E0 02` for 0xE0, `E0 03` for the XON character, `E0 04` for XOFF. A bare
   XON or XOFF is flow control, not data. `E0 00` anywhere starts a new frame.
 - `seq`: the sender's sequence number, one more each packet; a gap is "Message Lost".
-- `flags`, each bit a one-byte field after it, in this order: bit 0 (not known), bit 1 the
-  sequence number acknowledged, bit 2 the last valid reliable sequence number (the other end
+- `flags`, each bit a one-byte field after it, in this order: bit 0 reliable (its field the
+  reliable sequence number, counted apart: the other end acks it), bit 1 the reliable
+  sequence number acknowledged (the chip sends an empty packet with only this for each), bit 2 the last valid reliable sequence number (the other end
   saw a wrong one), bit 3 messages the chip lost, bit 4 garbage bytes the chip saw.
 - `crc`: CRC-8, polynomial 0x4D, MSB first, initial 0 (table at 0x360b40; 0x20ed4c), over
   `seq` to the end of the payload as sent unescaped, sent with its nibbles swapped.
 - A "reliable" layer above (`glmesrd_packet_manager_reliable.cpp`): resends until acked,
   "Comm Dead" after its trials. The payloads are RPCs (`glmesrd_transaction_rpc_*_sardine`).
+- A payload holds one or more RPCs (`glmesrd_transaction_builder.cpp`, 0x20f688 / 0x20f5a0):
+  `len_lo | class + len bits 8-9 in bits 6-7 + bit 10 in bit 5 | method | len bytes`. The
+  arguments little-endian (`glutl_stream.cpp`, 0x2b422c), unless the stream says otherwise.
+  The chip's first packet is class 16 method 2 (the version: IFC 'r', radio, ASIC). Classes
+  seen from the host 0 to 6 (6: requests; 4: the biggest, configuration and tables), from
+  the chip 16 to 20 (17.6 and 18.0 the most, per-channel reports by their look).
+
+## Watching `gpsd` (`tools/gps_qemu.sh`, `gps_bridge.py`, `gps_log.py`)
+
+The stock `gpsd` runs on a PC under `qemu-arm` (its own Android linker and libraries, out of
+the stock `system.img`) and drives the phone's chip through `gps_test`'s bridge (key `B`: the
+console's bytes to UART1 and back, `A5` an escape for power on / off and leaving; at 115200
+baud the patch takes 4 s, inside `gpsd`'s timeouts). Every byte both ways is logged with its
+time; `gps_log.py` decodes the log (BRI commands, packets, RPCs). `gps_qemu.sh` has the steps
+and what its `gps.xml` changes: no SUPL / LBS / LTO download (no network), no sensors (they
+need Android's binder: `ASSERT(queue.get())` in `sensors_ndk.cpp`), the control pipe on
+(`$pglirm,req_pos_single,100` starts a single fix: `gpsd` gives it 30 s; others:
+`req_pos`, `req_meas`, `factory`, `startup`, ...). `gpsd`'s logcat lands in the root's
+`dev/log/`, its NMEA in `nmea.txt`.
+
+The first run (2026-12-09, indoors): the whole start-up as `gpsd` does it, a 30 s single fix
+attempt (`$PGLOR,2,NEW,SSFIX,0,TO,30`), no satellite, no fix; the line clean
+(`$PGLOR,2,SIO,TxERR,0,RxERR,0,TxCNT,88,RxCNT,198`); the chip's power by `gpsd`'s count
+32.6 mA. 1041 lines of decoded traffic to read: what the host sends in INIT_STAGE B / C and
+the requests, what each report from the chip holds.

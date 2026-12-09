@@ -535,7 +535,10 @@ from the firmware's log after the restart):
 - The whole boot ROM stage as `gpsd` does it: flow control (echoed), the version, the ROM
   patch (46400 bytes out of `gpsd`, `tools/gps_patch.py`, in 13 blocks: every sum and CRC the
   chip returns right the first time, 697 ms), out of the ROM. 30 ms later the patched firmware
-  sends its first packet, framed, CRC right: `07 10 02 01 72 06 30 02 00 05`. The protocol as
+  sends its first packet, framed, CRC right: `07 10 02 01 72 06 30 02 00 05`.
+- The stock `gpsd` run on a PC under qemu-arm drives the chip through `gps_test`'s bridge
+  (`tools/gps_qemu.sh`, `gps_bridge.py`): the whole start-up and a fix attempt, every byte
+  logged and decoded (`gps_log.py`): the protocol's packets and RPCs to read. The protocol as
   far as known: [docs/gps.md](docs/gps.md).
 
 `battery_test`:

@@ -246,6 +246,67 @@ fn frames(gps: &Gps, ms: u64) {
     }
 }
 
+/// In [`bridge`], from the PC: the next byte says what. `ESC 00` the byte `ESC` itself.
+const ESC: u8 = 0xA5;
+/// After [`ESC`]: the GPS off, on, and the bridge left.
+const ESC_LITERAL: u8 = 0;
+const ESC_OFF: u8 = 1;
+const ESC_ON: u8 = 2;
+const ESC_LEAVE: u8 = 3;
+
+/// The console as UART1's other end, so `gpsd` run on a PC (under qemu, on a pty:
+/// `tools/gps_bridge.py`) talks to the chip: bytes from the console to the GPS (but [`ESC`]'s),
+/// the GPS's back unchanged. The GPS is faster than the console (921600 against 115200 baud):
+/// what it sends waits in [`BUFFER`], and when that is full it isn't read, so its flow control
+/// holds it.
+fn bridge(gps: &Gps) {
+    let console = console::uart();
+    // SAFETY: the one core here, the one user of BUFFER, and no reference outlives this call.
+    let ring = unsafe { &mut *core::ptr::addr_of_mut!(BUFFER) };
+    let (mut head, mut tail, mut held) = (0usize, 0usize, 0usize);
+    let mut escape = false;
+    let mut chunk = [0u8; 64];
+    println!("=== bridge ===");
+    loop {
+        if CAPTURE - held >= chunk.len() {
+            let n = gps.read(&mut chunk);
+            for &byte in &chunk[..n] {
+                ring[head] = byte;
+                head = (head + 1) % CAPTURE;
+            }
+            held += n;
+        }
+        if held > 0 && console.try_write_byte(ring[tail]) {
+            tail = (tail + 1) % CAPTURE;
+            held -= 1;
+        }
+        let Some(byte) = console.try_read_byte() else {
+            continue;
+        };
+        if !escape && byte == ESC {
+            escape = true;
+            continue;
+        }
+        if !escape {
+            gps.write(&[byte]);
+            continue;
+        }
+        escape = false;
+        match byte {
+            ESC_LITERAL => gps.write(&[ESC]),
+            ESC_OFF => gps.set_power(false),
+            ESC_ON => {
+                gps.uart().reset_fifos();
+                gps.set_power(true);
+            }
+            ESC_LEAVE => break,
+            _ => {}
+        }
+    }
+    let errors = gps.take_errors();
+    println!("\n=== bridge left, errors {:#x} ===", errors);
+}
+
 fn main(_args: BootArgs) -> ! {
     let mct = Mct::new();
     mct.start();
@@ -267,7 +328,7 @@ fn main(_args: BootArgs) -> ! {
     listen(&gps, LISTEN_MS, 0);
     start_up(&gps, LISTEN_MS);
 
-    println!("Keys: a start-up, p power, r restart, b baud, l listen, f flow control, k loopback, s state, R restart phone, d download");
+    println!("Keys: a start-up, p power, r restart, b baud, l listen, f flow control, k loopback, s state, B bridge, R restart phone, d download");
     let console = console::uart();
     let mut baud_index = 0;
     let mut flow = true;
@@ -319,6 +380,10 @@ fn main(_args: BootArgs) -> ! {
                 println!("back at {} baud, power {}", gps.baud(), powered as u8);
             }
             b's' => print_state("now"),
+            b'B' => {
+                bridge(&gps);
+                pending = 0;
+            }
             b'R' => pmu::restart(BootMode::Normal),
             b'd' => pmu::restart(BootMode::Download),
             _ => {}

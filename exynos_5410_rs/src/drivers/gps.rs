@@ -13,9 +13,10 @@
 //! No regulator of its own: the kernel enables none for it; its 32 kHz sleep clock is the
 //! PMIC's, on as for the WiFi.
 //!
-//! This is the line only. The chip speaks Broadcom's own binary protocol, which the stock
-//! `gpsd` (`glgps`) runs; no NMEA of its own. [`Gps`] powers it, sets the line up and moves
-//! bytes.
+//! The chip speaks Broadcom's own binary protocol, which the stock `gpsd` (`glgps`) runs; no
+//! NMEA of its own, and nothing until spoken to. [`Gps`] powers it, sets the line up, moves
+//! bytes, and takes the first step `gpsd` does with the chip's boot ROM ("BRI"): autobaud and
+//! the hardware version ([`Gps::hw_version`]). What is known of the rest: `docs/gps.md`.
 
 use crate::drivers::eint::{Eint, Trigger};
 use crate::drivers::gpio::{GPA0, GPX0, GPX1, Pin, Pull};
@@ -36,6 +37,18 @@ pub const HOST_WAKE: Pin = GPX0.pin(6);
 pub const BAUD: u32 = 921_600;
 /// `gps.xml`'s `GpioDelayMs`: what `glgps` waits after changing the power pin.
 pub const POWER_DELAY_MS: u64 = 250;
+
+/// `GlMeSrdAsicinit::Bri_SendAutobaud`: 16 bytes 0x80, from which the boot ROM takes the baud
+/// rate.
+pub const BRI_AUTOBAUD: [u8; 16] = [0x80; 16];
+/// `GlMeSrdAsicinit::Bri_RequestHwVersion`, sent raw.
+pub const BRI_HW_VERSION: [u8; 6] = [0xFF, 0x00, 0xFD, 0x00, 0x00, 0xFC];
+/// The start of the answer to [`BRI_HW_VERSION`]; the version follows, 4 bytes little-endian,
+/// then 0xFC.
+pub const BRI_HW_VERSION_ANSWER: [u8; 5] = [0xFE, 0x00, 0xFD, 0x00, 0x00];
+/// The GT-I9500's chip answers this (`gpsd` takes 0x30020004 and 0x30020005, and for the
+/// latter may use 0x30100005).
+pub const HW_VERSION_I9500: u32 = 0x3002_0005;
 
 /// The pins, line and clock as read, to print.
 #[derive(Clone, Copy, Debug)]
@@ -159,6 +172,33 @@ impl Gps {
     /// Sends `bytes`, waiting for room (and for CTS, the hardware's).
     pub fn write(&self, bytes: &[u8]) {
         self.uart.write_bytes(bytes);
+    }
+
+    /// Sends [`BRI_AUTOBAUD`] and waits until it has left.
+    pub fn autobaud(&self) {
+        self.write(&BRI_AUTOBAUD);
+        self.uart.flush();
+    }
+
+    /// Autobaud, then [`BRI_HW_VERSION`]; the version from the answer, or `None` if none came
+    /// within `timeout_ms` or it was not one. The chip must be powered and in its boot ROM
+    /// (after [`restart`](Self::restart)).
+    pub fn hw_version(&self, timeout_ms: u64) -> Option<u32> {
+        let mct = Mct::new();
+        self.uart.reset_fifos();
+        self.autobaud();
+        mct.delay_ms(5);
+        self.write(&BRI_HW_VERSION);
+        let mut answer = [0u8; 10];
+        let mut count = 0;
+        let begin = mct.micros();
+        while count < answer.len() && mct.micros() - begin < timeout_ms * 1000 {
+            count += self.read(&mut answer[count..]);
+        }
+        if count < answer.len() || answer[..5] != BRI_HW_VERSION_ANSWER || answer[9] != 0xFC {
+            return None;
+        }
+        Some(u32::from_le_bytes([answer[5], answer[6], answer[7], answer[8]]))
     }
 
     /// The receive errors since the last call (`UERSTAT`: 0 overrun, 1 parity, 2 frame,

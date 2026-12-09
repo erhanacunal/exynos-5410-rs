@@ -7,7 +7,11 @@
 //! The chip speaks Broadcom's binary protocol and may say nothing until spoken to: the dump
 //! shows whatever comes, in hex and ASCII, with counts, receive errors, CTS and `HOST_WAKE`.
 //!
-//! Keys: `p` power on / off, `r` restart (standby 250 ms, on 250 ms), `b` the next baud rate,
+//! `a` speaks to the chip's boot ROM (BRI) as the stock `gpsd` does first
+//! (`GlMeSrdAsicinit::Bri_SendAutobaud`, `Bri_RequestHwVersion`): 16 bytes 0x80, then
+//! `FF 00 FD 00 00 FC`, sent raw, and listens 1 s.
+//!
+//! Keys: `a` autobaud and version request, `p` power on / off, `r` restart (standby 250 ms, on 250 ms), `b` the next baud rate,
 //! `l` listen 3 s, `f` flow control on / off, `k` loopback test, `s` state, `R` restart the
 //! phone, `d` download mode. Bytes keep being counted between keys; `l` dumps them.
 
@@ -157,8 +161,16 @@ fn main(_args: BootArgs) -> ! {
     println!("power on, {} ms", gps::POWER_DELAY_MS);
     gps.restart();
     listen(&gps, LISTEN_MS, 0);
+    match gps.hw_version(100) {
+        Some(version) => println!(
+            "boot ROM: hardware version {:#010x}{}",
+            version,
+            if version == gps::HW_VERSION_I9500 { " (the GT-I9500's)" } else { "" }
+        ),
+        None => println!("boot ROM: no hardware version"),
+    }
 
-    println!("Keys: p power, r restart, b baud, l listen, f flow control, k loopback, s state, R restart phone, d download");
+    println!("Keys: a autobaud+version, p power, r restart, b baud, l listen, f flow control, k loopback, s state, R restart phone, d download");
     let console = console::uart();
     let mut baud_index = 0;
     let mut flow = true;
@@ -170,6 +182,15 @@ fn main(_args: BootArgs) -> ! {
             continue;
         };
         match key {
+            b'a' => {
+                gps.uart().reset_fifos();
+                gps.autobaud();
+                mct.delay_ms(5);
+                gps.write(&gps::BRI_HW_VERSION);
+                println!("sent autobaud and the version request at {} baud", gps.baud());
+                listen(&gps, 1000, pending);
+                pending = 0;
+            }
             b'p' => {
                 gps.set_power(!gps.is_powered());
                 mct.delay_ms(gps::POWER_DELAY_MS);

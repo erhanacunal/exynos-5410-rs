@@ -87,7 +87,8 @@ cite its files.
     on its bit-banged bus, and the vibration motor (haptic driver, PWM timer 0, LDO14)
   - `drivers::gps`: the GPS, a Broadcom BCM47521 on UART1 (GPA0(4-7), flow control, 921600
     baud from the crystal as `gps.xml` has it), its power pin `GPS_PWR_EN` (GPX1(0)) and
-    `GPS_HOST_WAKE` (GPX0(6), EINT6): the line only, the chip's protocol is Broadcom's own;
+    `GPS_HOST_WAKE` (GPX0(6), EINT6), the boot ROM's autobaud and hardware version; the rest of
+    the chip's protocol, Broadcom's own, as far as known: [docs/gps.md](docs/gps.md);
     `drivers::uart` sets up a UART of its own (clock, 8N1, baud, flow control, loopback)
   - `drivers::max17048`: the fuel gauge on its bit-banged bus (voltage, state of charge)
   - `drivers::mmc`, `gpt`, `crc32`: the eMMC through DW MMC channel 0 as SBOOT leaves it (reads
@@ -119,8 +120,8 @@ cite its files.
   the display off and on, change the brush; a finger or key going down buzzes the motor
 - `vibe_test/`: sets the vibration motor up and buzzes it from the console: short, long, a
   pattern, the strength in steps
-- `gps_test/`: UART1 tested on itself (loopback) at each baud rate, the GPS powered and
-  listened to: what it sends in hex and ASCII, receive errors, CTS, `HOST_WAKE`; keys power,
+- `gps_test/`: UART1 tested on itself (loopback) at each baud rate, the GPS powered, its boot
+  ROM's hardware version read, and listened to: what it sends in hex and ASCII, receive errors, CTS, `HOST_WAKE`; keys power,
   restart, baud, flow control
 - `battery_test/`: reads the fuel gauge and the charger every 5 s, writing nothing
 - `thermal_test/`: the temperature sensors, the A15 clock and voltage as SBOOT left them, the
@@ -525,8 +526,11 @@ from the firmware's log after the restart):
   giving 923077 (+0.16 %).
 - Powered (`GPS_PWR_EN` high, 250 ms), the chip sends nothing for 3 s at any of 115200 to
   1500000 baud: no byte, no receive error, `HOST_WAKE` low throughout. CTS reads active with the
-  chip off and on. As expected of a Broadcom GNSS chip: it waits for the host's protocol
-  (`glgps`'s), which is not done.
+  chip off and on. It waits for the host.
+- Spoken to as the stock `gpsd` does first (its boot ROM: 16 bytes 0x80, then
+  `FF 00 FD 00 00 FC`), it answers at 921600 in 23 us: `FE 00 FD 00 00 05 00 02 30 FC`,
+  hardware version 0x30020005, one `gpsd` supports. What else is known of the protocol:
+  [docs/gps.md](docs/gps.md).
 
 `battery_test`:
 

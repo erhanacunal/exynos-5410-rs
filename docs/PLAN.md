@@ -433,8 +433,9 @@ GPUs took teams years). Phases, each a stopping point:
 - Vibration motor: MAX77803 haptic on its bit-banged bus, PWM timer 0, LDO14 (`vibe_test`).
   The buzz on touch and keys in `input_test`.
 - GPS line: the BCM47521 on UART1 (crystal clock, 921600 baud, flow control), its power and
-  host wake pins (`drivers::gps`, `gps_test`); the chip silent until spoken to, its protocol
-  (Broadcom's, `glgps`'s) not done.
+  host wake pins (`drivers::gps`, `gps_test`); its boot ROM answers (autobaud, hardware
+  version 0x30020005); the rest of the protocol (`gps.md`: packets, CRC, start-up stages) not
+  done.
 - Battery and charger, read only: MAX17048 fuel gauge (voltage, state of charge, rate) and the
   MAX77803 charger's status, cable in and out (`battery_test`).
 - eMMC read, polled, through DW MMC channel 0 as SBOOT leaves it; the GPT; partitions compared

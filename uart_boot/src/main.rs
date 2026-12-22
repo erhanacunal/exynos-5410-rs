@@ -33,7 +33,8 @@
 //!
 //! What asks for this loader, and so holds the saved application back this power-on: volume
 //! down held at power-on, the key `s`, an image arriving over the UART, or a `POST` to `/boot`,
-//! `/save` or `/system/<NAME>`. The key `b` boots the saved application at once. `POST /save`
+//! `/save`, `/system/<NAME>`, `/tree` or `/fs/<PATH>` (the last two write the files of the
+//! system an application starts from USERDATA: [`net`], [`storage`]). The key `b` boots the saved application at once. `POST /save`
 //! saves its body as the application to boot (the one before kept as `ferrite/ferrite.old`),
 //! then runs it.
 //!
@@ -60,10 +61,12 @@
 
 extern crate alloc;
 
+mod archive;
 mod charge;
 mod crc;
 mod net;
 mod storage;
+mod tree;
 
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -85,6 +88,11 @@ const STAGE: usize = 0x5000_0000;
 /// The largest image taken.
 const MAX_LEN: usize = 64 << 20;
 const _: () = assert!(STAGE + MAX_LEN <= soc::BOOTLOADER_FB);
+/// Where a packed archive sent to `POST /tree` is opened to, right above the stage it arrived
+/// at, and the most it may open to.
+const UNPACK: usize = STAGE + MAX_LEN;
+const UNPACK_MAX: usize = 256 << 20;
+const _: () = assert!(UNPACK + UNPACK_MAX <= soc::BOOTLOADER_FB);
 /// Run the image from RAM.
 const MAGIC_BOOT: &[u8; 8] = b"EXYNBOOT";
 /// Every image starts with a zImage header: `startup.s`, `_start`.
@@ -282,6 +290,14 @@ fn staged(len: usize) -> &'static mut [u8] {
     // SAFETY: STAGE..STAGE + MAX_LEN is DRAM that only the image being loaded uses (see
     // `receive`), and the length is capped to it.
     unsafe { core::slice::from_raw_parts_mut(STAGE as *mut u8, len.min(MAX_LEN)) }
+}
+
+/// The room an archive is opened to. One user at a time, as for [`staged`]. Needs the MMU on
+/// to be worth using: it is 256 MiB.
+fn unpack_room() -> &'static mut [u8] {
+    // SAFETY: UNPACK..UNPACK + UNPACK_MAX is DRAM above the stage and below the bootloader's
+    // framebuffer, which nothing else here uses; this program is at 0x40008000.
+    unsafe { core::slice::from_raw_parts_mut(UNPACK as *mut u8, UNPACK_MAX) }
 }
 
 /// Runs the image at [`STAGE`], `len` bytes, with the bootloader's registers.

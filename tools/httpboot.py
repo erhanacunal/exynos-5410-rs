@@ -12,6 +12,21 @@ skipped. The image goes with its CRC-32 in `X-CRC32`, which the phone checks.
     httpboot.py --save IMAGE                     save it as the application uart_boot boots
                                                  at power-on (ferrite/ferrite.bin), then run it
     httpboot.py --system FILE [--system FILE]    save files in system/ on USERDATA (its ext4)
+    httpboot.py --tree DIR                       pack DIR and unpack it onto USERDATA from its
+                                                 root: DIR/bin/x becomes /bin/x
+    httpboot.py --tree ROOT.tar.gz --at /usr     unpack an archive (tar, tar.gz) below /usr
+    httpboot.py --put hello=/bin/hello           write one file (LOCAL=REMOTE), its
+                                                 directories made
+    httpboot.py --mkdir /tmp --delete /bin/old   make a directory; remove a file or an empty
+                                                 directory
+    httpboot.py --ls /bin                        list a directory
+    httpboot.py --format                         format USERDATA as our ext4, ERASING all of
+                                                 it; asks first, unless --yes
+
+The files written with --tree, --put and --mkdir are those of the system an application starts
+from USERDATA. They are done in the order format, system, tree, mkdir, put, delete, ls, all before IMAGE, and
+what follows a step that failed is not done: `--format --system ... --tree root/` makes
+USERDATA anew and fills it in one go.
 
 `--system` takes the WiFi files under their names in `firmware/wifi/` and saves them as
 uart_boot reads them: bcmdhd_sta.bin as wififw.bin, nvram_net.txt as wifinv.txt, network.txt
@@ -26,11 +41,14 @@ without the CRC:
 
 import argparse
 import http.client
+import io
 import os
 import socket
 import struct
 import sys
+import tarfile
 import time
+import urllib.parse
 import zlib
 
 ANDROID_MAGIC = b"ANDROID!"
@@ -39,6 +57,10 @@ ZIMAGE_MAGIC = 0x016F2818
 PORT = 80
 CONNECT_TIMEOUT_S = 2.0
 ANSWER_TIMEOUT_S = 30.0
+# Unpacking a tree writes every file to the card before the answer comes.
+TREE_TIMEOUT_S = 600.0
+# What POST /format must hold to be meant.
+FORMAT_WORDS = b"erase USERDATA"
 RETRY_S = 0.5
 
 
@@ -96,23 +118,61 @@ def system_file(argument):
         return name, file.read()
 
 
-def send(host, data, wait_s, path="/boot"):
+def send(host, data, wait_s, path="/boot", method="POST", timeout_s=ANSWER_TIMEOUT_S):
     crc = zlib.crc32(data) & 0xFFFFFFFF
-    connection = http.client.HTTPConnection(host, PORT, timeout=ANSWER_TIMEOUT_S)
+    connection = http.client.HTTPConnection(host, PORT, timeout=timeout_s)
     connection.sock = connect(host, wait_s)
-    connection.sock.settimeout(ANSWER_TIMEOUT_S)
-    log("httpboot: %d bytes, CRC %08x, to http://%s%s" % (len(data), crc, host, path))
+    connection.sock.settimeout(timeout_s)
+    log("httpboot: %s http://%s%s, %d bytes, CRC %08x" % (method, host, path, len(data), crc))
     begin = time.monotonic()
-    connection.request("POST", path, body=data, headers={
-        "Content-Type": "application/octet-stream",
-        "X-CRC32": "%08x" % crc,
-    })
+    headers = {"X-CRC32": "%08x" % crc, "Content-Type": "application/octet-stream"} if data else {}
+    connection.request(method, path, body=data, headers=headers)
     response = connection.getresponse()
     answer = response.read().decode("utf-8", "replace").strip()
     seconds = max(time.monotonic() - begin, 1e-3)
-    log("httpboot: %d %s in %.1f s (%.0f KiB/s): %s" % (
-        response.status, response.reason, seconds, len(data) / 1024 / seconds, answer))
+    if method == "GET":
+        log("httpboot: %d %s" % (response.status, response.reason))
+        print(answer)
+    else:
+        log("httpboot: %d %s in %.1f s (%.0f KiB/s): %s" % (
+            response.status, response.reason, seconds, len(data) / 1024 / seconds, answer))
     return response.status == 200
+
+
+def tree_archive(path):
+    """The bytes to POST to /tree for PATH: an archive as it is, a directory packed."""
+    if not os.path.isdir(path):
+        with open(path, "rb") as file:
+            return file.read()
+
+    def plain(info):
+        # Who packed it, and when, is nothing the phone keeps: the same tree gives the same bytes.
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        info.mtime = 0
+        return info
+
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz", format=tarfile.PAX_FORMAT) as archive:
+        for name in sorted(os.listdir(path)):
+            archive.add(os.path.join(path, name), arcname=name, filter=plain)
+    return packed.getvalue()
+
+
+def remote(path):
+    """PATH on the phone as a URL holds it."""
+    if not path.startswith("/"):
+        raise SystemExit("httpboot: %r: a path on the phone starts with /" % path)
+    return urllib.parse.quote(path)
+
+
+def put_file(argument):
+    """(path on the phone, bytes) for a --put argument, LOCAL=REMOTE."""
+    local, separator, path = argument.rpartition("=")
+    if not separator or not local or path.endswith("/"):
+        raise SystemExit("httpboot: --put %r: LOCAL=REMOTE, a file and its whole path on the phone" % argument)
+    with open(local, "rb") as file:
+        return remote(path), file.read()
 
 
 def main():
@@ -120,6 +180,22 @@ def main():
     parser.add_argument("image", nargs="?", help="a make bin output, <app>.bin, or a boot.img")
     parser.add_argument("--system", action="append", default=[], metavar="[NAME=]FILE",
                         help="save FILE in system/ on USERDATA (repeatable), before IMAGE if both")
+    parser.add_argument("--tree", action="append", default=[], metavar="DIR|ARCHIVE",
+                        help="unpack a directory, or a tar or tar.gz, onto USERDATA (repeatable)")
+    parser.add_argument("--at", default="/", metavar="PATH",
+                        help="where --tree unpacks: a directory on the phone (default /)")
+    parser.add_argument("--mkdir", action="append", default=[], metavar="PATH",
+                        help="make a directory on USERDATA, and the ones above it (repeatable)")
+    parser.add_argument("--put", action="append", default=[], metavar="LOCAL=REMOTE",
+                        help="write file LOCAL as REMOTE on USERDATA (repeatable)")
+    parser.add_argument("--delete", action="append", default=[], metavar="PATH",
+                        help="remove a file or an empty directory on USERDATA (repeatable)")
+    parser.add_argument("--ls", action="append", default=[], metavar="PATH",
+                        help="list a directory on USERDATA (repeatable)")
+    parser.add_argument("--format", action="store_true",
+                        help="format USERDATA as our ext4 first: ERASES everything on it, "
+                             "the saved application and system/ too")
+    parser.add_argument("--yes", action="store_true", help="do not ask before --format")
     parser.add_argument("--host", default=os.environ.get("EXYNOS_HOST") or "exynos5410",
                         help="the phone's address or name (default $EXYNOS_HOST, else exynos5410)")
     parser.add_argument("--wait", type=float, default=0.0, metavar="SECONDS",
@@ -127,15 +203,44 @@ def main():
     parser.add_argument("--save", action="store_true",
                         help="POST /save: keep IMAGE as the application booted at power-on, then run it")
     args = parser.parse_args()
-    if args.image is None and not args.system:
-        parser.error("give an IMAGE, or --system FILE")
+    files = args.tree or args.mkdir or args.put or args.delete or args.ls or args.format
+    if args.image is None and not args.system and not files:
+        parser.error("give an IMAGE, or one of --system, --tree, --put, --mkdir, --delete, --ls, --format")
+    # Everything that is read from this side, before anything is erased on the other.
+    system = [system_file(argument) for argument in args.system]
+    trees = [tree_archive(argument) for argument in args.tree]
+    puts = [put_file(argument) for argument in args.put]
+    image = load(args.image) if args.image is not None else None
+    if args.format:
+        if not args.yes:
+            log("httpboot: --format ERASES everything on USERDATA of %s: its files, the saved" % args.host)
+            log("httpboot: application, system/ (the WiFi firmware and network, unless sent again).")
+            try:
+                answer = input("Type erase to go on: ")
+            except EOFError:
+                answer = ""
+            if answer.strip() != "erase":
+                raise SystemExit("httpboot: nothing erased")
+        if not send(args.host, FORMAT_WORDS, args.wait, "/format", timeout_s=TREE_TIMEOUT_S):
+            raise SystemExit("httpboot: not formatted: nothing else done")
     ok = True
-    for argument in args.system:
-        name, data = system_file(argument)
+    for name, data in system:
         ok = send(args.host, data, args.wait, "/system/" + name) and ok
+    for data in trees:
+        at = remote(args.at).strip("/")
+        path = "/tree/" + at if at else "/tree"
+        ok = send(args.host, data, args.wait, path, timeout_s=TREE_TIMEOUT_S) and ok
+    for argument in args.mkdir:
+        ok = send(args.host, b"", args.wait, "/fs" + remote(argument).rstrip("/") + "/", "PUT") and ok
+    for path, data in puts:
+        ok = send(args.host, data, args.wait, "/fs" + path, "PUT") and ok
+    for argument in args.delete:
+        ok = send(args.host, b"", args.wait, "/fs" + remote(argument), "DELETE") and ok
+    for argument in args.ls:
+        ok = send(args.host, b"", args.wait, "/fs" + remote(argument), "GET") and ok
     if args.image is not None:
         path = "/save" if args.save else "/boot"
-        ok = send(args.host, load(args.image), args.wait, path) and ok
+        ok = send(args.host, image, args.wait, path) and ok
     sys.exit(0 if ok else 1)
 
 

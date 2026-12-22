@@ -337,6 +337,57 @@ name `exynos5410` goes with the DHCP request, which many routers resolve. `$EXYN
 the default host. Before the jump `uart_boot` powers the chip off and turns the MMU and caches
 off, so the application starts as it does from the UART.
 
+### Files on USERDATA
+
+A system that an application starts from USERDATA (a `/bin`, `/sbin`, `/usr/lib`, ...) is
+written by `uart_boot` too, once USERDATA is our ext4. A whole tree at once, as a tar archive:
+
+```sh
+python3 tools/httpboot.py --host 192.168.88.160 --tree root/          # root/bin/x becomes /bin/x
+python3 tools/httpboot.py --host 192.168.88.160 --tree root.tar.gz --at /usr
+curl --data-binary @root.tar.gz http://192.168.88.160/tree            # or /tree/usr
+```
+
+`POST /tree` (or `/tree/<PATH>`) takes a tar archive, packed with gzip or not, of at most
+64 MiB as sent and 256 MiB opened. Its directories are made, its files written over the ones
+there; what the archive does not name stays, so a second archive adds to the first. Links and
+devices are left out and counted in the answer (our ext4 has neither), as are owners, modes
+and times. Names may be ustar's, pax's or GNU's long ones; one with `..` in it refuses the
+archive from that entry on. `--tree DIR` packs the directory itself, so no `tar` is needed.
+
+Single files and directories, by path:
+
+```sh
+python3 tools/httpboot.py --put hello=/bin/hello --mkdir /tmp --delete /bin/old --ls /bin
+curl -T hello http://192.168.88.160/fs/bin/hello        # PUT: write a file, directories made
+curl -X PUT http://192.168.88.160/fs/tmp/               # a / at the end: make a directory
+curl -X DELETE http://192.168.88.160/fs/bin/old         # a file, or an empty directory
+curl http://192.168.88.160/fs/bin                       # list: directories with /, files with sizes
+```
+
+The file system itself is made anew by `POST /format`, which ERASES all of USERDATA: every
+file, the saved application, and `system/` (so a `uart_boot` built without `firmware/wifi/`
+has no WiFi after it until the three files are sent again, which then takes the UART). It asks
+for the body `erase USERDATA`, and refuses a partition that is not where this phone has it;
+whether a file system of ours or anyone else's was there, it is formatted. `httpboot.py
+--format` asks before sending, unless `--yes`, and does it before everything else:
+
+```sh
+python3 tools/httpboot.py --format --system firmware/wifi/bcmdhd_sta.bin     --system firmware/wifi/nvram_net.txt --system firmware/wifi/network.txt --tree root/
+curl --data "erase USERDATA" http://192.168.88.160/format
+```
+
+A file is written in place after the one there is removed, so a power loss in the middle can
+leave it short, and a tree half unpacked: send it again. Like every `POST`, these keep
+`uart_boot` from starting the saved application, so several can follow each other, and an
+image after them (`httpboot.py --tree root/ nuve.bin` does both, the tree first). The archive
+reading and the writing are in `uart_boot/src/archive.rs` and `tree.rs`, which know nothing of
+the card: tried on a host against an ext4 in memory, checked with `e2fsck`. On the
+phone (2026-12-22): a tree of 3 files and 7 directories (20 KiB packed, 80 KiB opened)
+unpacked in 32 ms, a 32 KiB file put in 20 ms, directories made, listed and removed, a
+directory with files and a path with `..` refused; a system started from what was written.
+`POST /format` has not been run on the phone.
+
 ## How an image starts
 
 - The image begins with a zImage header (`startup.s`), the format SBOOT boots. The boot image

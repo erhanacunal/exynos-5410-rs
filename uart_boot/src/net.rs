@@ -12,6 +12,16 @@
 //! | `POST /boot` (or `PUT`) | runs the body from RAM, like `EXYNBOOT` |
 //! | `POST /save` (or `PUT`) | saves the body as the application to boot (`ferrite/ferrite.bin`), then runs it |
 //! | `POST /system/<NAME>` (or `PUT`) | saves the body as `system/<NAME>` on USERDATA: `wifi.txt`, `wififw.bin`, `wifinv.txt` |
+//! | `POST /tree` (or `PUT`), `/tree/<PATH>` | unpacks the body, a tar archive, packed with gzip or not, onto USERDATA from its root (or below `<PATH>`): directories made, files written over the ones there, everything else left |
+//! | `POST /format`, the body `erase USERDATA` | formats USERDATA as our ext4, ERASING everything on it: the saved application and `system/` too. Any other body is refused, and so is a partition that is not where this phone has it |
+//! | `PUT /fs/<PATH>` (or `POST`) | makes the file `<PATH>` hold the body (which may be empty), its directories made; with a `/` at the end, makes the directory |
+//! | `DELETE /fs/<PATH>` | removes the file, or the empty directory |
+//! | `GET /fs/<PATH>` | a directory's entries (directories with a `/`, files with their size), or a file's size |
+//!
+//! `/tree` and `/fs` are for the files of the system an application starts from USERDATA (its
+//! `/bin`, `/sbin`, `/usr/lib`, ...): `tools/httpboot.py --tree`, `--put`, `--mkdir`,
+//! `--delete`, `--ls`. A `<PATH>` is from the root, `%XX` taken for bytes a URL cannot hold. The
+//! answer says what was done, or why not.
 //!
 //! For `/boot` the body is a `.bin`, or a `boot.img` whose kernel is then taken. A body needs a
 //! `Content-Length`; `Expect: 100-continue` is answered. An `X-CRC32` header (8 hex digits, the
@@ -48,7 +58,7 @@ use smoltcp::socket::{dhcpv4, tcp};
 use smoltcp::time::{Duration, Instant};
 use smoltcp::wire::{DhcpOption, EthernetAddress, HardwareAddress, IpCidr};
 
-use crate::{MAX_LEN, crc, storage};
+use crate::{MAX_LEN, archive, crc, storage};
 
 static FIRMWARE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bcmdhd_sta.bin"));
 static NVRAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nvram_net.txt"));
@@ -63,7 +73,9 @@ pub const HTTP_WINDOW_MS: u64 = 5000;
 const HTTP_PORT: u16 = 80;
 /// Room for a body in flight: the window offered to the sender.
 const SERVER_RX: usize = 32 * 1024;
-const SERVER_TX: usize = 2 * 1024;
+/// Room for an answer: the longest is a directory's listing, cut to fit.
+const SERVER_TX: usize = 8 * 1024;
+const LISTING_MAX: usize = SERVER_TX - 512;
 const REQUEST_MAX: usize = 1024;
 /// A quiet peer is given up after this.
 const TCP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -79,6 +91,9 @@ const USAGE: &[u8] = b"uart_boot on the Exynos 5410 (Galaxy S4 GT-I9500)\n\
 POST (or PUT) a .bin, or a boot.img, to /boot to run it from RAM.\n\
 POST (or PUT) a .bin to /save to save it as the application to boot (ferrite/ferrite.bin), then run it.\n\
 POST (or PUT) a file to /system/<NAME> to save it on USERDATA (wifi.txt, wififw.bin, wifinv.txt).\n\
+POST (or PUT) a tar or tar.gz to /tree (or /tree/<PATH>) to unpack it onto USERDATA.\n\
+POST the words \"erase USERDATA\" to /format to make USERDATA an empty ext4: that ERASES all of it.\n\
+PUT a file to /fs/<PATH>, or nothing to /fs/<PATH>/ for a directory; DELETE /fs/<PATH>; GET /fs/<PATH>.\n\
 GET /info: SBOOT's command line and the power-on's cause.\n\
 Optional header X-CRC32: <8 hex digits>, the CRC-32 of the body.\n\
 curl --data-binary @app.bin http://<this address>/boot\n";
@@ -168,8 +183,10 @@ pub fn run(settings: &Settings, args: &exynos_5410_rs::BootArgs) {
     bcm4335::power_off();
 }
 
-/// Where one HTTP connection is.
+/// Where one HTTP connection is. (A body's target holds a path: the variants differ in size,
+/// and there is one of these.)
 #[derive(Clone, Copy)]
+#[allow(clippy::large_enum_variant)]
 enum Http {
     /// Reading the request head: bytes so far.
     Head(usize),
@@ -189,7 +206,56 @@ enum Target {
     Save,
     /// A file of `system/`.
     System(Name),
+    /// A tar archive to unpack below this path.
+    Tree(Path),
+    /// A file anywhere on USERDATA.
+    File(Path),
+    /// A directory to make; the body is ignored.
+    Directory(Path),
+    /// USERDATA formatted, if the body is [`FORMAT_WORDS`].
+    Format,
 }
+
+/// What a `POST /format` must hold to be meant: nothing sends these by accident.
+const FORMAT_WORDS: &[u8] = b"erase USERDATA";
+
+/// A path on USERDATA, clean ([`storage::clean_path`]).
+#[derive(Clone, Copy)]
+struct Path {
+    bytes: [u8; archive::PATH_MAX + 1],
+    len: usize,
+}
+
+impl Path {
+    /// The path a URL names after its prefix: `%XX` decoded, then cleaned.
+    fn new(url: &[u8]) -> Option<Self> {
+        let mut decoded = Vec::with_capacity(url.len());
+        let mut rest = url;
+        while let Some((&byte, after)) = rest.split_first() {
+            rest = after;
+            if byte != b'%' {
+                decoded.push(byte);
+                continue;
+            }
+            let digits = core::str::from_utf8(rest.get(..2)?).ok()?;
+            decoded.push(u8::from_str_radix(digits, 16).ok()?);
+            rest = &rest[2..];
+        }
+        let clean = crate::tree::clean_path(core::str::from_utf8(&decoded).ok()?)?;
+        let mut bytes = [0; archive::PATH_MAX + 1];
+        bytes[..clean.len()].copy_from_slice(clean.as_bytes());
+        Some(Self { bytes, len: clean.len() })
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("/")
+    }
+}
+
+/// The prefixes of the requests about USERDATA's files.
+const TREE_PATH: &[u8] = b"/tree";
+const FS_PATH: &[u8] = b"/fs/";
+const BAD_PATH: &[u8] = b"A path from the root, without .. in it, at most 255 bytes\n";
 
 /// A file name of `system/`.
 #[derive(Clone, Copy)]
@@ -359,6 +425,7 @@ impl Server<'_> {
                 None
             }
             _ if !socket.is_open() => {
+                socket.set_timeout(Some(TCP_TIMEOUT));
                 let _ = socket.listen(HTTP_PORT);
                 self.state = Http::Head(0);
                 None
@@ -418,23 +485,73 @@ impl Server<'_> {
                     );
                 }
             },
+            (b"POST", b"/format") => Target::Format,
+            (b"POST" | b"PUT", path) if path == TREE_PATH || path.starts_with(b"/tree/") => {
+                match Path::new(&path[TREE_PATH.len()..]) {
+                    Some(base) => Target::Tree(base),
+                    None => return self.answer("400 Bad Request", BAD_PATH, None),
+                }
+            }
+            (b"POST" | b"PUT", path) if path.starts_with(FS_PATH) => match Path::new(&path[FS_PATH.len()..]) {
+                Some(path) if path.as_str() == "/" => return self.answer("400 Bad Request", BAD_PATH, None),
+                Some(directory) if path.ends_with(b"/") => Target::Directory(directory),
+                Some(file) => Target::File(file),
+                None => return self.answer("400 Bad Request", BAD_PATH, None),
+            },
+            (b"DELETE", path) if path.starts_with(FS_PATH) => {
+                let Some(path) = Path::new(&path[FS_PATH.len()..]) else {
+                    return self.answer("400 Bad Request", BAD_PATH, None);
+                };
+                crate::hold("a request over HTTP");
+                let result = storage::delete(path.as_str()).map(|()| alloc::format!("removed {}\n", path.as_str()));
+                return self.answer_stored(path.as_str(), result);
+            }
+            (b"GET", path) if path.starts_with(FS_PATH) => {
+                let Some(path) = Path::new(&path[FS_PATH.len()..]) else {
+                    return self.answer("400 Bad Request", BAD_PATH, None);
+                };
+                let result = storage::describe(path.as_str(), LISTING_MAX);
+                return self.answer_stored(path.as_str(), result);
+            }
             (b"GET", b"/") => return self.answer("200 OK", USAGE, None),
             (b"GET", b"/info") => {
                 let info = crate::info();
                 return self.answer("200 OK", info.as_bytes(), None);
             }
-            (b"GET", _) => return self.answer("404 Not Found", b"Not found: GET /, /info, POST /boot, /save, /system/<NAME>\n", None),
-            _ => return self.answer("405 Method Not Allowed", b"GET /, POST /boot, /save, /system/<NAME>\n", None),
+            (b"GET", _) => {
+                return self.answer(
+                    "404 Not Found",
+                    b"Not found: GET /, /info, /fs/<PATH>, POST /boot, /save, /system/<NAME>, /tree, /format, PUT or DELETE /fs/<PATH>\n",
+                    None,
+                );
+            }
+            _ => {
+                return self.answer(
+                    "405 Method Not Allowed",
+                    b"GET /, /info, /fs/<PATH>, POST /boot, /save, /system/<NAME>, /tree, /format, PUT or DELETE /fs/<PATH>\n",
+                    None,
+                );
+            }
         };
         crate::hold("a request over HTTP");
         let length = header(head, b"content-length").and_then(parse_decimal);
         let want = header(head, b"x-crc32").and_then(parse_hex);
         let expect = header(head, b"expect").is_some_and(|value| value.eq_ignore_ascii_case(b"100-continue"));
-        let Some(length) = length else {
+        // A directory has no body: none said is none.
+        let Some(length) = length.or(matches!(save, Target::Directory(_)).then_some(0)) else {
             return self.answer("411 Length Required", b"Send a Content-Length\n", None);
         };
-        if !(1..=MAX_LEN).contains(&length) {
-            return self.answer("413 Content Too Large", b"At most 64 MiB\n", None);
+        // Only a file may be empty; a directory's body is not read at all.
+        let empty_allowed = matches!(save, Target::File(_) | Target::Directory(_));
+        if length > MAX_LEN || (length == 0 && !empty_allowed) {
+            return self.answer("413 Content Too Large", b"At least 1 byte, at most 64 MiB\n", None);
+        }
+        if let Target::Directory(path) = save {
+            if length != 0 {
+                return self.answer("400 Bad Request", b"A path ending in / is a directory: send no body\n", None);
+            }
+            let result = storage::make_directory(path.as_str()).map(|()| alloc::format!("made {}/\n", path.as_str()));
+            return self.answer_stored(path.as_str(), result);
         }
         let socket = self.sockets.get_mut::<tcp::Socket>(self.http);
         if expect {
@@ -443,6 +560,9 @@ impl Server<'_> {
         let peer = socket.remote_endpoint().map(|endpoint| endpoint.addr);
         match &save {
             Target::System(name) => println!("uart_boot: receiving {}/{}, {} bytes over HTTP from {:?}", storage::DIR, name.as_str(), length, peer),
+            Target::Tree(base) => println!("uart_boot: receiving an archive for {}, {} bytes over HTTP from {:?}", base.as_str(), length, peer),
+            Target::File(path) => println!("uart_boot: receiving {}, {} bytes over HTTP from {:?}", path.as_str(), length, peer),
+            Target::Format => println!("uart_boot: asked to format USERDATA over HTTP by {:?}", peer),
             _ => println!("uart_boot: receiving {} bytes over HTTP from {:?}", length, peer),
         }
         let stage = crate::staged(length);
@@ -457,6 +577,11 @@ impl Server<'_> {
 
     /// The whole body is at the stage: check it and answer.
     fn body(&mut self, length: usize, want: Option<u32>, begin: u64, save: Target) {
+        // The peer has sent everything and now waits, saying nothing, while the body is
+        // written to the card, which nothing here polls the network during: for a tree that
+        // can take longer than a quiet peer is given. The timeout is back with the next
+        // connection.
+        self.sockets.get_mut::<tcp::Socket>(self.http).set_timeout(None);
         let stage = crate::staged(length);
         let ms = ms_since(begin).max(1);
         let got = crc::crc32(stage);
@@ -488,6 +613,38 @@ impl Server<'_> {
                 }
             };
         }
+        match save {
+            Target::Format => {
+                if stage.trim_ascii() != FORMAT_WORDS {
+                    return self.answer(
+                        "400 Bad Request",
+                        b"Nothing erased. POST /format with the body \"erase USERDATA\" formats USERDATA: that ERASES all of it\n",
+                        None,
+                    );
+                }
+                println!("uart_boot: formatting USERDATA: everything on it is erased");
+                let begin = Mct::new().micros();
+                let result = storage::format(begin).map(|done| {
+                    alloc::format!(
+                        "formatted USERDATA ({}) in {} ms: {} blocks of 4 KiB written, {} of {} free\n",
+                        if done.was_ours { "it was ours" } else { "it was not ours" },
+                        ms_since(begin),
+                        done.written,
+                        done.free,
+                        done.blocks
+                    )
+                });
+                return self.answer_stored("USERDATA", result);
+            }
+            Target::Tree(base) => return self.tree(stage, base),
+            Target::File(path) => {
+                let begin = Mct::new().micros();
+                let result = storage::put(path.as_str(), stage)
+                    .map(|()| alloc::format!("wrote {}, {} bytes, in {} ms\n", path.as_str(), length, ms_since(begin)));
+                return self.answer_stored(path.as_str(), result);
+            }
+            _ => {}
+        }
         let Some(len) = kernel_of(stage) else {
             return self.answer("400 Bad Request", b"boot.img header out of range\n", None);
         };
@@ -511,6 +668,61 @@ impl Server<'_> {
             };
         }
         self.answer("200 OK", b"CRC OK; starting\n", Some(len));
+    }
+
+    /// The archive at the stage, opened if it is packed, unpacked below `base`.
+    fn tree(&mut self, packed: &[u8], base: Path) {
+        let begin = Mct::new().micros();
+        let tar = if archive::is_gzip(packed) {
+            let room = crate::unpack_room();
+            match archive::gunzip(packed, room) {
+                Ok(length) => {
+                    println!("uart_boot: the archive opens to {} bytes, in {} ms", length, ms_since(begin));
+                    &room[..length]
+                }
+                Err(error) => return self.answer_stored(base.as_str(), Err(storage::Error::Archive(error))),
+            }
+        } else {
+            packed
+        };
+        let result = storage::unpack(tar, base.as_str()).map(|done| {
+            alloc::format!(
+                "unpacked below {}: {} files ({} bytes), {} directories made, {} entries left out (links, devices), in {} ms\n",
+                base.as_str(),
+                done.files,
+                done.bytes,
+                done.directories,
+                done.skipped,
+                ms_since(begin)
+            )
+        });
+        self.answer_stored(base.as_str(), result)
+    }
+
+    /// Answers a request about USERDATA's files with what was done, also on the UART, or why
+    /// it was not.
+    fn answer_stored(&mut self, path: &str, result: Result<String, storage::Error>) {
+        use storage::Error;
+        match result {
+            Ok(text) => {
+                // A listing is the answer alone; what was changed is said on the UART too.
+                if text.lines().count() == 1 {
+                    println!("uart_boot: {}", text.trim_end());
+                }
+                self.answer("200 OK", text.as_bytes(), None)
+            }
+            Err(error) => {
+                println!("uart_boot: ERROR {}: {:?}", path, error);
+                let status = match error {
+                    Error::NotFound | Error::Ext4(exynos_5410_ext4::ext4_rs::Error::NotFound) => "404 Not Found",
+                    Error::Archive(_) | Error::BadPath => "400 Bad Request",
+                    Error::Ext4(_) => "409 Conflict",
+                    _ => "500 Internal Server Error",
+                };
+                let text = alloc::format!("{}: {:?}\n", path, error);
+                self.answer(status, text.as_bytes(), None)
+            }
+        }
     }
 
     /// Sends a whole answer and closes; `start` is the image to run once it is out.

@@ -10,17 +10,17 @@
 //! | `GET /` | a page saying what is here |
 //! | `GET /info` | SBOOT's command line, whether it is a charger's power-on, the PMIC's power-on and -off causes |
 //! | `POST /boot` (or `PUT`) | runs the body from RAM, like `EXYNBOOT` |
-//! | `POST /save` (or `PUT`) | saves the body as the application to boot (`ferrite/ferrite.bin`), then runs it |
 //! | `POST /system/<NAME>` (or `PUT`) | saves the body as `system/<NAME>` on USERDATA: `wifi.txt`, `wififw.bin`, `wifinv.txt` |
 //! | `POST /tree` (or `PUT`), `/tree/<PATH>` | unpacks the body, a tar archive, packed with gzip or not, onto USERDATA from its root (or below `<PATH>`): directories made, files written over the ones there, everything else left |
-//! | `POST /format`, the body `erase USERDATA` | formats USERDATA as our ext4, ERASING everything on it: the saved application and `system/` too. Any other body is refused, and so is a partition that is not where this phone has it |
+//! | `POST /format`, the body `erase USERDATA` | formats USERDATA as our ext4, ERASING everything on it: `init` and `system/` too. Any other body is refused, and so is a partition that is not where this phone has it |
 //! | `PUT /fs/<PATH>` (or `POST`) | makes the file `<PATH>` hold the body (which may be empty), its directories made; with a `/` at the end, makes the directory |
 //! | `DELETE /fs/<PATH>` | removes the file, or the empty directory |
 //! | `GET /fs/<PATH>` | a directory's entries (directories with a `/`, files with their size), or a file's size |
 //!
-//! `/tree` and `/fs` are for the files of the system an application starts from USERDATA (its
-//! `/bin`, `/sbin`, `/usr/lib`, ...): `tools/httpboot.py --tree`, `--put`, `--mkdir`,
-//! `--delete`, `--ls`. A `<PATH>` is from the root, `%XX` taken for bytes a URL cannot hold. The
+//! `/tree` and `/fs` are for the files of the system that is started from USERDATA (its
+//! `/bin`, `/sbin`, `/usr/lib`, ...), and for what this loader boots at power-on, `init`
+//! ([`crate::init`]): `PUT /fs/sbin/init` with an image, or with a script naming one.
+//! `tools/httpboot.py --tree`, `--put`, `--mkdir`, `--delete`, `--ls`. A `<PATH>` is from the root, `%XX` taken for bytes a URL cannot hold. The
 //! answer says what was done, or why not.
 //!
 //! For `/boot` the body is a `.bin`, or a `boot.img` whose kernel is then taken. A body needs a
@@ -36,8 +36,8 @@
 //! The address comes by DHCP and is printed; the name [`HOSTNAME`] goes with the request, which
 //! many routers then resolve. The 4412 crate's `/flash` is not here.
 //!
-//! A `POST` holds the saved application back this power-on ([`crate::hold`]); with none,
-//! [`HTTP_WINDOW_MS`] after the address came, it boots ([`crate::load_saved`]).
+//! A `POST`, `PUT` or `DELETE` holds `init` back this power-on ([`crate::hold`]); with none,
+//! [`HTTP_WINDOW_MS`] after the address came, it boots ([`crate::boot_init`]).
 //!
 //! # State
 //!
@@ -67,7 +67,7 @@ static NETWORK: &str = include_str!(concat!(env!("OUT_DIR"), "/network.txt"));
 /// The name given to DHCP (option 12).
 pub const HOSTNAME: &str = "exynos5410";
 const DHCP_TIMEOUT_MS: u64 = 15_000;
-/// How long HTTP is served after the address came before the saved application boots.
+/// How long HTTP is served after the address came before `init` boots.
 pub const HTTP_WINDOW_MS: u64 = 5000;
 
 const HTTP_PORT: u16 = 80;
@@ -89,11 +89,11 @@ const BAD_FRAMES_SHOWN: u32 = 2;
 
 const USAGE: &[u8] = b"uart_boot on the Exynos 5410 (Galaxy S4 GT-I9500)\n\
 POST (or PUT) a .bin, or a boot.img, to /boot to run it from RAM.\n\
-POST (or PUT) a .bin to /save to save it as the application to boot (ferrite/ferrite.bin), then run it.\n\
 POST (or PUT) a file to /system/<NAME> to save it on USERDATA (wifi.txt, wififw.bin, wifinv.txt).\n\
 POST (or PUT) a tar or tar.gz to /tree (or /tree/<PATH>) to unpack it onto USERDATA.\n\
 POST the words \"erase USERDATA\" to /format to make USERDATA an empty ext4: that ERASES all of it.\n\
 PUT a file to /fs/<PATH>, or nothing to /fs/<PATH>/ for a directory; DELETE /fs/<PATH>; GET /fs/<PATH>.\n\
+Booted at power-on: /sbin/init, /etc/init, /bin/init or /bin/sh, a .bin or a #! script naming one.\n\
 GET /info: SBOOT's command line and the power-on's cause.\n\
 Optional header X-CRC32: <8 hex digits>, the CRC-32 of the body.\n\
 curl --data-binary @app.bin http://<this address>/boot\n";
@@ -192,7 +192,7 @@ enum Http {
     Head(usize),
     /// Taking a body into the stage: its length, bytes so far, the CRC sent, when it began, and
     /// what it is for.
-    Body { length: usize, done: usize, want: Option<u32>, begin: u64, save: Target },
+    Body { length: usize, done: usize, want: Option<u32>, begin: u64, target: Target },
     /// The answer is out; closing. With an image to start, its length.
     Closing { start: Option<usize>, since: u64 },
 }
@@ -202,8 +202,6 @@ enum Http {
 enum Target {
     /// An image to run.
     Boot,
-    /// An image to save as the application to boot, then run.
-    Save,
     /// A file of `system/`.
     System(Name),
     /// A tar archive to unpack below this path.
@@ -365,14 +363,13 @@ fn serve(
             address = Some(smoltcp::wire::Ipv4Address::UNSPECIFIED);
             ready = Some(Mct::new().micros());
         }
-        // nothing asked for this loader in the window: the saved application
+        // nothing asked for this loader in the window: init (back here if there is none)
         if let Some(since) = ready
             && !crate::stay()
             && matches!(server.state, Http::Head(0))
             && ms_since(since) > HTTP_WINDOW_MS
-            && let Some(len) = crate::load_saved()
         {
-            crate::start(len, args);
+            crate::boot_init(args);
         }
         let superframes = server.device.chip().superframes();
         if superframes != reported_superframes {
@@ -445,7 +442,7 @@ impl Server<'_> {
                 }
                 None
             }
-            Http::Body { length, done, want, begin, save } => {
+            Http::Body { length, done, want, begin, target } => {
                 let stage = crate::staged(length);
                 let read = socket.recv_slice(&mut stage[done..]).unwrap_or(0);
                 let done = done + read;
@@ -455,11 +452,11 @@ impl Server<'_> {
                         socket.abort();
                         self.state = Http::Head(0);
                     } else {
-                        self.state = Http::Body { length, done, want, begin, save };
+                        self.state = Http::Body { length, done, want, begin, target };
                     }
                     return None;
                 }
-                self.body(length, want, begin, save);
+                self.body(length, want, begin, target);
                 None
             }
         }
@@ -472,9 +469,8 @@ impl Server<'_> {
         let mut words = head[..line_end].split(|&byte| byte == b' ');
         let method = words.next().unwrap_or(b"");
         let path = words.next().unwrap_or(b"");
-        let save = match (method, path) {
+        let target = match (method, path) {
             (b"POST" | b"PUT", b"/boot") => Target::Boot,
-            (b"POST" | b"PUT", b"/save") => Target::Save,
             (b"POST" | b"PUT", path) if path.starts_with(SYSTEM_PATH) => match Name::new(&path[SYSTEM_PATH.len()..]) {
                 Some(name) => Target::System(name),
                 None => {
@@ -521,14 +517,14 @@ impl Server<'_> {
             (b"GET", _) => {
                 return self.answer(
                     "404 Not Found",
-                    b"Not found: GET /, /info, /fs/<PATH>, POST /boot, /save, /system/<NAME>, /tree, /format, PUT or DELETE /fs/<PATH>\n",
+                    b"Not found: GET /, /info, /fs/<PATH>, POST /boot, /system/<NAME>, /tree, /format, PUT or DELETE /fs/<PATH>\n",
                     None,
                 );
             }
             _ => {
                 return self.answer(
                     "405 Method Not Allowed",
-                    b"GET /, /info, /fs/<PATH>, POST /boot, /save, /system/<NAME>, /tree, /format, PUT or DELETE /fs/<PATH>\n",
+                    b"GET /, /info, /fs/<PATH>, POST /boot, /system/<NAME>, /tree, /format, PUT or DELETE /fs/<PATH>\n",
                     None,
                 );
             }
@@ -538,15 +534,15 @@ impl Server<'_> {
         let want = header(head, b"x-crc32").and_then(parse_hex);
         let expect = header(head, b"expect").is_some_and(|value| value.eq_ignore_ascii_case(b"100-continue"));
         // A directory has no body: none said is none.
-        let Some(length) = length.or(matches!(save, Target::Directory(_)).then_some(0)) else {
+        let Some(length) = length.or(matches!(target, Target::Directory(_)).then_some(0)) else {
             return self.answer("411 Length Required", b"Send a Content-Length\n", None);
         };
         // Only a file may be empty; a directory's body is not read at all.
-        let empty_allowed = matches!(save, Target::File(_) | Target::Directory(_));
+        let empty_allowed = matches!(target, Target::File(_) | Target::Directory(_));
         if length > MAX_LEN || (length == 0 && !empty_allowed) {
             return self.answer("413 Content Too Large", b"At least 1 byte, at most 64 MiB\n", None);
         }
-        if let Target::Directory(path) = save {
+        if let Target::Directory(path) = target {
             if length != 0 {
                 return self.answer("400 Bad Request", b"A path ending in / is a directory: send no body\n", None);
             }
@@ -558,7 +554,7 @@ impl Server<'_> {
             let _ = socket.send_slice(CONTINUE);
         }
         let peer = socket.remote_endpoint().map(|endpoint| endpoint.addr);
-        match &save {
+        match &target {
             Target::System(name) => println!("uart_boot: receiving {}/{}, {} bytes over HTTP from {:?}", storage::DIR, name.as_str(), length, peer),
             Target::Tree(base) => println!("uart_boot: receiving an archive for {}, {} bytes over HTTP from {:?}", base.as_str(), length, peer),
             Target::File(path) => println!("uart_boot: receiving {}, {} bytes over HTTP from {:?}", path.as_str(), length, peer),
@@ -570,13 +566,13 @@ impl Server<'_> {
         stage[..early].copy_from_slice(&self.request[head_end..head_end + early]);
         let begin = Mct::new().micros();
         if early == length {
-            return self.body(length, want, begin, save);
+            return self.body(length, want, begin, target);
         }
-        self.state = Http::Body { length, done: early, want, begin, save };
+        self.state = Http::Body { length, done: early, want, begin, target };
     }
 
     /// The whole body is at the stage: check it and answer.
-    fn body(&mut self, length: usize, want: Option<u32>, begin: u64, save: Target) {
+    fn body(&mut self, length: usize, want: Option<u32>, begin: u64, target: Target) {
         // The peer has sent everything and now waits, saying nothing, while the body is
         // written to the card, which nothing here polls the network during: for a tree that
         // can take longer than a quiet peer is given. The timeout is back with the next
@@ -600,7 +596,7 @@ impl Server<'_> {
             println!("uart_boot: ERROR CRC {:#010x}, sent {:#010x}", got, want);
             return self.answer("400 Bad Request", b"CRC mismatch: X-CRC32 does not match the body\n", None);
         }
-        if let Target::System(name) = save {
+        if let Target::System(name) = target {
             let begin = Mct::new().micros();
             return match storage::write_file(name.as_str(), stage) {
                 Ok(()) => {
@@ -613,7 +609,7 @@ impl Server<'_> {
                 }
             };
         }
-        match save {
+        match target {
             Target::Format => {
                 if stage.trim_ascii() != FORMAT_WORDS {
                     return self.answer(
@@ -653,20 +649,6 @@ impl Server<'_> {
             return self.answer("400 Bad Request", b"No zImage magic at 0x24: send a .bin from make bin\n", None);
         }
         println!("uart_boot: CRC OK");
-        if let Target::Save = save {
-            let begin = Mct::new().micros();
-            let image = &crate::staged(len)[..];
-            return match storage::save(image, crc::crc32(image)) {
-                Ok(()) => {
-                    println!("uart_boot: saved {}/{}, {} bytes, in {} ms", storage::SAVED_DIR, storage::SAVED_FILE, len, ms_since(begin));
-                    self.answer("200 OK", b"CRC OK; saved; starting\n", Some(len))
-                }
-                Err(error) => {
-                    println!("uart_boot: ERROR saving {}/{}: {:?}", storage::SAVED_DIR, storage::SAVED_FILE, error);
-                    self.answer("500 Internal Server Error", b"Not saved, not started: see the UART\n", None)
-                }
-            };
-        }
         self.answer("200 OK", b"CRC OK; starting\n", Some(len));
     }
 

@@ -279,19 +279,40 @@ To load again, restart the phone: the applications' `r` key, or hold power + vol
 typed, so the applications' keys work from the same window; Ctrl-C or Ctrl-] quits.
 
 Keys in `uart_boot`: `r` restart, `d` restart into download mode, `p` power off, `i` print the
-boot state again, `s` stay (no autoboot this power-on), `b` boot the saved application now.
+boot state again, `s` stay (no autoboot this power-on), `b` boot `init` now.
 
-### The saved application
+### Booted at power-on: `init`
 
-An application saved on USERDATA (our ext4) as `ferrite/ferrite.bin` boots by itself: the
-UART's header (`EXYNBOOT`, length, CRC-32) followed by the image, checked against that CRC when
-read. `uart_boot` starts it 5 s after WiFi has its address, or 3 s after the first 2 s without
+`uart_boot` boots `init` from USERDATA (our ext4) by itself, looking for it as Linux looks for
+its first program: the path an `init=` on SBOOT's command line names, then `/sbin/init`,
+`/etc/init`, `/bin/init`, `/bin/sh`. The first that can be started is; one that is missing, or
+is neither of the two below, is passed over (and said on the UART).
+
+- An **image**, a `make bin` output as it is sent to `/boot`: read to `0x50000000` and started,
+  with SBOOT's `r0`-`r2`.
+- A **script**, a file starting with `#!`: its first line names its interpreter, an image on
+  USERDATA by its path, and at most one argument, all that follows the path. The interpreter
+  is started in the script's place (one level: an interpreter is an image), and handed the
+  script in its ATAGS, written over SBOOT's at the same address: the command line is SBOOT's,
+  then the first line's argument, then `script=<path>`; `ATAG_INITRD2` gives the script's
+  bytes in DRAM (all of them, right after the list, below `0x40008000`) and their count. A
+  script is at most 16 KiB.
+
+```sh
+python3 tools/httpboot.py --host 192.168.88.160 --put target/armv7a-none-eabihf/release/cpu_test.bin=/sbin/init
+```
+
+```text
+#!/boot/kernel.bin console=uart2 quiet
+whatever the interpreter reads from here on
+```
+
+`uart_boot` starts it 5 s after WiFi has its address, or 3 s after the first 2 s without
 WiFi, unless something asked for the loader first: volume down held at power-on, the key `s`,
-an image over the UART, or any `POST` over HTTP. So sending an image as usual, with `--wait`
-from before the restart, still runs it instead. `POST /save` (`httpboot.py --save IMAGE`)
-saves the image as the one to boot, the one before kept as `ferrite/ferrite.old`, and runs it;
-an application may write the file itself (ferrite-ui-xxl's `fr firmware`). Without the file,
-or with a bad one, `uart_boot` keeps waiting.
+an image over the UART, or any `POST`, `PUT` or `DELETE` over HTTP. So sending an image as
+usual, with `--wait` from before the restart, still runs it instead. `init` is a file like any
+other on USERDATA: `--put`, `--tree` and `--delete` write and remove it, and an application may
+write it itself. Without one that can be started, `uart_boot` keeps waiting.
 
 ### Charging while off
 
@@ -300,7 +321,7 @@ A charger plugged into a phone that is off makes SBOOT start `uart_boot` too, wi
 screen (`uart_boot/src/charge.rs`), as the stock firmware does: a battery filling green and
 the charge in percent, the screen off after 8 s (the UART's keys still work), back on at a short press of the
 power key.
-Holding the key 2 s turns the phone on (WiFi, then the saved application); pulling the cable
+Holding the key 2 s turns the phone on (WiFi, then `init`); pulling the cable
 out powers it off. `GET /info` shows SBOOT's command line and the PMIC's power-on cause. A
 build with `UART_BOOT_CHARGE=1` shows the screen at every power-on, to try it from RAM
 (`cargo build --release -p uart_boot`, then `httpboot.py`).
@@ -366,7 +387,7 @@ curl http://192.168.88.160/fs/bin                       # list: directories with
 ```
 
 The file system itself is made anew by `POST /format`, which ERASES all of USERDATA: every
-file, the saved application, and `system/` (so a `uart_boot` built without `firmware/wifi/`
+file, `init`, and `system/` (so a `uart_boot` built without `firmware/wifi/`
 has no WiFi after it until the three files are sent again, which then takes the UART). It asks
 for the body `erase USERDATA`, and refuses a partition that is not where this phone has it;
 whether a file system of ours or anyone else's was there, it is formatted. `httpboot.py
@@ -379,7 +400,7 @@ curl --data "erase USERDATA" http://192.168.88.160/format
 
 A file is written in place after the one there is removed, so a power loss in the middle can
 leave it short, and a tree half unpacked: send it again. Like every `POST`, these keep
-`uart_boot` from starting the saved application, so several can follow each other, and an
+`uart_boot` from booting `init`, so several can follow each other, and an
 image after them (`httpboot.py --tree root/ nuve.bin` does both, the tree first). The archive
 reading and the writing are in `uart_boot/src/archive.rs` and `tree.rs`, which know nothing of
 the card: tried on a host against an ext4 in memory, checked with `e2fsck`. On the

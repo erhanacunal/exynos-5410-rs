@@ -9,22 +9,24 @@ skipped. The image goes with its CRC-32 in `X-CRC32`, which the phone checks.
     httpboot.py --host 192.168.88.160 IMAGE      run it from RAM
     httpboot.py --wait 30 IMAGE                  retry for up to 30 s: start the script, then
                                                  power on or restart the phone
-    httpboot.py --save IMAGE                     save it as the application uart_boot boots
-                                                 at power-on (ferrite/ferrite.bin), then run it
     httpboot.py --system FILE [--system FILE]    save files in system/ on USERDATA (its ext4)
     httpboot.py --tree DIR                       pack DIR and unpack it onto USERDATA from its
                                                  root: DIR/bin/x becomes /bin/x
     httpboot.py --tree ROOT.tar.gz --at /usr     unpack an archive (tar, tar.gz) below /usr
     httpboot.py --put hello=/bin/hello           write one file (LOCAL=REMOTE), its
                                                  directories made
+    httpboot.py --put app.bin=/sbin/init         make an image the one uart_boot boots at
+                                                 power-on: init, looked for at /sbin/init,
+                                                 /etc/init, /bin/init, /bin/sh; a script
+                                                 (#!/path/of/an/image argument) does too
     httpboot.py --mkdir /tmp --delete /bin/old   make a directory; remove a file or an empty
                                                  directory
     httpboot.py --ls /bin                        list a directory
     httpboot.py --format                         format USERDATA as our ext4, ERASING all of
                                                  it; asks first, unless --yes
 
-The files written with --tree, --put and --mkdir are those of the system an application starts
-from USERDATA. They are done in the order format, system, tree, mkdir, put, delete, ls, all before IMAGE, and
+The files written with --tree, --put and --mkdir are those of the system that is started from
+USERDATA. They are done in the order format, system, tree, mkdir, put, delete, ls, all before IMAGE, and
 what follows a step that failed is not done: `--format --system ... --tree root/` makes
 USERDATA anew and fills it in one go.
 
@@ -196,14 +198,12 @@ def main():
                         help="list a directory on USERDATA (repeatable)")
     parser.add_argument("--format", action="store_true",
                         help="format USERDATA as our ext4 first: ERASES everything on it, "
-                             "the saved application and system/ too")
+                             "init and system/ too")
     parser.add_argument("--yes", action="store_true", help="do not ask before --format")
     parser.add_argument("--host", default=os.environ.get("EXYNOS_HOST") or "exynos5410",
                         help="the phone's address or name (default $EXYNOS_HOST, else exynos5410)")
     parser.add_argument("--wait", type=float, default=0.0, metavar="SECONDS",
                         help="retry connecting for this long, while the phone starts")
-    parser.add_argument("--save", action="store_true",
-                        help="POST /save: keep IMAGE as the application booted at power-on, then run it")
     args = parser.parse_args()
     files = args.tree or args.mkdir or args.put or args.delete or args.ls or args.format
     if args.image is None and not args.system and not files:
@@ -215,8 +215,8 @@ def main():
     image = load(args.image) if args.image is not None else None
     if args.format:
         if not args.yes:
-            log("httpboot: --format ERASES everything on USERDATA of %s: its files, the saved" % args.host)
-            log("httpboot: application, system/ (the WiFi firmware and network, unless sent again).")
+            log("httpboot: --format ERASES everything on USERDATA of %s: its files, init," % args.host)
+            log("httpboot: system/ (the WiFi firmware and network, unless sent again).")
             try:
                 answer = input("Type erase to go on: ")
             except EOFError:
@@ -241,8 +241,7 @@ def main():
     for argument in args.ls:
         ok = send(args.host, b"", args.wait, "/fs" + remote(argument), "GET") and ok
     if args.image is not None:
-        path = "/save" if args.save else "/boot"
-        ok = send(args.host, image, args.wait, path) and ok
+        ok = send(args.host, image, args.wait) and ok
     sys.exit(0 if ok else 1)
 
 

@@ -25,18 +25,20 @@
 //!    network, and [`net`] serves HTTP and the UART together, for good. Its address is printed,
 //!    with `send a .bin` again.
 //! 3. Without WiFi, or if it does not come up, the UART alone.
-//! 4. Then, if nothing has asked for this loader, the application saved on USERDATA
-//!    (`ferrite/ferrite.bin`, [`storage::read_saved`]) is read, checked against the CRC saved
-//!    with it and started: [`net::HTTP_WINDOW_MS`] after the address came, or
-//!    [`AUTOBOOT_MS`] after step 1 without WiFi. Without one, or with a bad one, this keeps
-//!    waiting: a broken saved application never locks the phone out.
+//! 4. Then, if nothing has asked for this loader, `init` is looked for on USERDATA as Linux
+//!    looks for its first program ([`init`]): the path an `init=` on SBOOT's command line
+//!    names, then `/sbin/init`, `/etc/init`, `/bin/init`, `/bin/sh`. The first that is an
+//!    image is read and started; the first that is a script (`#!`) has the image its first
+//!    line names read and started, and handed the script ([`hand_over`]). This happens
+//!    [`net::HTTP_WINDOW_MS`] after the address came, or [`AUTOBOOT_MS`] after step 1 without
+//!    WiFi. With none that can be started, this keeps waiting: a broken `init` never locks the
+//!    phone out.
 //!
-//! What asks for this loader, and so holds the saved application back this power-on: volume
-//! down held at power-on, the key `s`, an image arriving over the UART, or a `POST` to `/boot`,
-//! `/save`, `/system/<NAME>`, `/tree` or `/fs/<PATH>` (the last two write the files of the
-//! system an application starts from USERDATA: [`net`], [`storage`]). The key `b` boots the saved application at once. `POST /save`
-//! saves its body as the application to boot (the one before kept as `ferrite/ferrite.old`),
-//! then runs it.
+//! What asks for this loader, and so holds `init` back this power-on: volume down held at
+//! power-on, the key `s`, an image arriving over the UART, or a `POST`, `PUT` or `DELETE` over
+//! HTTP (`/boot`, `/system/<NAME>`, `/tree`, `/fs/<PATH>`, `/format`: [`net`], [`storage`]).
+//! The key `b` boots `init` at once. `init` is written like any file of USERDATA:
+//! `PUT /fs/sbin/init` (`tools/httpboot.py --put app.bin=/sbin/init`), or with a whole tree.
 //!
 //! # Starting an image
 //!
@@ -45,6 +47,8 @@
 //! address. The bootloader's `r0`-`r2` are passed on, so the application sees the same ATAGS.
 //! With WiFi the MMU and caches are on: [`start`] powers the chip off, writes everything out to
 //! DRAM and turns them off first, so the application finds the state the UART path leaves.
+//! Only the interpreter of a script gets another list than SBOOT's, at the same address: the
+//! command line made longer and the script as its ramdisk ([`init`]).
 //!
 //! # A charger plugged into a phone that was off
 //!
@@ -53,8 +57,7 @@
 //! the phone on as above. `GET /info` shows SBOOT's command line and the PMIC's power-on cause.
 //!
 //! Keys while waiting: `r` restart, `d` restart into download mode, `p` power off, `i` print
-//! the boot state again, `s` stay here (no autoboot this power-on), `b` boot the saved
-//! application now.
+//! the boot state again, `s` stay here (no autoboot this power-on), `b` boot `init` now.
 
 #![no_std]
 #![no_main]
@@ -64,6 +67,7 @@ extern crate alloc;
 mod archive;
 mod charge;
 mod crc;
+mod init;
 mod net;
 mod storage;
 mod tree;
@@ -101,7 +105,7 @@ const ZIMAGE_MAGIC: u32 = 0x016f_2818;
 const GAP_MS: u64 = 2000;
 /// The UART alone at power-on, before WiFi takes some seconds to come up.
 const UART_FIRST_MS: u64 = 2000;
-/// Without WiFi, the UART alone for this long more before the saved application boots.
+/// Without WiFi, the UART alone for this long more before `init` boots.
 const AUTOBOOT_MS: u64 = 3000;
 
 /// SBOOT's `r2`: its ATAGS.
@@ -122,10 +126,10 @@ pub fn info() -> alloc::string::String {
     text
 }
 
-/// Set: the saved application is not booted this power-on.
+/// Set: `init` is not booted this power-on.
 static STAY: AtomicBool = AtomicBool::new(false);
 
-/// Whether the saved application stays unbooted this power-on.
+/// Whether `init` stays unbooted this power-on.
 pub fn stay() -> bool {
     STAY.load(Ordering::Relaxed)
 }
@@ -133,7 +137,7 @@ pub fn stay() -> bool {
 /// No autoboot this power-on (said once).
 pub fn hold(why: &str) {
     if !STAY.swap(true, Ordering::Relaxed) {
-        println!("uart_boot: {}: staying here, not booting {}/{}", why, storage::SAVED_DIR, storage::SAVED_FILE);
+        println!("uart_boot: {}: staying here, not booting init", why);
     }
 }
 
@@ -144,24 +148,82 @@ fn volume_down_held() -> bool {
     !keys::VOLUME_DOWN.read()
 }
 
-/// The saved application read into [`STAGE`] and checked: its length. `None`, and why printed,
-/// otherwise; then nothing more boots by itself this power-on. Needs the MMU on.
-pub fn load_saved() -> Option<usize> {
+/// `init` looked for on USERDATA ([`init::find`]), its image read into [`STAGE`]. `None`, and
+/// why printed, without one; then nothing more boots by itself this power-on. Needs the MMU on.
+fn load_init() -> Option<init::Init> {
     let begin = Mct::new().micros();
-    match storage::read_saved(staged(MAX_LEN)) {
-        Ok((len, crc)) if has_zimage_magic() => {
+    let cmdline = Atags::new(ATAGS.load(Ordering::Relaxed)).and_then(|tags| tags.cmdline());
+    let requested = cmdline.and_then(init::requested);
+    let passed = |path: &str, why: &init::Why| println!("uart_boot: {}: {:?}, passed over", path, why);
+    match storage::find_init(requested, staged(MAX_LEN), passed) {
+        Ok(Some(found)) => {
             let ms = (Mct::new().micros() - begin) / 1000;
-            println!("uart_boot: {}/{}: {} bytes, CRC {:#010x} OK, read in {} ms", storage::SAVED_DIR, storage::SAVED_FILE, len, crc, ms);
-            return Some(len);
+            match &found.script {
+                Some(script) => println!(
+                    "uart_boot: init is the script {} ({} bytes): its interpreter {}, {} bytes, read in {} ms",
+                    script.path,
+                    script.text.len(),
+                    found.path,
+                    found.len,
+                    ms
+                ),
+                None => println!("uart_boot: init is {}: {} bytes, read in {} ms", found.path, found.len, ms),
+            }
+            return Some(found);
         }
-        Ok(_) => println!("uart_boot: {}/{}: no zImage magic", storage::SAVED_DIR, storage::SAVED_FILE),
-        Err(storage::Error::NotFound) => println!("uart_boot: no {}/{} to boot", storage::SAVED_DIR, storage::SAVED_FILE),
-        Err(error) => println!("uart_boot: {}/{}: {:?}", storage::SAVED_DIR, storage::SAVED_FILE, error),
+        Ok(None) => println!("uart_boot: no init to boot (looked at {:?})", init::PATHS),
+        Err(error) => println!("uart_boot: init: {:?}", error),
     }
     STAY.store(true, Ordering::Relaxed);
     println!("uart_boot: send a .bin");
     None
 }
+
+/// Where the image's link address is, and so where the room for the ATAGS below it ends.
+const ATAGS_END: usize = 0x4000_8000;
+/// The longest ATAGS list taken, in words: SBOOT's is some hundred.
+const ATAGS_WORDS_MAX: usize = 2048;
+
+/// Writes the ATAGS the interpreter of `script` gets ([`init::parameters`]) over SBOOT's, at
+/// the same address, the script after them. `Err` with why, and nothing written, if there is
+/// no list of SBOOT's below the image or the new one does not fit there.
+fn hand_over(script: &init::Script, args: &BootArgs) -> Result<(), &'static str> {
+    let base = args.r2 as usize;
+    if !(soc::DRAM_BASE..ATAGS_END).contains(&base) || Atags::new(args.r2).is_none() {
+        return Err("no ATAGS below the image to hand it over in");
+    }
+    let words = ((ATAGS_END - base) / 4).min(ATAGS_WORDS_MAX);
+    // SAFETY: base..ATAGS_END is DRAM below this program's link address, where SBOOT left its
+    // list (`Atags::new` found its first tag at `base`, aligned) and nothing else is.
+    let tags: alloc::vec::Vec<u32> = (0..words).map(|index| unsafe { ((base + index * 4) as *const u32).read_volatile() }).collect();
+    let bytes = init::parameters(&tags, args.r2, script);
+    if bytes.len() > ATAGS_END - base {
+        return Err("no room below the image for the ATAGS and the script");
+    }
+    // SAFETY: the same range, which the new list and the script fit in; `tags` is a copy, and
+    // `info` and `report` read the list anew each time. This program starts at ATAGS_END.
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), base as *mut u8, bytes.len()) };
+    if let Some(cmdline) = Atags::new(args.r2).and_then(|tags| tags.cmdline()) {
+        println!("uart_boot: cmdline for the interpreter: {}", cmdline);
+    }
+    Ok(())
+}
+
+/// Boots `init` from USERDATA. Returns, with why printed and nothing more booting by itself
+/// this power-on, if there is none that can be started. Needs the MMU on.
+pub fn boot_init(args: &BootArgs) {
+    let Some(found) = load_init() else { return };
+    if let Some(script) = &found.script
+        && let Err(why) = hand_over(script, args)
+    {
+        println!("uart_boot: {}: {}", script.path, why);
+        STAY.store(true, Ordering::Relaxed);
+        println!("uart_boot: send a .bin");
+        return;
+    }
+    start(found.len, args);
+}
+
 /// Time for the host's sender to exit and a terminal to take the port back before the
 /// application speaks.
 const HANDOVER_MS: u64 = 300;
@@ -196,11 +258,7 @@ fn key(byte: u8, args: &BootArgs) {
         b'p' => pmu::power_off(),
         b'i' => report(args),
         b's' => hold("key s"),
-        b'b' if mmu::is_enabled() => {
-            if let Some(len) = load_saved() {
-                start(len, args);
-            }
-        }
+        b'b' if mmu::is_enabled() => boot_init(args),
         b'b' => println!("uart_boot: b: USERDATA is read after the first {} ms", UART_FIRST_MS),
         _ => {}
     }
@@ -421,7 +479,7 @@ fn main(args: BootArgs) -> ! {
     }
     storage::init();
     if !stay() {
-        println!("uart_boot: then {}/{}, unless asked to stay (s, volume down, an image)", storage::SAVED_DIR, storage::SAVED_FILE);
+        println!("uart_boot: then init from USERDATA, unless asked to stay (s, volume down, an image)");
     }
     if let Some(settings) = net::settings() {
         println!("uart_boot: joining WiFi (UART still served after it)");
@@ -430,10 +488,8 @@ fn main(args: BootArgs) -> ! {
     } else if !stay() {
         uart_for(mct, AUTOBOOT_MS, &args);
     }
-    if !stay()
-        && let Some(len) = load_saved()
-    {
-        start(len, &args);
+    if !stay() {
+        boot_init(&args);
     }
     println!("uart_boot: send a .bin (UART)");
     loop {

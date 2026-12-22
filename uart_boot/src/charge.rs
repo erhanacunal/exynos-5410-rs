@@ -6,7 +6,7 @@
 //!
 //! - A short press of the power key shows it again for [`SHOW_MS`].
 //! - A long press (2 s) turns the phone on: [`run`] returns, and the power-on goes on as any
-//!   other (WiFi, then the saved application).
+//!   other (WiFi, then `init`).
 //! - The cable pulled out: power off, as the stock firmware does.
 //! - Keys on the UART, the screen on or off: `r`, `d`, `p`, `i` as ever; `b` turns the phone
 //!   on as a long press does.

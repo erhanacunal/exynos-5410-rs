@@ -314,6 +314,14 @@ usual, with `--wait` from before the restart, still runs it instead. `init` is a
 other on USERDATA: `--put`, `--tree` and `--delete` write and remove it, and an application may
 write it itself. Without one that can be started, `uart_boot` keeps waiting.
 
+Run on the phone (2026-12-22, the loader itself sent to `/boot`): with `/sbin/init` a script
+naming a program that is no image, it is passed over and `cpu_test.bin` as `/bin/init` is
+read in 17 ms and started; with `/etc/init` holding `#!/boot/cpu_test.bin hello=world second`
+(81 bytes), `cpu_test` starts and lists SBOOT's tags, the command line ending in
+`hello=world second script=/etc/init`, and `Initrd` at 0x40000438, 81 bytes. With nothing
+that can be started the loader says so and waits. WiFi came up from
+`/usr/lib/firmware/wifi/` and `/etc/wifi.txt`, and `POST /system/wifi.txt` saved `/etc/wifi.txt`.
+
 ### Charging while off
 
 A charger plugged into a phone that is off makes SBOOT start `uart_boot` too, with

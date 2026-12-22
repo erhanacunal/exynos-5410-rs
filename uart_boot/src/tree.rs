@@ -62,7 +62,7 @@ pub fn clean_path(path: &str) -> Option<String> {
 
 /// Makes the directory at `path` (clean, see [`clean_path`]) and every one above it that is
 /// not there: how many it made. A file in the way is `NotDir`.
-async fn make_directories<D: BlockDevice>(fs: &mut Ext4<D>, path: &str) -> Result<u32, Error> {
+pub(crate) async fn make_directories<D: BlockDevice>(fs: &mut Ext4<D>, path: &str) -> Result<u32, Error> {
     let mut made = 0;
     let ends = path.match_indices('/').map(|(at, _)| at).skip(1).chain(core::iter::once(path.len()));
     for end in ends.filter(|&end| end > 1) {
@@ -98,7 +98,7 @@ async fn replace_file<D: BlockDevice>(fs: &mut Ext4<D>, path: &str, data: &[u8])
 }
 
 /// The directory `path` (clean) is in.
-fn parent(path: &str) -> &str {
+pub(crate) fn parent(path: &str) -> &str {
     &path[..path.rfind('/').unwrap_or(0).max(1)]
 }
 

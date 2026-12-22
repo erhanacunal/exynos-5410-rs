@@ -9,7 +9,8 @@ skipped. The image goes with its CRC-32 in `X-CRC32`, which the phone checks.
     httpboot.py --host 192.168.88.160 IMAGE      run it from RAM
     httpboot.py --wait 30 IMAGE                  retry for up to 30 s: start the script, then
                                                  power on or restart the phone
-    httpboot.py --system FILE [--system FILE]    save files in system/ on USERDATA (its ext4)
+    httpboot.py --system FILE [--system FILE]    save WiFi's files on USERDATA (its ext4):
+                                                 /etc/wifi.txt, /usr/lib/firmware/wifi/
     httpboot.py --tree DIR                       pack DIR and unpack it onto USERDATA from its
                                                  root: DIR/bin/x becomes /bin/x
     httpboot.py --tree ROOT.tar.gz --at /usr     unpack an archive (tar, tar.gz) below /usr
@@ -30,9 +31,10 @@ USERDATA. They are done in the order format, system, tree, mkdir, put, delete, l
 what follows a step that failed is not done: `--format --system ... --tree root/` makes
 USERDATA anew and fills it in one go.
 
-`--system` takes the WiFi files under their names in `firmware/wifi/` and saves them as
-uart_boot reads them: bcmdhd_sta.bin as wififw.bin, nvram_net.txt as wifinv.txt, network.txt
-as wifi.txt; any other file under its own name, in lower case. NAME=FILE gives the name.
+`--system` takes the WiFi files under their names in `firmware/wifi/` and saves them where
+uart_boot reads them: bcmdhd_sta.bin as /usr/lib/firmware/wifi/wififw.bin, nvram_net.txt as
+/usr/lib/firmware/wifi/wifinv.txt, network.txt as /etc/wifi.txt. NAME=FILE gives the name
+(wififw.bin, wifinv.txt or wifi.txt) to a file called otherwise.
 
 The host defaults to $EXYNOS_HOST, else `exynos5410`, the name uart_boot gives DHCP (many
 routers resolve it, often as `exynos5410.lan` or `exynos5410.local`). Plain curl works too,
@@ -104,19 +106,19 @@ def connect(host, wait_s):
 
 
 SYSTEM_NAMES = {"bcmdhd_sta.bin": "wififw.bin", "nvram_net.txt": "wifinv.txt", "network.txt": "wifi.txt"}
-NAME_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789.-_")
 
 
 def system_file(argument):
-    """(name in system/, bytes) for a --system argument: FILE or NAME=FILE."""
+    """(the name uart_boot knows it by, bytes) for a --system argument: FILE or NAME=FILE."""
     if "=" in argument and not os.path.exists(argument):
         name, path = argument.split("=", 1)
     else:
         path = argument
         base = os.path.basename(path)
         name = SYSTEM_NAMES.get(base, base.lower())
-    if not name or len(name) > 32 or name[0] == "." or set(name) - NAME_CHARS:
-        raise SystemExit("httpboot: %r: a name of lower case letters, digits, . - _, at most 32" % name)
+    if name not in SYSTEM_NAMES.values():
+        raise SystemExit("httpboot: --system %r: one of %s (NAME=FILE names a file called otherwise)" % (
+            name, ", ".join(sorted(set(SYSTEM_NAMES) | set(SYSTEM_NAMES.values())))))
     with open(path, "rb") as file:
         return name, file.read()
 
@@ -183,7 +185,7 @@ def main():
     parser = argparse.ArgumentParser(description="Send an image to uart_boot over HTTP.")
     parser.add_argument("image", nargs="?", help="a make bin output, <app>.bin, or a boot.img")
     parser.add_argument("--system", action="append", default=[], metavar="[NAME=]FILE",
-                        help="save FILE in system/ on USERDATA (repeatable), before IMAGE if both")
+                        help="save a WiFi file on USERDATA, where uart_boot reads it (repeatable), before IMAGE if both")
     parser.add_argument("--tree", action="append", default=[], metavar="DIR|ARCHIVE",
                         help="unpack a directory, or a tar or tar.gz, onto USERDATA (repeatable)")
     parser.add_argument("--at", default="/", metavar="PATH",
@@ -198,7 +200,7 @@ def main():
                         help="list a directory on USERDATA (repeatable)")
     parser.add_argument("--format", action="store_true",
                         help="format USERDATA as our ext4 first: ERASES everything on it, "
-                             "init and system/ too")
+                             "init and the WiFi files too")
     parser.add_argument("--yes", action="store_true", help="do not ask before --format")
     parser.add_argument("--host", default=os.environ.get("EXYNOS_HOST") or "exynos5410",
                         help="the phone's address or name (default $EXYNOS_HOST, else exynos5410)")
@@ -216,7 +218,7 @@ def main():
     if args.format:
         if not args.yes:
             log("httpboot: --format ERASES everything on USERDATA of %s: its files, init," % args.host)
-            log("httpboot: system/ (the WiFi firmware and network, unless sent again).")
+            log("httpboot: the WiFi firmware and network (unless sent again).")
             try:
                 answer = input("Type erase to go on: ")
             except EOFError:

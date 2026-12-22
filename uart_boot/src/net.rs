@@ -1,5 +1,6 @@
 //! Images over WiFi: the chip brought up as in `wifi_test` (SDIO at 50 MHz), its firmware and
-//! the network to join from USERDATA's `system/` ([`crate::storage`]) or else built in, WPA2,
+//! the network to join from USERDATA (`/usr/lib/firmware/wifi/`, `/etc/wifi.txt`:
+//! [`crate::storage`]) or else built in, WPA2,
 //! `smoltcp` with DHCP, and an HTTP server on port 80, polled together with the UART protocol
 //! of [`crate`].
 //!
@@ -10,9 +11,9 @@
 //! | `GET /` | a page saying what is here |
 //! | `GET /info` | SBOOT's command line, whether it is a charger's power-on, the PMIC's power-on and -off causes |
 //! | `POST /boot` (or `PUT`) | runs the body from RAM, like `EXYNBOOT` |
-//! | `POST /system/<NAME>` (or `PUT`) | saves the body as `system/<NAME>` on USERDATA: `wifi.txt`, `wififw.bin`, `wifinv.txt` |
+//! | `POST /system/<NAME>` (or `PUT`) | saves the body where WiFi's file of that name is kept on USERDATA: `wifi.txt` as `/etc/wifi.txt`, `wififw.bin` and `wifinv.txt` in `/usr/lib/firmware/wifi/` |
 //! | `POST /tree` (or `PUT`), `/tree/<PATH>` | unpacks the body, a tar archive, packed with gzip or not, onto USERDATA from its root (or below `<PATH>`): directories made, files written over the ones there, everything else left |
-//! | `POST /format`, the body `erase USERDATA` | formats USERDATA as our ext4, ERASING everything on it: `init` and `system/` too. Any other body is refused, and so is a partition that is not where this phone has it |
+//! | `POST /format`, the body `erase USERDATA` | formats USERDATA as our ext4, ERASING everything on it: `init` and the WiFi files too. Any other body is refused, and so is a partition that is not where this phone has it |
 //! | `PUT /fs/<PATH>` (or `POST`) | makes the file `<PATH>` hold the body (which may be empty), its directories made; with a `/` at the end, makes the directory |
 //! | `DELETE /fs/<PATH>` | removes the file, or the empty directory |
 //! | `GET /fs/<PATH>` | a directory's entries (directories with a `/`, files with their size), or a file's size |
@@ -89,7 +90,8 @@ const BAD_FRAMES_SHOWN: u32 = 2;
 
 const USAGE: &[u8] = b"uart_boot on the Exynos 5410 (Galaxy S4 GT-I9500)\n\
 POST (or PUT) a .bin, or a boot.img, to /boot to run it from RAM.\n\
-POST (or PUT) a file to /system/<NAME> to save it on USERDATA (wifi.txt, wififw.bin, wifinv.txt).\n\
+POST (or PUT) a file to /system/<NAME> to save it on USERDATA: wifi.txt as /etc/wifi.txt,\n\
+wififw.bin and wifinv.txt in /usr/lib/firmware/wifi/.\n\
 POST (or PUT) a tar or tar.gz to /tree (or /tree/<PATH>) to unpack it onto USERDATA.\n\
 POST the words \"erase USERDATA\" to /format to make USERDATA an empty ext4: that ERASES all of it.\n\
 PUT a file to /fs/<PATH>, or nothing to /fs/<PATH>/ for a directory; DELETE /fs/<PATH>; GET /fs/<PATH>.\n\
@@ -106,19 +108,19 @@ pub struct Settings {
     passphrase: String,
 }
 
-/// One file of `system/`, else the build's copy; `None` if neither has it.
-fn file(name: &str, built_in: &'static [u8]) -> Option<&'static [u8]> {
-    match storage::read_file(name) {
+/// The file at `path` on USERDATA, else the build's copy; `None` if neither has it.
+fn file(path: &str, built_in: &'static [u8]) -> Option<&'static [u8]> {
+    match storage::read_file(path) {
         Ok(data) if !data.is_empty() => {
-            println!("uart_boot: {}/{} from USERDATA, {} bytes", storage::DIR, name, data.len());
+            println!("uart_boot: {} from USERDATA, {} bytes", path, data.len());
             return Some(Vec::leak(data));
         }
-        Ok(_) => println!("uart_boot: {}/{} is empty", storage::DIR, name),
+        Ok(_) => println!("uart_boot: {} is empty", path),
         Err(storage::Error::NotFound) => {}
-        Err(error) => println!("uart_boot: {}/{}: {:?}", storage::DIR, name, error),
+        Err(error) => println!("uart_boot: {}: {:?}", path, error),
     }
     (!built_in.is_empty()).then(|| {
-        println!("uart_boot: {} built in, {} bytes", name, built_in.len());
+        println!("uart_boot: {} built in, {} bytes", path, built_in.len());
         built_in
     })
 }
@@ -136,9 +138,9 @@ pub fn settings() -> Option<Settings> {
         (firmware, nvram, network) => {
             println!(
                 "uart_boot: no WiFi: missing{}{}{} (POST /system/<NAME> them over WiFi from a build that has them)",
-                if firmware.is_none() { " wififw.bin" } else { "" },
-                if nvram.is_none() { " wifinv.txt" } else { "" },
-                if network.is_none() { " wifi.txt (a name and an 8-63 character passphrase)" } else { "" }
+                if firmware.is_none() { " /usr/lib/firmware/wifi/wififw.bin" } else { "" },
+                if nvram.is_none() { " /usr/lib/firmware/wifi/wifinv.txt" } else { "" },
+                if network.is_none() { " /etc/wifi.txt (a name and an 8-63 character passphrase)" } else { "" }
             );
             None
         }
@@ -202,7 +204,7 @@ enum Http {
 enum Target {
     /// An image to run.
     Boot,
-    /// A file of `system/`.
+    /// One of WiFi's files, by its name.
     System(Name),
     /// A tar archive to unpack below this path.
     Tree(Path),
@@ -255,7 +257,7 @@ const TREE_PATH: &[u8] = b"/tree";
 const FS_PATH: &[u8] = b"/fs/";
 const BAD_PATH: &[u8] = b"A path from the root, without .. in it, at most 255 bytes\n";
 
-/// A file name of `system/`.
+/// The name of one of WiFi's files ([`storage::place`]).
 #[derive(Clone, Copy)]
 struct Name {
     bytes: [u8; storage::NAME_MAX],
@@ -264,7 +266,7 @@ struct Name {
 
 impl Name {
     fn new(name: &[u8]) -> Option<Self> {
-        if !storage::valid_name(name) {
+        if !storage::valid_name(name) || storage::place(core::str::from_utf8(name).ok()?).is_none() {
             return None;
         }
         let mut bytes = [0; storage::NAME_MAX];
@@ -272,8 +274,9 @@ impl Name {
         Some(Self { bytes, len: name.len() })
     }
 
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("?")
+    /// Where the file is kept.
+    fn path(&self) -> &'static str {
+        core::str::from_utf8(&self.bytes[..self.len]).ok().and_then(storage::place).unwrap_or("?")
     }
 }
 
@@ -476,7 +479,7 @@ impl Server<'_> {
                 None => {
                     return self.answer(
                         "400 Bad Request",
-                        b"POST /system/<NAME>: lower case letters, digits, . - _, at most 32 (wifi.txt, wififw.bin, wifinv.txt)\n",
+                        b"POST /system/<NAME>: wifi.txt (kept as /etc/wifi.txt), wififw.bin or wifinv.txt (in /usr/lib/firmware/wifi/)\n",
                         None,
                     );
                 }
@@ -555,7 +558,7 @@ impl Server<'_> {
         }
         let peer = socket.remote_endpoint().map(|endpoint| endpoint.addr);
         match &target {
-            Target::System(name) => println!("uart_boot: receiving {}/{}, {} bytes over HTTP from {:?}", storage::DIR, name.as_str(), length, peer),
+            Target::System(name) => println!("uart_boot: receiving {}, {} bytes over HTTP from {:?}", name.path(), length, peer),
             Target::Tree(base) => println!("uart_boot: receiving an archive for {}, {} bytes over HTTP from {:?}", base.as_str(), length, peer),
             Target::File(path) => println!("uart_boot: receiving {}, {} bytes over HTTP from {:?}", path.as_str(), length, peer),
             Target::Format => println!("uart_boot: asked to format USERDATA over HTTP by {:?}", peer),
@@ -598,13 +601,13 @@ impl Server<'_> {
         }
         if let Target::System(name) = target {
             let begin = Mct::new().micros();
-            return match storage::write_file(name.as_str(), stage) {
+            return match storage::write_file(name.path(), stage) {
                 Ok(()) => {
-                    println!("uart_boot: saved {}/{}, {} bytes, in {} ms", storage::DIR, name.as_str(), length, ms_since(begin));
+                    println!("uart_boot: saved {}, {} bytes, in {} ms", name.path(), length, ms_since(begin));
                     self.answer("200 OK", b"CRC OK; saved\n", None)
                 }
                 Err(error) => {
-                    println!("uart_boot: ERROR saving {}/{}: {:?}", storage::DIR, name.as_str(), error);
+                    println!("uart_boot: ERROR saving {}: {:?}", name.path(), error);
                     self.answer("500 Internal Server Error", b"Not saved: see the UART\n", None)
                 }
             };

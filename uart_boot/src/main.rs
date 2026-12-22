@@ -20,7 +20,8 @@
 //!
 //! 1. For [`UART_FIRST_MS`], the UART only, with the MMU and caches off.
 //! 2. The MMU and caches on. The chip's firmware, its NVRAM and the network to join are read
-//!    from USERDATA's `system/` ([`storage`], when USERDATA is ours), each falling back to the
+//!    from USERDATA (`/usr/lib/firmware/wifi/` and `/etc/wifi.txt`: [`storage`], when USERDATA
+//!    is ours), each falling back to the
 //!    build's copy (`build.rs`, from `firmware/wifi/`). With all three, the chip joins the
 //!    network, and [`net`] serves HTTP and the UART together, for good. Its address is printed,
 //!    with `send a .bin` again.

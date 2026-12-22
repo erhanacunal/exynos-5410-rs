@@ -1,7 +1,7 @@
 //! Puts `memory.x` on the linker search path, and the WiFi chip's firmware and NVRAM where
 //! `net.rs` includes them: copied from `firmware/wifi/` at the workspace root (ignored by git:
 //! Broadcom's files are not in the repository), or empty files if they are not there, so
-//! `uart_boot` still builds, for the UART alone, or for WiFi from USERDATA's `system/`.
+//! `uart_boot` still builds, for the UART alone, or for WiFi from USERDATA's own copies.
 //! `UART_BOOT_BUILT_IN=0` leaves them out even when they are there.
 
 use std::{env, fs, path::PathBuf};

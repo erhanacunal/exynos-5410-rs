@@ -1,13 +1,14 @@
-//! Files on USERDATA's ext4, in [`DIR`]: the WiFi settings and the chip's firmware, as the
-//! 4412 crate's `uart_boot` keeps them in `system/`.
+//! Files on USERDATA's ext4. The WiFi settings and the chip's firmware, where the classic
+//! hierarchy has them:
 //!
 //! | File | Content |
 //! |---|---|
-//! | `system/wifi.txt` | `ssid=` and `password=` lines (`#` comments, optional `hostname=`), or the name and passphrase on two lines, as `firmware/wifi/network.txt` |
-//! | `system/wififw.bin` | the chip's firmware, `bcmdhd_sta.bin` from the stock system |
-//! | `system/wifinv.txt` | its NVRAM, `nvram_net.txt` |
+//! | `/etc/wifi.txt` | `ssid=` and `password=` lines (`#` comments, optional `hostname=`), or the name and passphrase on two lines, as `firmware/wifi/network.txt` |
+//! | `/usr/lib/firmware/wifi/wififw.bin` | the chip's firmware, `bcmdhd_sta.bin` from the stock system |
+//! | `/usr/lib/firmware/wifi/wifinv.txt` | its NVRAM, `nvram_net.txt` |
 //!
-//! They arrive by `POST /system/<NAME>` ([`crate::net`], `tools/httpboot.py --system FILE`).
+//! They arrive by `POST /system/<NAME>`, which knows where each of the three names goes
+//! ([`place`], [`crate::net`], `tools/httpboot.py --system FILE`), or like any other file.
 //! What is missing falls back to what the build put in (`firmware/wifi/`, see `build.rs`).
 //!
 //! The program booted at power-on ([`crate`]) is `init`, an image or a script naming one,
@@ -27,7 +28,7 @@
 //!
 //! Other than by [`format`], USERDATA is used only when it is ours, `exynos5410`'s ext4 (`exynos_5410_ext4::userdata`):
 //! this loader never formats. Each call mounts (replaying the journal if a power loss left a
-//! transaction), works and unmounts. A file of `system/` is written under a temporary name and
+//! transaction), works and unmounts. A file sent to `/system/<NAME>` is written under a temporary name and
 //! renamed over the old one, so a power loss leaves the old file or the new one, never a torn
 //! one.
 //!
@@ -73,11 +74,15 @@ pub const NAME_MAX: usize = 32;
 /// Written in pieces, so a transaction may commit between them.
 const PIECE: usize = 256 * 1024;
 
-/// The folder, and the files in it.
-pub const DIR: &str = "/system";
-pub const WIFI_FILE: &str = "wifi.txt";
-pub const FIRMWARE_FILE: &str = "wififw.bin";
-pub const NVRAM_FILE: &str = "wifinv.txt";
+/// The network to join, and the chip's firmware and NVRAM.
+pub const WIFI_FILE: &str = "/etc/wifi.txt";
+pub const FIRMWARE_FILE: &str = "/usr/lib/firmware/wifi/wififw.bin";
+pub const NVRAM_FILE: &str = "/usr/lib/firmware/wifi/wifinv.txt";
+
+/// Where the file `POST /system/<NAME>` names is kept: one of the three above, by its name.
+pub fn place(name: &str) -> Option<&'static str> {
+    [WIFI_FILE, FIRMWARE_FILE, NVRAM_FILE].into_iter().find(|path| path.rsplit('/').next() == Some(name))
+}
 
 /// Why a file could not be read or written. Printed with `{:?}`, so the fields are read only
 /// there.
@@ -165,7 +170,7 @@ pub struct Formatted {
 }
 
 /// Formats USERDATA as our ext4, ERASING everything on it: a file system of ours as much as
-/// anyone else's, `init` and `system/` with it. Refused only where the
+/// anyone else's, `init` and the WiFi files with it. Refused only where the
 /// partition is not where this phone has it ([`Verdict::Refused`]). The new file system is
 /// mounted once, to show that it is one. `entropy` goes into its UUID, with what the
 /// superblock held before.
@@ -199,10 +204,6 @@ pub fn format(entropy: u64) -> Result<Formatted, Error> {
     })
 }
 
-fn path(name: &str) -> String {
-    format!("{}/{}", DIR, name)
-}
-
 /// Looks for `init` ([`crate::init::find`]): the first that can be started is read into the
 /// start of `stage`. `passed` hears of each path passed over.
 pub fn find_init(
@@ -213,10 +214,10 @@ pub fn find_init(
     with_fs(async |fs| Ok(crate::init::find(fs, requested, stage, passed).await))
 }
 
-/// The whole of `DIR/name`.
-pub fn read_file(name: &str) -> Result<Vec<u8>, Error> {
+/// The whole of the file at `path`.
+pub fn read_file(path: &str) -> Result<Vec<u8>, Error> {
     with_fs(async |fs| {
-        let ino = fs.lookup(&path(name)).await?.ok_or(Error::NotFound)?;
+        let ino = fs.lookup(path).await?.ok_or(Error::NotFound)?;
         let size = fs.metadata(ino).await?.size as usize;
         let mut data = vec![0u8; size];
         let mut done = 0;
@@ -232,13 +233,13 @@ pub fn read_file(name: &str) -> Result<Vec<u8>, Error> {
     })
 }
 
-/// Replaces `DIR/name` with `data`, making `DIR` if needed.
-pub fn write_file(name: &str, data: &[u8]) -> Result<(), Error> {
+/// Replaces the file at `path` (clean) with `data`, making its directories if needed: written
+/// whole under a temporary name beside it, then renamed over it.
+pub fn write_file(path: &str, data: &[u8]) -> Result<(), Error> {
     with_fs(async |fs| {
-        if fs.lookup(DIR).await?.is_none() {
-            fs.mkdir(DIR).await?;
-        }
-        let temporary = format!("{}/.{}.new", DIR, name);
+        let directory = crate::tree::parent(path);
+        crate::tree::make_directories(fs, directory).await?;
+        let temporary = format!("{}/.{}.new", directory, &path[directory.len() + 1..]);
         if fs.lookup(&temporary).await?.is_some() {
             fs.remove(&temporary).await?;
         }
@@ -247,13 +248,13 @@ pub fn write_file(name: &str, data: &[u8]) -> Result<(), Error> {
             fs.write_at(ino, (index * PIECE) as u64, piece).await?;
         }
         fs.sync().await?;
-        fs.rename(&temporary, &path(name)).await?;
+        fs.rename(&temporary, path).await?;
         fs.sync().await?;
         Ok(())
     })
 }
 
-/// Whether `name` may be a file in `DIR`: lower case letters, digits, `.`, `-`, `_`, not
+/// Whether `name` may be a file's name in `POST /system/<NAME>`: lower case letters, digits, `.`, `-`, `_`, not
 /// starting with `.`, at most [`NAME_MAX`] bytes.
 pub fn valid_name(name: &[u8]) -> bool {
     !name.is_empty()

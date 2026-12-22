@@ -341,8 +341,9 @@ curl --data-binary @target/armv7a-none-eabihf/release/cpu_test.bin http://192.16
 ```
 
 The three files can live on USERDATA instead, once it is our ext4 (`ext4_test` formats it):
-`uart_boot` reads `system/wififw.bin`, `system/wifinv.txt` and `system/wifi.txt` first, each
-falling back to the build's copy, and `POST /system/<NAME>` saves one:
+`uart_boot` reads `/usr/lib/firmware/wifi/wififw.bin`, `/usr/lib/firmware/wifi/wifinv.txt` and
+`/etc/wifi.txt` first, each falling back to the build's copy, and `POST /system/<NAME>` saves
+one of the three where it belongs (the directories made):
 
 ```sh
 python3 tools/httpboot.py --host 192.168.88.160 --system firmware/wifi/bcmdhd_sta.bin     --system firmware/wifi/nvram_net.txt --system firmware/wifi/network.txt
@@ -387,7 +388,7 @@ curl http://192.168.88.160/fs/bin                       # list: directories with
 ```
 
 The file system itself is made anew by `POST /format`, which ERASES all of USERDATA: every
-file, `init`, and `system/` (so a `uart_boot` built without `firmware/wifi/`
+file, `init`, and the WiFi files (so a `uart_boot` built without `firmware/wifi/`
 has no WiFi after it until the three files are sent again, which then takes the UART). It asks
 for the body `erase USERDATA`, and refuses a partition that is not where this phone has it;
 whether a file system of ours or anyone else's was there, it is formatted. `httpboot.py

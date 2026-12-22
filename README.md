@@ -386,7 +386,10 @@ the card: tried on a host against an ext4 in memory, checked with `e2fsck`. On t
 phone (2026-12-22): a tree of 3 files and 7 directories (20 KiB packed, 80 KiB opened)
 unpacked in 32 ms, a 32 KiB file put in 20 ms, directories made, listed and removed, a
 directory with files and a path with `..` refused; a system started from what was written.
-`POST /format` has not been run on the phone.
+`POST /format` there: refused with another body, nothing erased; with the words, USERDATA (ours
+before) formatted in 3339 ms, 17574 blocks written, `system/` and a tree sent after it in the
+same run, the file system then mounted by an application, and by `uart_boot` after a restart,
+which joined the network with the files sent.
 
 ## How an image starts
 

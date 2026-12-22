@@ -40,6 +40,7 @@ without the CRC:
 """
 
 import argparse
+import gzip
 import http.client
 import io
 import os
@@ -153,10 +154,11 @@ def tree_archive(path):
         return info
 
     packed = io.BytesIO()
-    with tarfile.open(fileobj=packed, mode="w:gz", format=tarfile.PAX_FORMAT) as archive:
+    with tarfile.open(fileobj=packed, mode="w", format=tarfile.PAX_FORMAT) as archive:
         for name in sorted(os.listdir(path)):
             archive.add(os.path.join(path, name), arcname=name, filter=plain)
-    return packed.getvalue()
+    # No time in the gzip header either.
+    return gzip.compress(packed.getvalue(), mtime=0)
 
 
 def remote(path):

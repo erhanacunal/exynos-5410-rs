@@ -851,8 +851,14 @@ not wake.
   the MMU, the clocks and the GIC as before. With the `SYS_SLEEP` column and the supplies kept
   it did not come back, and the watchdog reset the chip. Repeated: 5 of 5 (AFTR, then LPA four
   times), the last LPA with the tick off, woken by the PMIC's alarm on its second, 6 s after
-  it was set (EINT7, `WAKEUP_STAT` 0x80000001). The power key was not tried, nor a long LPA;
-  what LPA saves is not measured.
+  it was set (EINT7, `WAKEUP_STAT` 0x80000001). The power key woke it twice (EINT18, after 14.5 and
+  2.2 s), and the alarm after 180 s, to the second.
+- What LPA saves (`SAG`, the A15 at 200 MHz, display, WiFi and the power domains off, 5 s a
+  state): the cell's voltage is 48.9 mV higher at the end of an LPA than of the `wfi`s
+  before and after it (six pairs, 47.5-50.0), and 4.0 mV lower at the end of a busy loop
+  (seven, 3.1-6.3). So LPA takes off about 12 times what that loop adds to `wfi`. No
+  milliamperes: the battery's resistance is not known. A seventh LPA is left out: the voltage
+  fell 160 mV for good between its two `wfi`s, cause not known.
 - Found on the way: setting or stopping the alarm set the PMIC's clock back, since `WUDR`
   copies the old time registers to the counters too. `drivers::rtc` now refreshes them first,
   as `s2mps11_rtc_stop_alarm` does: the clock kept step with the PC over the five rounds.

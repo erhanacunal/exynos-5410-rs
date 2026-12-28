@@ -35,6 +35,7 @@ use exynos_5410_rs::drivers::eint::{Eint, Trigger};
 use exynos_5410_rs::drivers::gic::Gic;
 use exynos_5410_rs::drivers::gpio::{Bank, Pull, keys};
 use exynos_5410_rs::drivers::hsi2c;
+use exynos_5410_rs::drivers::max17048::{self, Max17048};
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::rtc::Rtc;
@@ -48,7 +49,7 @@ use exynos_5410_rs::{BootArgs, chipid, console, cpu, cpufreq, mmu, println, psto
 exynos_5410_rs::entry!(main);
 
 /// The alarm wakes the chip this many seconds after it goes to sleep.
-const ALARM_S: i64 = 6;
+const ALARM_S: i64 = 180;
 /// The wake-up alone: the bootloader boots on waking instead of resuming here
 /// ([`Wake::restart`]).
 const RESTART: bool = false;
@@ -60,7 +61,7 @@ const DUMP_ONLY: bool = false;
 const WATCH: bool = false;
 /// The watchdog, armed just before the sleep, shorter than the wake-up sources: a chip that
 /// really sleeps stops it, one that hangs on the way to the sleep is reset by it. 0: not armed.
-const WDT_MS: u32 = 12_000;
+const WDT_MS: u32 = 0;
 /// The watchdog outside the sleep: a hang on the way there restarts the phone too.
 const WDT_SETUP_MS: u32 = 25_000;
 /// The report to USERDATA too, not only to the pstore. Off: it hung the test here before the
@@ -75,6 +76,7 @@ const EARLY: bool = false;
 /// `EXYNOS5_IRQ_RTC_TIC`: SPI 44.
 const RTC_TIC_IRQ: u16 = 32 + 44;
 /// The `SYS_AFTR` column of `exynos5410_pmu_config` where it differs from `SYS_SLEEP`: only the cores off.
+#[allow(dead_code)]
 const AFTR: &[(u16, u8)] = &[
     (0x1094, 1),
     (0x1098, 1),
@@ -186,8 +188,13 @@ const IDLE: bool = true;
 /// One sleep each: its name, the registers over the `SYS_SLEEP` column, and whether the SoC
 /// RTC's tick wakes it (else only the PMIC's alarm, an EINT, or the power key). `AFTR`, `LPA`
 /// and `SUPPLIES_ON` or none (`&[]`) for the depth.
-const DEPTHS: [(&str, &[(u16, u8)], bool); 5] =
-    [("AFTR", AFTR, true), ("LPA", LPA, true), ("LPA", LPA, true), ("LPA", LPA, true), ("LPA, alarm", LPA, false)];
+const DEPTHS: [(&str, &[(u16, u8)], bool); 1] = [("LPA, power key or alarm", LPA, false)];
+/// The battery's sag in LPA, in standby's `wfi` and busy compared ([`compare_sag`]), instead of
+/// the sleeps.
+const SAG: bool = false;
+/// How long each state lasts, and how many times the four of them run.
+const SAG_S: u32 = 5;
+const SAG_CYCLES: usize = 7;
 /// Sleeps in a row.
 const ROUNDS: u32 = DEPTHS.len() as u32;
 
@@ -514,6 +521,8 @@ fn round(n: u32, mct: Mct, pmic: &S2mps11, rtc: &Rtc) -> bool {
     ARMED.store(true, Ordering::Release);
     if WDT_MS > 0 {
         wdt::start(WDT_MS);
+    } else {
+        wdt::stop();
     }
     let start = mct.count();
     let result = suspend::enter(
@@ -601,6 +610,70 @@ fn round(n: u32, mct: Mct, pmic: &S2mps11, rtc: &Rtc) -> bool {
     report.resumed
 }
 
+/// What core 0 does for [`SAG_S`], ended by the SoC RTC's tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Nap {
+    /// `wfi`, as `standby` waits.
+    Wfi,
+    /// LPA ([`Wake::idle`]).
+    Lpa,
+    /// A loop, for the scale.
+    Busy,
+}
+
+/// The cell's voltage (MAX17048 `VCELL`, 78.125 µV a bit) at the end of each state, the A15 at
+/// 200 MHz, everything else off, in the order `wfi`, LPA, `wfi`, busy: each LPA and each busy
+/// is set against the `wfi`s on both sides of it, so the battery's drift cancels out.
+fn compare_sag(mct: Mct) {
+    const ORDER: [Nap; 4] = [Nap::Wfi, Nap::Lpa, Nap::Wfi, Nap::Busy];
+    say!(
+        "cpufreq: ceiling {:?} MHz, 200 MHz: {:?}, now {} Hz",
+        cpufreq::init(),
+        cpufreq::set_mhz(200),
+        cpufreq::arm_hz()
+    );
+    let gauge = Max17048::new();
+    gauge.init();
+    cpu::mask_irq();
+    let gic = Gic::new();
+    gic.init();
+    gic.enable(RTC_TIC_IRQ);
+    say!("gauge before: {:?}", gauge.read());
+    for n in 0..4 * SAG_CYCLES + 1 {
+        let nap = ORDER[n % 4];
+        wdt::feed();
+        console::flush();
+        soc_tick(SAG_S);
+        let start = mct.count();
+        let mut resumed = true;
+        match nap {
+            Nap::Wfi => {
+                while register(RTC_INTP) & 1 == 0 {
+                    // SAFETY: suspends the core until an interrupt is pending; IRQs are masked.
+                    unsafe { core::arch::asm!("dsb", "wfi", options(nostack, preserves_flags)) };
+                }
+            }
+            Nap::Lpa => {
+                let wake = Wake { eints: 0, soc_rtc: true, restart: false, overrides: LPA, idle: true };
+                resumed = suspend::enter(mct, wake).is_ok_and(|report| report.resumed);
+            }
+            Nap::Busy => {
+                while register(RTC_INTP) & 1 == 0 {
+                    for _ in 0..10_000 {
+                        core::hint::black_box(());
+                    }
+                }
+            }
+        }
+        let vcell = gauge.read_word(max17048::REG_VCELL);
+        let us = (mct.count() - start) / (soc::MCT_CLOCK_HZ as u64 / 1_000_000);
+        soc_tick(0);
+        say!("sag {} {:?} vcell {:?} {} us resumed {}", n, nap, vcell, us, resumed);
+    }
+    say!("gauge after: {:?}", gauge.read());
+    say!("\nsuspend_test: sag done");
+}
+
 fn main(_args: BootArgs) -> ! {
     let mct = Mct::new();
     mct.start();
@@ -660,6 +733,12 @@ suspend_test: RST_STAT {:#x}, INFORM0 {:#x}, INFORM1 {:#x}",
     }
     bcm4335::power_off();
 
+    if SAG {
+        compare_sag(mct);
+        keep_log("");
+        console::flush();
+        pmu::restart(BootMode::Normal);
+    }
     let mut resumed = 0;
     for n in 1..=ROUNDS {
         wdt::feed();

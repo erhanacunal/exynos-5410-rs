@@ -38,6 +38,7 @@ pub mod usse;
 pub mod sdio;
 pub mod spi;
 pub mod synaptics;
+pub mod tick;
 pub mod tmu;
 pub mod touchkey;
 pub mod uart;

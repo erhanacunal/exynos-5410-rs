@@ -50,7 +50,8 @@ cite its files.
   - `standby`: light standby on the power key: the display, the touch screen and touch keys
     (`Input::suspend`/`resume`) off with their supplies, WiFi held in reset, cores 1-3 parked
     by a software interrupt, the A15s at 200 MHz, core 0 in `wfi` with only the power key's
-    interrupt enabled; short and long presses told apart
+    interrupt enabled, or the chip in LPA (`Options::lpa`: cores 1-3 and the power domains
+    off, DRAM in self-refresh); short and long presses told apart
   - `suspend` (experimental: the phone sleeps and does not wake): the chip's sleep mode as the
     vendor kernel enters it, through the secure monitor's `SMC_CMD_SLEEP`, the state of the
     blocks that lose power saved and put back, and the resume entry in `startup.s`
@@ -140,7 +141,7 @@ cite its files.
 - `standby_test/`: reads the RTC (and sets it from the console's `set YYYY-MM-DD HH:MM:SS`),
   shows our own buffer at 10% brightness, runs the touch screen and keys and a worker on each
   of cores 1-3, and goes into standby on a short press of the power key, reporting how long,
-  how much of it in `wfi`, how long each worker stood still, and the RTC against the MCT;
+  how much of it asleep, how long each worker stood still, and the RTC against the MCT;
   `wifi` joins the network first (the firmware built in from `firmware/wifi/`), takes a lease
   and answers pings, then joins again after each standby
 - `suspend_test/`: suspend to RAM (`suspend`): the display and WiFi off, the local power
@@ -784,6 +785,15 @@ from the firmware's log after the restart):
   in reset, and the PC's pings went unanswered from the moment standby began. Standby 23.3 s,
   94 % in `wfi`, cores parked all of it. Joined again in 3.9 s, the same address in 2.2 s,
   pings answered again.
+- In LPA instead of `wfi` (`Options::lpa`, 2026-12-28), cores 1-3 turned off with what they
+  were doing kept, the seven power domains off, ended by the SoC RTC's tick after 5 s
+  (`Options::wake_after_s`, the console's `t`): 5 of 5, each one sleep, not one wake-up too
+  many. The three counting loops carried on where they stood, the display (`init` returned
+  `Ok`, 281 ms) and the touch controllers came up again, the eMMC still answers a read. The
+  same with `wfi` after them works as before. The power key as the end of it was not tried.
+  The first try woke every 20 ms: the touch screen's line (EINT14, triggered by a low level)
+  falls with its supply, and a pending pin ends LPA though masked at the pin and in
+  `EINT_WAKEUP_MASK`. So all pins but the key's are edge triggered meanwhile.
 
 `suspend_test` (2026-12-05, `suspend`; sent over WiFi, read on the console): the phone does
 not wake.

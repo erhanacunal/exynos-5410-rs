@@ -4,6 +4,7 @@
 //! Offsets: vendor kernel `mach-exynos/include/mach/regs-pmu.h`; the restart protocol of
 //! Samsung's bootloader: `mach-exynos/sec-reboot.c`.
 
+use crate::drivers::mct::Mct;
 use crate::{console, cpu, mmio, soc};
 
 /// `regs-pmu.h:30` `EXYNOS_SWRESET`: writing 1 resets the chip (`common.c:459`
@@ -160,4 +161,68 @@ pub(crate) fn spare2() -> u32 {
 /// debug resets.
 pub(crate) fn reset_core(cpu: usize) {
     mmio::write(SWRESET, ((1 << 20) | (1 << 8)) << cpu);
+}
+
+/// The local power domains, their configuration registers from the PMU's base (`regs-pmu.h`,
+/// `EXYNOS5410_*_CONFIGURATION`; the status 4 above).
+const DOMAINS: [usize; 7] = [
+    0x4000, // GSCL
+    0x4020, // ISP
+    0x4060, // MFC
+    0x4080, // G3D
+    0x40A0, // DISP0
+    0x40C0, // DISP1
+    0x40E0, // MAU
+];
+const DOMAIN_MAU: usize = 6;
+/// `EXYNOS_INT_LOCAL_PWR_EN`.
+const DOMAIN_PWR_EN: u32 = 7;
+/// `exynos_pd_power` waits 1 ms.
+const DOMAIN_TIMEOUT_US: u64 = 10_000;
+/// `EXYNOS5_PAD_RETENTION_MAU_SYS_PWR_REG`, `EXYNOS_PAD_RET_MAUDIO_OPTION`: the audio pads hold
+/// while MAU is off, and are let go after it.
+const PAD_RETENTION_MAU_SYS_PWR: usize = soc::PMU_BASE + 0x1204;
+const PAD_RET_MAUDIO_OPTION: usize = soc::PMU_BASE + 0x3028;
+const PAD_RELEASE: u32 = 1 << 28;
+
+fn set_domain(n: usize, on: bool) -> bool {
+    let configuration = soc::PMU_BASE + DOMAINS[n];
+    let want = if on { DOMAIN_PWR_EN } else { 0 };
+    if n == DOMAIN_MAU && !on {
+        mmio::write(PAD_RETENTION_MAU_SYS_PWR, 0);
+    }
+    mmio::write(configuration, want);
+    let mct = Mct::new();
+    let begin = mct.micros();
+    while mmio::read(configuration + 4) & DOMAIN_PWR_EN != want {
+        if mct.micros() - begin > DOMAIN_TIMEOUT_US {
+            return false;
+        }
+    }
+    if n == DOMAIN_MAU && on {
+        mmio::write(PAD_RET_MAUDIO_OPTION, PAD_RELEASE);
+    }
+    true
+}
+
+/// Turns off every local power domain that is on (GSCL, ISP, MFC, G3D, DISP0, DISP1, MAU, bits
+/// 0 to 6). Returns those it turned off, and those still on after 10 ms.
+pub(crate) fn domains_off() -> (u8, u8) {
+    let (mut off, mut still_on) = (0, 0);
+    for (n, offset) in DOMAINS.into_iter().enumerate() {
+        if mmio::read(soc::PMU_BASE + offset + 4) & DOMAIN_PWR_EN == 0 {
+            continue;
+        }
+        off |= 1 << n;
+        if !set_domain(n, false) {
+            still_on |= 1 << n;
+        }
+    }
+    (off, still_on)
+}
+
+/// Turns the domains of `mask` on again; their blocks are as after a reset. Returns those that
+/// did not come on.
+pub(crate) fn domains_on(mask: u8) -> u8 {
+    (0..DOMAINS.len()).filter(|n| mask & (1 << n) != 0 && !set_domain(*n, true)).fold(0, |failed, n| failed | 1 << n)
 }

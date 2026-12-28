@@ -60,6 +60,10 @@ impl Registers {
         (mmio::read(self.con) >> (self.bit as u32 * 4)) & 0x7
     }
 
+    fn set_trigger(&self, trigger: u32) {
+        mmio::modify(self.con, 0x7 << (self.bit as u32 * 4), (trigger & 0x7) << (self.bit as u32 * 4));
+    }
+
     fn mask(&self) {
         mmio::modify(self.mask, 0, 1 << self.bit);
     }
@@ -112,6 +116,11 @@ const EINT0_15: [(u8, u8); 16] = [
 pub const EINT16_31_IRQ: u16 = 32 + 32;
 
 impl Eint {
+    /// Sets the trigger bits alone, as [`trigger`](Self::trigger) reads them.
+    pub(crate) fn set_trigger(&self, trigger: u32) {
+        self.registers().set_trigger(trigger);
+    }
+
     /// The interrupt of `pin`.
     ///
     /// # Panics

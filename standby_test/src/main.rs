@@ -27,7 +27,7 @@
 #![no_std]
 #![no_main]
 
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use exynos_5410_rs::asv::Asv;
 use exynos_5410_rs::drivers::bcm4335;
@@ -37,10 +37,12 @@ use exynos_5410_rs::drivers::fimd::Framebuffer;
 use exynos_5410_rs::drivers::gic::Gic;
 use exynos_5410_rs::drivers::hsi2c;
 use exynos_5410_rs::drivers::mct::Mct;
+use exynos_5410_rs::drivers::mmc::{self, Mmc};
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::rtc::Rtc;
 use exynos_5410_rs::drivers::s2mps11::{REG_OFFSRC, REG_PWRONSRC, S2mps11};
 use exynos_5410_rs::drivers::s6e8fa0::{self, aid};
+use exynos_5410_rs::drivers::wdt;
 use exynos_5410_rs::input::{Config, EventKind, Input, Phase};
 use exynos_5410_rs::standby::{self, Options, PowerButton, Press, Screen};
 use exynos_5410_rs::time::DateTime;
@@ -58,6 +60,15 @@ const BRIGHTNESS_NIT: u8 = 25;
 const UTC_OFFSET_SECONDS: i64 = 3 * 3600;
 const LINE_MAX: usize = 40;
 const POLL_MS: u64 = 5;
+
+/// Whether standby waits in LPA; the console's `lpa` and `wfi` choose.
+static LPA: AtomicBool = AtomicBool::new(true);
+/// The watchdog over a standby: a hang in it restarts the phone. Whether it counts in LPA is not
+/// known: a standby here is to be shorter than this.
+const WATCHDOG_MS: u32 = 30_000;
+
+/// The console's `t`: a standby that ends by itself after this long.
+const TIMED_S: u32 = 5;
 
 /// Rounds of each worker, and the longest gap between two of its rounds, in MCT counts.
 static ROUNDS: [AtomicU32; soc::CPU_COUNT] = [const { AtomicU32::new(0) }; soc::CPU_COUNT];
@@ -141,6 +152,13 @@ fn parse(text: &[u8]) -> Option<DateTime> {
     time.is_valid().then_some(time)
 }
 
+/// Block 1 of the eMMC (the partition table's header), read only: its first eight bytes, "EFI PART".
+fn emmc_check() -> Result<[u8; 8], mmc::Error> {
+    let mut block = [0u8; 512];
+    Mmc::new()?.read_blocks(1, &mut block)?;
+    Ok(core::array::from_fn(|n| block[n]))
+}
+
 fn restart(mode: BootMode) -> ! {
     if cpufreq::voltage_scaling() {
         let _ = cpufreq::disable_voltage_scaling();
@@ -155,6 +173,12 @@ fn command(rtc: Rtc, mct: Mct, line: &[u8], button: &mut PowerButton, screen: Sc
         b"" | b"read" => {
             show(rtc, mct);
         }
+        b"s" => standby_once(rtc, mct, button, screen, input, None),
+        b"t" => standby_once(rtc, mct, button, screen, input, Some(TIMED_S)),
+        b"lpa" | b"wfi" => {
+            LPA.store(line == b"lpa", Ordering::Relaxed);
+            println!("standby waits in {}", if line == b"lpa" { "LPA" } else { "wfi" });
+        }
         b"r" => restart(BootMode::Normal),
         b"d" => restart(BootMode::Download),
         _ => match line.strip_prefix(b"set ").and_then(parse) {
@@ -168,25 +192,42 @@ fn command(rtc: Rtc, mct: Mct, line: &[u8], button: &mut PowerButton, screen: Sc
                 }
                 show(rtc, mct);
             }
-            None => println!("? r, d, read, wifi, set YYYY-MM-DD HH:MM:SS"),
+            None => println!("? r, d, s, t, lpa, wfi, read, wifi, set YYYY-MM-DD HH:MM:SS"),
         },
     }
 }
 
-pub(crate) fn standby_once(rtc: Rtc, mct: Mct, button: &mut PowerButton, screen: Screen, input: &mut Input) {
+pub(crate) fn standby_once(
+    rtc: Rtc,
+    mct: Mct,
+    button: &mut PowerButton,
+    screen: Screen,
+    input: &mut Input,
+    wake_after_s: Option<u32>,
+) {
     let rtc_before = show(rtc, mct);
     println!("Workers before (rounds, longest gap in ms): {:?}", workers());
     println!("WiFi pins before: {:?}", bcm4335::pin_state());
     let mct_before = mct.micros();
-    println!("Standby: press the power key to come back");
+    println!("eMMC block 1 before: {:?}", emmc_check());
+    println!("Standby (LPA {}): press the power key to come back", LPA.load(Ordering::Relaxed));
     console::flush();
-    let options = Options { screen: Some(screen), input: Some(input), wifi_off: true, park_cores: true };
+    let options = Options {
+        screen: Some(screen),
+        input: Some(input),
+        wifi_off: true,
+        park_cores: true,
+        lpa: LPA.load(Ordering::Relaxed),
+        wake_after_s,
+    };
+    wdt::start(WATCHDOG_MS);
     let result = standby::enter(mct, button, options);
+    wdt::stop();
     let elapsed_us = mct.micros() - mct_before;
     println!("{:?}", result);
     if let Ok(report) = result {
         println!(
-            "Standby {} ms, {} ms of it in wfi ({}%), {} wake-ups; A15 {} -> {} -> {} MHz; display back in {} ms",
+            "Standby {} ms, {} ms of it asleep ({}%), {} wake-ups; A15 {} -> {} -> {} MHz; display back in {} ms",
             report.standby_us / 1000,
             report.slept_us / 1000,
             report.slept_us * 100 / report.standby_us.max(1),
@@ -201,6 +242,7 @@ pub(crate) fn standby_once(rtc: Rtc, mct: Mct, button: &mut PowerButton, screen:
             report.parked, report.not_parked, report.stuck, report.input_on, report.wifi_off
         );
     }
+    println!("eMMC block 1 after: {:?}", emmc_check());
     println!("Workers after (rounds, longest gap in ms): {:?}", workers());
     println!("WiFi pins after: {:?}", bcm4335::pin_state());
     let rtc_after = show(rtc, mct);
@@ -270,7 +312,7 @@ fn main(_args: BootArgs) -> ! {
 
     let mut button = PowerButton::new();
     println!(
-        "standby_test ready. Power key: short press standby, long press power off. Console: set YYYY-MM-DD HH:MM:SS, read, wifi, r, d"
+        "standby_test ready. Power key: short press standby, long press power off. Console: set YYYY-MM-DD HH:MM:SS, read, wifi, s (standby), t (standby for 5 s), lpa, wfi, r, d"
     );
     print!("> ");
     let uart = console::uart();
@@ -280,7 +322,7 @@ fn main(_args: BootArgs) -> ! {
         match button.poll(mct) {
             Some(Press::Short) => {
                 println!();
-                standby_once(rtc, mct, &mut button, screen, &mut input);
+                standby_once(rtc, mct, &mut button, screen, &mut input, None);
                 print!("> ");
             }
             Some(Press::Long) => {

@@ -408,9 +408,9 @@ GPUs took teams years). Phases, each a stopping point:
   code read: the way to its `wfi` and back works, the wake-up is lost after it, even with the
   `SYS_AFTR` column (only the cores off). Linux's idle way down (`Wake::idle`) does wake, from
   AFTR and from LPA, by the SoC RTC's tick, the PMIC's alarm and the power key,
-  after up to 180 s; it saves about 12 times what a busy A15 adds at 200 MHz. Next: `standby`
-  on it; for the full sleep, the boot ROM read. Also `suspend_test`'s USERDATA write (`SAVE`), which hangs.
-  Parked: standby stays the light one (`wfi`).
+  after up to 180 s; it saves about 12 times what a busy A15 adds at 200 MHz. `standby`
+  waits in it with `Options::lpa` (5 of 5 by the tick, README). Next: the power key's
+  wake-up there, its saving in real use; for the full sleep, the boot ROM read. Also `suspend_test`'s USERDATA write (`SAVE`), which hangs.
 
 - Heap, Embassy, RTC, standby (done, README): next for them, async drivers (the UART's
   receive, EINT pins, I2C and the eMMC awaited on their interrupts, as the 4412 crate has),

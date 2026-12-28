@@ -78,6 +78,10 @@
 .equ EXIT_IRQ, 4
 .equ EXIT_FIQ, 5
 
+@ smp::CoreContext: log2 of its size, and its ready word (the rest at __exynos_core_off).
+.equ CORE_CTX_SHIFT, 8
+.equ CORE_CTX_READY, 0
+
 @ UART2 UTXH (soc.rs UART2_BASE + 0x20), for the bring-up markers of secondary cores.
 .equ MARKER_UTXH, 0x12C20020
 
@@ -415,10 +419,161 @@ __exynos_secondary_entry:
     cmp     r0, #0
     bne     __exynos_secondary_no_smp
 
+    @ A core `smp::off_this_core` turned off goes back to where it was, before anything is
+    @ written to the stacks: they still hold what it was doing.
+    movw    r8, #:lower16:__exynos_core_contexts_addr
+    movt    r8, #:upper16:__exynos_core_contexts_addr
+    ldr     r8, [r8]
+    add     r8, r8, r10, lsl #CORE_CTX_SHIFT
+    ldr     r0, [r8, #CORE_CTX_READY]
+    cmp     r0, #1
+    beq     __exynos_core_resume
+
     mov     r0, r10
     bl      __exynos_secondary_rust
     b       __exynos_halt
 .size __exynos_secondary_entry, . - __exynos_secondary_entry
+
+@ A core turned off and on again (`smp::off_this_core`). Its context, 256 bytes per core at
+@ __exynos_core_contexts_addr: `smp::CoreContext`.
+.equ CORE_CTX_SP, 4
+.equ CORE_CTX_LR, 8
+.equ CORE_CTX_CPSR, 12
+.equ CORE_CTX_R4, 16
+.equ CORE_CTX_D8, 48
+.equ CORE_CTX_FPSCR, 112
+.equ CORE_CTX_SVC, 116                      @ sp, lr, spsr
+.equ CORE_CTX_SYS, 128                      @ sp, lr
+.equ CORE_CTX_SPSR, 136
+.equ CORE_CTX_CP15, 140                     @ TTBCR, TTBR1, TTBR0, CONTEXTIDR, DACR
+.equ CORE_CTX_TPIDR, 160                    @ TPIDRURW, TPIDRURO, TPIDRPRW
+.equ CORE_CTX_CPACR, 172
+
+@ __exynos_core_off(context r0, PMU configuration register r1), IRQ and FIQ masked, in an
+@ exception mode, this core's GIC interface off: saves what a call keeps, the banked registers
+@ of the interrupted thread and the CP15 state, then leaves coherency and turns the core off, as
+@ the vendor kernel's `platform_cpu_die` (hotplug.c). Returns once the core is started again at
+@ __exynos_secondary_entry.
+.global __exynos_core_off
+.type __exynos_core_off, %function
+__exynos_core_off:
+    str     sp, [r0, #CORE_CTX_SP]
+    str     lr, [r0, #CORE_CTX_LR]
+    mrs     r2, cpsr
+    str     r2, [r0, #CORE_CTX_CPSR]
+    mrs     r3, spsr
+    str     r3, [r0, #CORE_CTX_SPSR]
+    add     r3, r0, #CORE_CTX_R4
+    stmia   r3, {r4-r11}
+    add     r3, r0, #CORE_CTX_D8
+    vstmia  r3, {d8-d15}
+    vmrs    r3, fpscr
+    str     r3, [r0, #CORE_CTX_FPSCR]
+    cps     #MODE_SVC
+    mrs     r3, spsr
+    str     sp, [r0, #CORE_CTX_SVC]
+    str     lr, [r0, #CORE_CTX_SVC + 4]
+    str     r3, [r0, #CORE_CTX_SVC + 8]
+    cps     #0x1f                           @ System: user mode's sp and lr
+    str     sp, [r0, #CORE_CTX_SYS]
+    str     lr, [r0, #CORE_CTX_SYS + 4]
+    msr     cpsr_c, r2
+    mrc     p15, 0, r3, c2, c0, 2           @ TTBCR
+    str     r3, [r0, #CORE_CTX_CP15]
+    mrc     p15, 0, r3, c2, c0, 1           @ TTBR1
+    str     r3, [r0, #CORE_CTX_CP15 + 4]
+    mrc     p15, 0, r3, c2, c0, 0           @ TTBR0
+    str     r3, [r0, #CORE_CTX_CP15 + 8]
+    mrc     p15, 0, r3, c13, c0, 1          @ CONTEXTIDR
+    str     r3, [r0, #CORE_CTX_CP15 + 12]
+    mrc     p15, 0, r3, c3, c0, 0           @ DACR
+    str     r3, [r0, #CORE_CTX_CP15 + 16]
+    mrc     p15, 0, r3, c13, c0, 2          @ TPIDRURW
+    str     r3, [r0, #CORE_CTX_TPIDR]
+    mrc     p15, 0, r3, c13, c0, 3          @ TPIDRURO
+    str     r3, [r0, #CORE_CTX_TPIDR + 4]
+    mrc     p15, 0, r3, c13, c0, 4          @ TPIDRPRW
+    str     r3, [r0, #CORE_CTX_TPIDR + 8]
+    mrc     p15, 0, r3, c1, c0, 2           @ CPACR
+    str     r3, [r0, #CORE_CTX_CPACR]
+    dmb
+    mov     r3, #1
+    str     r3, [r0, #CORE_CTX_READY]
+    dsb
+
+    @ From here to the end no normal memory is touched: cpu_enter_lowpower_a15.
+    mov     r6, r1
+    clrex
+    mrc     p15, 0, r0, c1, c0, 0           @ SCTLR
+    bic     r0, r0, #SCTLR_C
+    mcr     p15, 0, r0, c1, c0, 0
+    isb
+    bl      __exynos_dcache_flush_l1
+    mrc     p15, 0, r0, c1, c0, 1           @ ACTLR
+    bic     r0, r0, #ACTLR_SMP
+    mcr     p15, 0, r0, c1, c0, 1
+    isb
+    dsb
+    mov     r0, #0
+    str     r0, [r6]                        @ off at the next wfi
+    dsb
+1:  wfi
+    b       1b
+.size __exynos_core_off, . - __exynos_core_off
+
+@ From __exynos_secondary_entry, MMU and caches on, r8 = the context: returns from
+@ __exynos_core_off.
+.type __exynos_core_resume, %function
+__exynos_core_resume:
+    mov     r0, r8
+    ldr     r1, [r0, #CORE_CTX_CP15]
+    mcr     p15, 0, r1, c2, c0, 2           @ TTBCR
+    ldr     r1, [r0, #CORE_CTX_CP15 + 4]
+    mcr     p15, 0, r1, c2, c0, 1           @ TTBR1
+    ldr     r1, [r0, #CORE_CTX_CP15 + 8]
+    mcr     p15, 0, r1, c2, c0, 0           @ TTBR0
+    ldr     r1, [r0, #CORE_CTX_CP15 + 12]
+    mcr     p15, 0, r1, c13, c0, 1          @ CONTEXTIDR
+    ldr     r1, [r0, #CORE_CTX_CP15 + 16]
+    mcr     p15, 0, r1, c3, c0, 0           @ DACR
+    ldr     r1, [r0, #CORE_CTX_TPIDR]
+    mcr     p15, 0, r1, c13, c0, 2
+    ldr     r1, [r0, #CORE_CTX_TPIDR + 4]
+    mcr     p15, 0, r1, c13, c0, 3
+    ldr     r1, [r0, #CORE_CTX_TPIDR + 8]
+    mcr     p15, 0, r1, c13, c0, 4
+    ldr     r1, [r0, #CORE_CTX_CPACR]
+    mcr     p15, 0, r1, c1, c0, 2
+    mov     r1, #0
+    mcr     p15, 0, r1, c8, c7, 0           @ TLBIALL
+    mcr     p15, 0, r1, c7, c5, 6           @ BPIALL
+    dsb
+    isb
+    cps     #0x1f
+    ldr     sp, [r0, #CORE_CTX_SYS]
+    ldr     lr, [r0, #CORE_CTX_SYS + 4]
+    cps     #MODE_SVC
+    ldr     sp, [r0, #CORE_CTX_SVC]
+    ldr     lr, [r0, #CORE_CTX_SVC + 4]
+    ldr     r1, [r0, #CORE_CTX_SVC + 8]
+    msr     spsr_cxsf, r1
+    ldr     r1, [r0, #CORE_CTX_CPSR]
+    msr     cpsr_c, r1
+    ldr     r1, [r0, #CORE_CTX_SPSR]
+    msr     spsr_cxsf, r1
+    ldr     r3, [r0, #CORE_CTX_FPSCR]
+    vmsr    fpscr, r3
+    add     r3, r0, #CORE_CTX_D8
+    vldmia  r3, {d8-d15}
+    add     r3, r0, #CORE_CTX_R4
+    ldmia   r3, {r4-r11}
+    ldr     sp, [r0, #CORE_CTX_SP]
+    ldr     lr, [r0, #CORE_CTX_LR]
+    dmb
+    mov     r1, #0
+    str     r1, [r0, #CORE_CTX_READY]
+    bx      lr
+.size __exynos_core_resume, . - __exynos_core_resume
 
 __exynos_secondary_no_vfp:
     BOOT_MARKER 'V'

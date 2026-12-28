@@ -36,6 +36,7 @@ use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use core::{hint, ptr};
 
+use crate::drivers::gic::Gic;
 use crate::drivers::mct::Mct;
 use crate::drivers::pmu;
 use crate::{chipid, cpu, mmio, soc};
@@ -146,7 +147,12 @@ pub fn start_cpu(cpu: usize, entry: fn(usize) -> !) -> Result<(), StartError> {
         return Err(StartError::AlreadyOnline);
     }
     ENTRIES[cpu].store(entry as *mut (), Ordering::Release);
+    bring_up(cpu, || is_online(cpu))
+}
 
+/// Powers core `cpu` up and points the firmware's pen at `__exynos_secondary_entry` until
+/// `arrived` says the core is there.
+fn bring_up(cpu: usize, arrived: impl Fn() -> bool) -> Result<(), StartError> {
     let mct = Mct::new();
     mct.start();
     let index = pmu_index(cpu);
@@ -175,12 +181,77 @@ pub fn start_cpu(cpu: usize, entry: fn(usize) -> !) -> Result<(), StartError> {
     while mct.micros() - begin < BOOT_TIMEOUT_US {
         mmio::write(BOOT_ADDRESS, __exynos_secondary_entry as *const () as usize as u32);
         cpu::sev();
-        if is_online(cpu) {
+        if arrived() {
             return Ok(());
         }
         mct.delay_us(BOOT_RETRY_US);
     }
-    if is_online(cpu) { Ok(()) } else { Err(StartError::BootTimeout) }
+    if arrived() { Ok(()) } else { Err(StartError::BootTimeout) }
+}
+
+/// The cores' state words in the Non-secure SYSRAM (`common.c` `REG_CPU_STATE_ADDR`), their
+/// boot mode bits (`BOOT_MODE_MASK`) and the mode of a core turned off (`HOTPLUG`).
+const CPU_STATE: usize = soc::SYSRAM_NS_BASE + 0x28;
+const BOOT_MODE_MASK: u32 = 0x1F;
+const HOTPLUG: u32 = 1 << 2;
+
+/// What `__exynos_core_off` saves (startup.s, `CORE_CTX_*`): the ready word, then the registers.
+#[repr(C, align(256))]
+struct CoreContext {
+    ready: AtomicU32,
+    registers: UnsafeCell<[u32; 63]>,
+}
+// SAFETY: each core writes its own context only; the others read `ready`, which is atomic.
+unsafe impl Sync for CoreContext {}
+const _: () = assert!(size_of::<CoreContext>() == 256);
+
+static CORE_CONTEXTS: [CoreContext; soc::CPU_COUNT] =
+    [const { CoreContext { ready: AtomicU32::new(0), registers: UnsafeCell::new([0; 63]) } }; soc::CPU_COUNT];
+
+core::arch::global_asm!(
+    ".pushsection .rodata.exynos_core_contexts_addr, \"a\", %progbits",
+    ".p2align 2",
+    ".global __exynos_core_contexts_addr",
+    "__exynos_core_contexts_addr:",
+    ".word {contexts}",
+    ".popsection",
+    contexts = sym CORE_CONTEXTS,
+);
+
+unsafe extern "C" {
+    fn __exynos_core_off(context: *const CoreContext, configuration: usize);
+}
+
+/// Turns the calling core off, keeping what it was doing; returns when core 0 has called
+/// [`resume_cpu`] for it. For cores 1-3 of the boot cluster, from an interrupt handler (IRQ
+/// and FIQ masked, not in user or system mode).
+pub(crate) fn off_this_core() {
+    let cpu = cpu::id();
+    assert!(cpu != 0 && cpu::cluster() == 0, "only cores 1-3 of the A15 cluster go off");
+    let gic = Gic::new();
+    let interface = gic.save_this_cpu();
+    // Off, so that nothing pending ends the last `wfi`.
+    gic.disable_this_cpu();
+    let word = CPU_STATE + 4 * cpu;
+    let state = mmio::read(word);
+    mmio::write(word, (state & !BOOT_MODE_MASK) | HOTPLUG);
+    // SAFETY: the context is this core's; the call comes back through `__exynos_core_resume`
+    // with the callee-saved and banked registers restored, as a call returns.
+    unsafe { __exynos_core_off(&CORE_CONTEXTS[cpu], pmu::core_config(pmu_index(cpu))) };
+    mmio::write(word, state);
+    gic.restore_this_cpu(&interface);
+}
+
+/// Whether core `cpu` has turned itself off ([`off_this_core`]): its power is gone.
+pub(crate) fn is_off(cpu: usize) -> bool {
+    CORE_CONTEXTS[cpu].ready.load(Ordering::Acquire) != 0 && power_status(cpu) & pmu::CORE_LOCAL_PWR_EN == 0
+}
+
+/// Starts a core that turned itself off; it returns from [`off_this_core`]. Nothing to do for
+/// one that did not.
+pub(crate) fn resume_cpu(cpu: usize) -> Result<(), StartError> {
+    let resumed = || CORE_CONTEXTS[cpu].ready.load(Ordering::Acquire) == 0;
+    if resumed() { Ok(()) } else { bring_up(cpu, resumed) }
 }
 
 /// A lock all cores can share, held with IRQs masked on the holding core, so that an interrupt

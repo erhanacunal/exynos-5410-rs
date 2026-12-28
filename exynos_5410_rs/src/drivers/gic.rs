@@ -51,6 +51,15 @@ const IAR_SOURCE_SHIFT: u32 = 10;
 const SGI_COUNT: u16 = 16;
 const FIRST_SPI: u16 = 32;
 
+/// The registers of one core's own: its interface, its SGIs and PPIs.
+pub(crate) struct CpuInterface {
+    enable: u32,
+    priority: [u32; 8],
+    config: u32,
+    mask: u32,
+    control: u32,
+}
+
 /// The calling core's GIC CPU interface: 4 × cluster + core (`bL_switch_to`'s
 /// `cpuid + ib_cluster * 4`).
 pub fn cpu_interface() -> usize {
@@ -139,6 +148,30 @@ impl Gic {
     /// `GICC_CTLR` as read.
     pub fn cpu_control(&self) -> u32 {
         mmio::read(cpui(GICC_CTLR))
+    }
+
+    /// What the calling core has of its own in the GIC, for [`restore_this_cpu`](Self::restore_this_cpu).
+    pub(crate) fn save_this_cpu(&self) -> CpuInterface {
+        CpuInterface {
+            enable: mmio::read(dist(GICD_ISENABLER)),
+            priority: core::array::from_fn(|n| mmio::read(dist(GICD_IPRIORITYR + 4 * n))),
+            config: mmio::read(dist(GICD_ICFGR + 4)),
+            mask: mmio::read(cpui(GICC_PMR)),
+            control: mmio::read(cpui(GICC_CTLR)),
+        }
+    }
+
+    /// Puts it back after the core was off. What was pending for this core alone is lost.
+    pub(crate) fn restore_this_cpu(&self, saved: &CpuInterface) {
+        self.init_this_cpu();
+        mmio::write(cpui(GICC_CTLR), 0);
+        for (n, &value) in saved.priority.iter().enumerate() {
+            mmio::write(dist(GICD_IPRIORITYR + 4 * n), value);
+        }
+        mmio::write(dist(GICD_ICFGR + 4), saved.config);
+        mmio::write(dist(GICD_ISENABLER), saved.enable);
+        mmio::write(cpui(GICC_PMR), saved.mask);
+        mmio::write(cpui(GICC_CTLR), saved.control);
     }
 
     /// Turns this core's CPU interface off, so that no interrupt reaches it or wakes it from

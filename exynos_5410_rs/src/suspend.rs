@@ -318,6 +318,17 @@ pub struct Wake {
     pub idle: bool,
 }
 
+/// The `SYS_LPA` column of `exynos5410_pmu_config` where it differs from `SYS_SLEEP`, for
+/// [`Wake::overrides`] with [`Wake::idle`]: TOP and the audio block kept, the cores, the L2 and
+/// most clocks down, DRAM in self-refresh. The local power domains must be off before.
+#[rustfmt::skip]
+pub const LPA: &[(u16, u8)] = &[
+    (0x110C, 1), (0x112C, 1), (0x1130, 0), (0x1138, 0), (0x114C, 1), (0x1188, 3),
+    (0x1194, 0), (0x11A0, 1), (0x11A4, 0), (0x11B0, 1), (0x11B4, 0), (0x11E4, 0),
+    (0x1204, 1), (0x1240, 1), (0x1280, 1), (0x1284, 1), (0x12C0, 1), (0x1320, 1),
+    (0x1340, 1), (0x1344, 1), (0x1418, 7), (0x1498, 1), (0x14D8, 1), (0x1598, 1),
+];
+
 /// At most this many differences are kept by a [`Diffs`].
 pub const DIFFS_KEPT: usize = 8;
 

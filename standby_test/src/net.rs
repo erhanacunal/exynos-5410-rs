@@ -71,7 +71,7 @@ pub fn session(rtc: Rtc, mct: Mct, button: &mut PowerButton, screen: Screen, inp
         match serve(joined, mct, button, input) {
             End::Failed => return,
             End::Standby => {
-                crate::standby_once(rtc, mct, button, screen, input);
+                crate::standby_once(rtc, mct, button, screen, input, None);
             }
         }
     }

@@ -42,7 +42,7 @@ use exynos_5410_rs::drivers::rtc::Rtc;
 use exynos_5410_rs::drivers::s2mps11::{self, INT2_RTCA0, REG_INT1, REG_INT1M, S2mps11};
 use exynos_5410_rs::drivers::wdt;
 use exynos_5410_rs::smp::SpinLock;
-use exynos_5410_rs::suspend::{self, Diffs, Wake};
+use exynos_5410_rs::suspend::{self, Diffs, LPA, Wake};
 use exynos_5410_rs::time::DateTime;
 use exynos_5410_rs::{BootArgs, chipid, console, cpu, cpufreq, mmu, println, pstore, smp, soc};
 
@@ -151,33 +151,6 @@ const AFTR: &[(u16, u8)] = &[
     (0x158C, 1),
     (0x1590, 1),
     (0x1594, 1),
-    (0x1598, 1),
-];
-/// The `SYS_LPA` column where it differs: TOP kept, the pads and most clocks down.
-const LPA: &[(u16, u8)] = &[
-    (0x110C, 1),
-    (0x112C, 1),
-    (0x1130, 0),
-    (0x1138, 0),
-    (0x114C, 1),
-    (0x1188, 3),
-    (0x1194, 0),
-    (0x11A0, 1),
-    (0x11A4, 0),
-    (0x11B0, 1),
-    (0x11B4, 0),
-    (0x11E4, 0),
-    (0x1204, 1),
-    (0x1240, 1),
-    (0x1280, 1),
-    (0x1284, 1),
-    (0x12C0, 1),
-    (0x1320, 1),
-    (0x1340, 1),
-    (0x1344, 1),
-    (0x1418, 7),
-    (0x1498, 1),
-    (0x14D8, 1),
     (0x1598, 1),
 ];
 /// The sleep with the supplies kept: `XUSBXTI`, `XXTI`, `EXT_REGULATOR` (the PMIC's `PWREN`).

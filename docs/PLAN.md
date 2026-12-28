@@ -407,9 +407,9 @@ GPUs took teams years). Phases, each a stopping point:
   and nothing wakes it (power key, PMIC alarm, SoC RTC tick). 2026-12-28, with the monitor's
   code read: the way to its `wfi` and back works, the wake-up is lost after it, even with the
   `SYS_AFTR` column (only the cores off). Linux's idle way down (`Wake::idle`) does wake, from
-  AFTR and from LPA. Next: LPA repeated and woken by an EINT, its saving measured, then
-  `standby` on it; for the full sleep, the boot ROM read. The alarm's clock fix
-  (`rtc::refresh_time`) to be checked on the phone. Also `suspend_test`'s USERDATA write (`SAVE`), which hangs.
+  AFTR and from LPA, 5 of 5, by the SoC RTC's tick and the PMIC's alarm. Next: LPA woken by
+  the power key and after minutes, its saving measured, then `standby` on it; for the full
+  sleep, the boot ROM read. Also `suspend_test`'s USERDATA write (`SAVE`), which hangs.
   Parked: standby stays the light one (`wfi`).
 
 - Heap, Embassy, RTC, standby (done, README): next for them, async drivers (the UART's

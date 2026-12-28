@@ -849,7 +849,13 @@ not wake.
   the SoC RTC's tick after 3 s (`WAKEUP_STAT` 0x80000004): with the `SYS_AFTR` column, and
   with `SYS_LPA` (TOP kept, the pads and most clocks down), back in the program each time with
   the MMU, the clocks and the GIC as before. With the `SYS_SLEEP` column and the supplies kept
-  it did not come back, and the watchdog reset the chip. What LPA saves is not measured.
+  it did not come back, and the watchdog reset the chip. Repeated: 5 of 5 (AFTR, then LPA four
+  times), the last LPA with the tick off, woken by the PMIC's alarm on its second, 6 s after
+  it was set (EINT7, `WAKEUP_STAT` 0x80000001). The power key was not tried, nor a long LPA;
+  what LPA saves is not measured.
+- Found on the way: setting or stopping the alarm set the PMIC's clock back, since `WUDR`
+  copies the old time registers to the counters too. `drivers::rtc` now refreshes them first,
+  as `s2mps11_rtc_stop_alarm` does: the clock kept step with the PC over the five rounds.
 - Unused bits of the PMU's `SYS_PWR` registers read as ones.
 - The test no longer writes its report to USERDATA (`SAVE`): that hung, before the sleep, on
   2026-12-28 (the watchdog brought the phone back). Not looked into.

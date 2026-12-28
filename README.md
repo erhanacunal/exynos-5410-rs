@@ -790,7 +790,8 @@ from the firmware's log after the restart):
   (`Options::wake_after_s`, the console's `t`): 5 of 5, each one sleep, not one wake-up too
   many. The three counting loops carried on where they stood, the display (`init` returned
   `Ok`, 281 ms) and the touch controllers came up again, the eMMC still answers a read. The
-  same with `wfi` after them works as before. The power key as the end of it was not tried.
+  same with `wfi` after them works as before. The power key ended it
+  2 of 2 (1.5 and 3.3 s asleep, one sleep each), the picture right to the eye.
   The first try woke every 20 ms: the touch screen's line (EINT14, triggered by a low level)
   falls with its supply, and a pending pin ends LPA though masked at the pin and in
   `EINT_WAKEUP_MASK`. So all pins but the key's are edge triggered meanwhile.

@@ -3,11 +3,10 @@
 //!
 //! **Experimental: the phone goes to sleep and does not wake** (2026-12-05, `suspend_test`,
 //! README). The power key, the PMIC's alarm and the SoC RTC's tick all fail; with `INFORM1`
-//! left clear ([`Wake::restart`]) S-Boot's banner never shows either, so the wake-up does not
-//! reach the bootloader's non-secure trampoline (the code at the start of the non-secure
-//! SYSRAM page): it dies in the hardware or in the secure monitor's own resume, before any
-//! code of ours. What matches the kernel is in the README; MobiCore, which the kernel has
-//! running and S-Boot has torn down, is the difference left. Everything but the alive block, the PMU and
+//! left clear ([`Wake::restart`]) S-Boot's banner never shows either. The way to the secure
+//! monitor's `wfi` and back works (2026-12-28, a wake-up source already pending); the wake-up
+//! is lost after it, even with only the cores powered down ([`Wake::overrides`]). What was
+//! measured is in the README. Everything but the alive block, the PMU and
 //! DRAM (in self-refresh) loses its power; the secure firmware brings DRAM back on a wake-up
 //! and sends the core to [`resume`](self) at `INFORM0` of the Non-secure SYSRAM page.
 //!
@@ -296,6 +295,9 @@ pub struct Wake {
     /// A test of the wake-up alone: `INFORM1` left without the sleep's mark, so the bootloader
     /// takes the wake-up for a reset and boots (its banner on the console) instead of resuming.
     pub restart: bool,
+    /// A test of the sleep's depth: PMU registers (offset, value) written over the
+    /// `SYS_SLEEP` column, to keep some blocks powered. Empty for the real sleep.
+    pub overrides: &'static [(u16, u8)],
 }
 
 /// At most this many differences are kept by a [`Diffs`].
@@ -548,7 +550,10 @@ pub fn enter(mct: Mct, wake: Wake) -> Result<Report, Error> {
     report.eint_pending = core::array::from_fn(|bank| mmio::read(soc::GPIO_RT_BASE + 0xF40 + 4 * bank));
     report.rst_stat = (rst_before, mmio::read(RST_STAT));
     for &(address, value) in pmu_set.iter() {
-        report.pmu.note(address, value, mmio::read(address));
+        // The bits above a register's field (1 to 3 bits wide) read as ones.
+        let now = mmio::read(address);
+        let same = (1..=3).any(|width| now == value | (u32::MAX << width));
+        report.pmu.note(address, value, if same { value } else { now });
     }
 
     restore(saved, lines, &mut report, resumed);
@@ -686,6 +691,11 @@ fn prepare(wake: Wake) -> PmuSet {
         mmio::write(XXTI_SYS_PWR, 1);
         set.push(XXTI_SYS_PWR, 1);
     }
+    for &(offset, value) in wake.overrides {
+        let address = PMU + offset as usize;
+        mmio::write(address, u32::from(value));
+        set.replace(address, u32::from(value));
+    }
     mmio::write(NS_INFORM1, if wake.restart { 0 } else { CHECK_SLEEP });
     mmio::write(NS_INFORM0, resume_address());
     mmio::write(NS_CPU_STATE, 0);
@@ -722,6 +732,13 @@ impl PmuSet {
     fn push(&mut self, address: usize, value: u32) {
         self.entries[self.len] = (address, value);
         self.len += 1;
+    }
+
+    /// Another value for a register already in the set.
+    fn replace(&mut self, address: usize, value: u32) {
+        for entry in self.entries[..self.len].iter_mut().filter(|entry| entry.0 == address) {
+            entry.1 = value;
+        }
     }
 
     fn iter(&self) -> core::slice::Iter<'_, (usize, u32)> {

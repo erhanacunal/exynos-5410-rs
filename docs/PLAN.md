@@ -404,9 +404,11 @@ GPUs took teams years). Phases, each a stopping point:
   `ABB_X080` for group 3 (`arm_asv_abb_info`); what SBOOT leaves there is not read yet.
 
 - Suspend to RAM (`suspend`, `suspend_test`, README, 2026-12-05): the phone goes to sleep
-  and nothing wakes it (power key, PMIC alarm, SoC RTC tick); the wake-up does not reach
-  S-Boot's non-secure trampoline. Everything on the PMU's side matches the vendor kernel; left
-  untried: MobiCore started and asked to be ready to sleep as the kernel's `drivers/gud` does.
+  and nothing wakes it (power key, PMIC alarm, SoC RTC tick). 2026-12-28, with the monitor's
+  code read: the way to its `wfi` and back works, the wake-up is lost after it, even with the
+  `SYS_AFTR` column (only the cores off). Next: Linux's own AFTR (`SMC_CMD_SAVE`,
+  `SMC_CMD_SHUTDOWN`, `C2_STATE`), whose wake-up skips the full boot; the boot ROM read, for
+  what it does on a wake-up. Also `suspend_test`'s USERDATA write (`SAVE`), which hangs.
   Parked: standby stays the light one (`wfi`).
 
 - Heap, Embassy, RTC, standby (done, README): next for them, async drivers (the UART's

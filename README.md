@@ -796,8 +796,9 @@ not wake.
   press of the power key brings the phone back, through S-Boot from power-on (`RST_STAT`
   0x100).
 - With `INFORM1` left clear, a wake-up that reached the normal world would boot S-Boot again
-  (below): its banner never showed. So the wake-up dies before any code of ours, in the
-  hardware or in the secure monitor's resume.
+  (below): its banner never showed, with the eMMC left on or cut (2026-12-28). That does not
+  prove the bootloader was never reached: its second stage (BL2) loops without a word if it
+  cannot load S-Boot.
 - The same as the vendor kernel, checked: the `SYS_SLEEP` column (127 registers, generated
   again from `pmu.c` and compared), the LPI masks, the dummy transitions and the memory power
   registers, the central sequencer, `INFORM0`-`2` (`INFORM0`/`1` in the non-secure SYSRAM
@@ -816,9 +817,35 @@ not wake.
   `RESET` jumps to `0x43E00000` (S-Boot); else it waits for `+0x1C` (the secondary cores'
   entry). The state words as S-Boot leaves them: core 0 `RESET` (1), cores 1-3
   `SECONDARY_RESET` (2).
-- What differs from the kernel and is left: MobiCore. S-Boot starts it and tears it down
-  before the kernel ("MobiCore RTM has been uninitialized"); the kernel starts it again, and
-  its driver asks it to be ready to sleep before every suspend (`drivers/gud`, `pm.c`).
+- MobiCore differs from the kernel too: S-Boot starts it and tears it down before the kernel
+  ("MobiCore RTM has been uninitialized"); the kernel starts it again, and its driver asks it
+  to be ready to sleep before every suspend (`drivers/gud`, `pm.c`). The monitor's sleep path
+  (next) was not seen to check for that.
+- The monitor's sleep path, read in `sboot.bin` (I9500XXUHOH6, the phone's version): it saves
+  the GIC and the TrustZone controllers, hashes 256 KiB, gates the DRAM PHYs' clocks and waits
+  without a limit for PMU 0x291C bits 1-2 to clear, closes the DRAM pads and waits without a
+  limit for PMU 0x3004 bit 16, clears the word at `0x02020028`, writes the PMIC's register
+  0x0D (0x40 five times, then 0), and `wfi`. If the `wfi` falls through it writes 0xFCBA0D10
+  to `0x02020028`, undoes the rest and returns.
+- BL2 on a wake-up (PMU `INFORM1` = 0xBAD) sets the PLLs and DRAM up and calls SMC -232, whose
+  handler was not found in the monitor: probably in BL1, which is encrypted.
+- Measured 2026-12-28, core 0 alone and the watchdog at 5 s:
+  - With the SoC RTC's tick already pending at the PMU and the GIC the SMC returns, the
+    sequencer not gone down, and the program carries on: the way to the `wfi` and back works.
+  - S-Boot prints the PMIC's last four register writes at its start (`MON[n]`), and they
+    survive the long press: after each real sleep they are 0x0D = 0x40, 0x40, 0x40, 0x00, the
+    monitor's last before the `wfi`. The PMIC's alarm was pending then as well
+    (`PMIC_IRQ2` 0x15): it rang, and the chip did not wake.
+  - The eMMC's supply cut before the sleep (`eMMC_EN` low, its pins inputs) as
+    `dw_mci_suspend` does: no change.
+  - The `SYS_AFTR` column in place of `SYS_SLEEP`, through the same SMC (only the cores off;
+    clocks, supplies and TOP kept): no wake-up either, so losing the supplies or TOP is not
+    needed for the failure. Not a test of Linux's own AFTR, which goes through
+    `SMC_CMD_SAVE` and `SMC_CMD_SHUTDOWN` and sets the core's `C2_STATE`.
+  - The watchdog did not reset the chip in any of these.
+- Unused bits of the PMU's `SYS_PWR` registers read as ones.
+- The test no longer writes its report to USERDATA (`SAVE`): that hung, before the sleep, on
+  2026-12-28 (the watchdog brought the phone back). Not looked into.
 - Found on the way: the PMIC's alarm needs `RUDR` set with `WUDR` (`s2mps11_rtc_set_time_reg`
   with `alarm_enable`); without it the alarm written is never compared (`drivers::rtc`).
 

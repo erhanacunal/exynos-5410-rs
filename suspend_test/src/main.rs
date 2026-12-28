@@ -10,9 +10,9 @@
 //!    source woke it) and its masks put back, the alarm off, the clock read again (how long the
 //!    chip slept, in seconds, against the MCT's count), and the [`suspend::Report`]: what each
 //!    block looked like on waking.
-//! 5. [`ROUNDS`] times, then the report into the pstore and a restart: uart_boot boots the
-//!    saved firmware, which logs it (`GET /api/log`). Each time the pstore is written, the
-//!    report goes to USERDATA too (`storage`, `xxl/pstore.txt`, the firmware's
+//! 5. [`ROUNDS`] times, each deeper than the last ([`DEPTHS`]), then the report into the pstore and a restart: uart_boot boots the
+//!    saved firmware, which logs it (`GET /api/log`). With [`SAVE`], each time the pstore is
+//!    written the report goes to USERDATA too (`storage`, `xxl/pstore.txt`, the firmware's
 //!    `GET /api/pstore`): a restart by the keys loses DRAM.
 //!
 //! Sent over WiFi: `POST /api/restart` to the firmware, then
@@ -32,12 +32,14 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use exynos_5410_rs::drivers::bcm4335;
 use exynos_5410_rs::drivers::display;
 use exynos_5410_rs::drivers::eint::{Eint, Trigger};
-use exynos_5410_rs::drivers::gpio::{Pull, keys};
+use exynos_5410_rs::drivers::gic::Gic;
+use exynos_5410_rs::drivers::gpio::{Bank, Pull, keys};
 use exynos_5410_rs::drivers::hsi2c;
 use exynos_5410_rs::drivers::mct::Mct;
 use exynos_5410_rs::drivers::pmu::{self, BootMode};
 use exynos_5410_rs::drivers::rtc::Rtc;
 use exynos_5410_rs::drivers::s2mps11::{self, INT2_RTCA0, REG_INT1, REG_INT1M, S2mps11};
+use exynos_5410_rs::drivers::wdt;
 use exynos_5410_rs::smp::SpinLock;
 use exynos_5410_rs::suspend::{self, Diffs, Wake};
 use exynos_5410_rs::time::DateTime;
@@ -53,8 +55,136 @@ const RESTART: bool = false;
 /// Only the non-secure SYSRAM page (the bootloader's code and words there) printed, then a
 /// restart: no sleep.
 const DUMP_ONLY: bool = false;
+/// CPU1 started to watch the sleep ([`watcher`]). The secure monitor closes DRAM on its way to
+/// the sleep's `wfi`, so a core still running from DRAM may keep the cluster from going down.
+const WATCH: bool = false;
+/// The watchdog, armed just before the sleep, shorter than the wake-up sources: a chip that
+/// really sleeps stops it, one that hangs on the way to the sleep is reset by it. 0: not armed.
+const WDT_MS: u32 = 5000;
+/// The watchdog outside the sleep: a hang on the way there restarts the phone too.
+const WDT_SETUP_MS: u32 = 25_000;
+/// The report to USERDATA too, not only to the pstore. Off: it hung the test here before the
+/// sleep (2026-12-28, after the move to ext4_rs 3.0), and the console has everything.
+const SAVE: bool = false;
+/// The eMMC's supply cut before the sleep ([`emmc_off`]), as Linux does.
+const EMMC_OFF: bool = true;
+/// The SoC RTC's tick already pending as the chip goes to sleep, at the PMU and at the GIC: the
+/// sequencer must give the sleep up, the monitor's `wfi` fall through and the SMC return. If it
+/// does, the way to the `wfi` works; if the watchdog resets the chip, it hung before it.
+const EARLY: bool = false;
+/// `EXYNOS5_IRQ_RTC_TIC`: SPI 44.
+const RTC_TIC_IRQ: u16 = 32 + 44;
+/// The `SYS_AFTR` column of `exynos5410_pmu_config` where it differs from `SYS_SLEEP`: only the cores off.
+const AFTR: &[(u16, u8)] = &[
+    (0x1094, 1),
+    (0x1098, 1),
+    (0x1100, 1),
+    (0x1104, 1),
+    (0x110C, 1),
+    (0x1120, 1),
+    (0x1124, 1),
+    (0x112C, 1),
+    (0x1140, 1),
+    (0x1144, 1),
+    (0x1148, 1),
+    (0x114C, 1),
+    (0x1150, 1),
+    (0x1154, 1),
+    (0x1158, 1),
+    (0x115C, 1),
+    (0x1160, 1),
+    (0x1164, 1),
+    (0x1170, 1),
+    (0x1180, 3),
+    (0x1188, 3),
+    (0x1190, 3),
+    (0x1198, 3),
+    (0x11A0, 1),
+    (0x11B0, 1),
+    (0x1200, 1),
+    (0x1204, 1),
+    (0x1210, 1),
+    (0x1214, 1),
+    (0x1218, 1),
+    (0x121C, 1),
+    (0x1220, 1),
+    (0x1224, 1),
+    (0x1228, 1),
+    (0x122C, 1),
+    (0x1230, 1),
+    (0x1234, 1),
+    (0x1240, 1),
+    (0x1250, 1),
+    (0x1260, 1),
+    (0x1280, 1),
+    (0x1284, 1),
+    (0x12C0, 1),
+    (0x1300, 1),
+    (0x1320, 1),
+    (0x1340, 1),
+    (0x1344, 1),
+    (0x1348, 1),
+    (0x1400, 7),
+    (0x1404, 7),
+    (0x1408, 7),
+    (0x140C, 7),
+    (0x1410, 7),
+    (0x1414, 7),
+    (0x1418, 7),
+    (0x1480, 1),
+    (0x1484, 1),
+    (0x1488, 1),
+    (0x148C, 1),
+    (0x1490, 1),
+    (0x1494, 1),
+    (0x1498, 1),
+    (0x14C0, 1),
+    (0x14C8, 1),
+    (0x14CC, 1),
+    (0x14D0, 1),
+    (0x14D4, 1),
+    (0x14D8, 1),
+    (0x1580, 1),
+    (0x1588, 1),
+    (0x158C, 1),
+    (0x1590, 1),
+    (0x1594, 1),
+    (0x1598, 1),
+];
+/// The `SYS_LPA` column where it differs: TOP kept, the pads and most clocks down.
+const LPA: &[(u16, u8)] = &[
+    (0x110C, 1),
+    (0x112C, 1),
+    (0x1130, 0),
+    (0x1138, 0),
+    (0x114C, 1),
+    (0x1188, 3),
+    (0x1194, 0),
+    (0x11A0, 1),
+    (0x11A4, 0),
+    (0x11B0, 1),
+    (0x11B4, 0),
+    (0x11E4, 0),
+    (0x1204, 1),
+    (0x1240, 1),
+    (0x1280, 1),
+    (0x1284, 1),
+    (0x12C0, 1),
+    (0x1320, 1),
+    (0x1340, 1),
+    (0x1344, 1),
+    (0x1418, 7),
+    (0x1498, 1),
+    (0x14D8, 1),
+    (0x1598, 1),
+];
+/// The sleep with the supplies kept: `XUSBXTI`, `XXTI`, `EXT_REGULATOR` (the PMIC's `PWREN`).
+const SUPPLIES_ON: &[(u16, u8)] = &[(0x1280, 1), (0x1284, 1), (0x12C0, 1)];
+/// One sleep each, the lightest first: the last one started is where the wake-up is lost.
+const DEPTHS: [(&str, &[(u16, u8)]); 4] =
+    [("AFTR", AFTR), ("LPA", LPA), ("sleep, supplies on", SUPPLIES_ON), ("sleep", &[])];
 /// Sleeps in a row.
-const ROUNDS: u32 = 2;
+const ROUNDS: u32 = DEPTHS.len() as u32;
 
 /// Everything printed, for the pstore.
 struct Log {
@@ -88,8 +218,10 @@ fn keep_log(extra: &str) {
     let len = log.len;
     let _ = log.write_str(extra);
     pstore::write(&log.text[..log.len]);
-    if let Err(error) = storage::save(&log.text[..log.len]) {
-        println!("USERDATA: report not saved: {:?}", error);
+    if SAVE {
+        if let Err(error) = storage::save(&log.text[..log.len]) {
+            println!("USERDATA: report not saved: {:?}", error);
+        }
     }
     log.len = len;
 }
@@ -138,7 +270,7 @@ const RTC_CTLEN: u32 = 1 << 0;
 const RTC_TICKSEL: u32 = 0xF << 4;
 const RTC_TICEN: u32 = 1 << 8;
 /// The tick wakes the chip after this long, before the PMIC's alarm.
-const TICK_S: u32 = 10;
+const TICK_S: u32 = 3;
 
 fn write_register(address: usize, value: u32) {
     // SAFETY: a register of the chip's, written.
@@ -159,8 +291,15 @@ fn soc_tick(seconds: u32) {
 
 /// The local power domains (`EXYNOS5_*_CONFIGURATION`, status 4 above): Linux has them off
 /// (their devices suspended) before it sleeps.
-const DOMAINS: [(&str, usize); 7] =
-    [("GSCL", 0x4000), ("ISP", 0x4020), ("MFC", 0x4060), ("G3D", 0x4080), ("DISP0", 0x40A0), ("DISP1", 0x40C0), ("MAU", 0x40E0)];
+const DOMAINS: [(&str, usize); 7] = [
+    ("GSCL", 0x4000),
+    ("ISP", 0x4020),
+    ("MFC", 0x4060),
+    ("G3D", 0x4080),
+    ("DISP0", 0x40A0),
+    ("DISP1", 0x40C0),
+    ("MAU", 0x40E0),
+];
 
 /// Each domain's status, and those on turned off (`exynos_pd_power` off: 0, then its status
 /// waited for, 10 ms at most).
@@ -183,6 +322,29 @@ fn domains_off(mct: Mct) {
 fn register(address: usize) -> u32 {
     // SAFETY: a register of the chip's, read.
     unsafe { (address as *const u32).read_volatile() }
+}
+
+/// The eMMC off as `dw_mci_suspend` leaves it (`exynos_dwmci0_cfg_gpio(0)`): `eMMC_EN`
+/// (`GPC0(2)`) low, the clock, command and data pins inputs, then 50 ms. A card left powered
+/// stays in the transfer state on an 8-bit DDR bus, where the boot ROM may not be able to read
+/// the first bootloader stage from it on waking. The card is not usable after this.
+fn emmc_off(mct: Mct) {
+    let gpc0 = Bank::at(soc::GPIO_RT_BASE + 0xE0);
+    let gpc3 = Bank::at(soc::GPIO_RT_BASE + 0x100);
+    gpc0.pin(2).set_output(false);
+    for pin in [0, 1, 3, 4, 5, 6] {
+        gpc0.pin(pin).set_input(Pull::None);
+    }
+    for pin in 0..4 {
+        gpc3.pin(pin).set_input(Pull::None);
+    }
+    mct.delay_ms(50);
+    println!(
+        "  eMMC off: GPC0 CON {:#x} DAT {:#x}, GPC3 CON {:#x}",
+        register(gpc0.base()),
+        gpc0.levels(),
+        register(gpc3.base())
+    );
 }
 
 fn clock(rtc: &Rtc, mct: Mct) -> Option<DateTime> {
@@ -318,11 +480,50 @@ fn round(n: u32, mct: Mct, pmic: &S2mps11, rtc: &Rtc) -> bool {
         ALARM_S,
         if RESTART { "; and boots then (INFORM1 left clear): S-Boot's banner means the chip woke" } else { "" }
     );
+    println!("  depth: {}", DEPTHS[n as usize - 1].0);
+    println!("  keeping the report");
+    console::flush();
     keep_log("asleep, the report ends here: the chip did not come back\n");
+    println!("  report kept; CPU1 watching {}, watchdog {} ms; to the sleep", WATCH, WDT_MS);
+    console::flush();
+    if EMMC_OFF {
+        emmc_off(mct);
+        console::flush();
+    }
+    if EARLY {
+        let gic = Gic::new();
+        gic.init();
+        gic.enable(RTC_TIC_IRQ);
+        soc_tick(1);
+        mct.delay_ms(1200);
+        println!(
+            "  early: tick INTP {:#x}, GIC highest pending {} (expected {}), WAKEUP_STAT {:#x}",
+            register(RTC_INTP),
+            gic.highest_pending_raw(),
+            RTC_TIC_IRQ,
+            register(soc::PMU_BASE + 0x600)
+        );
+        console::flush();
+    }
     ARMED.store(true, Ordering::Release);
+    if WDT_MS > 0 {
+        wdt::start(WDT_MS);
+    }
     let start = mct.count();
-    let result = suspend::enter(mct, Wake { eints: (1 << power.number()) | (1 << pmic_irq.number()), soc_rtc: true, restart: RESTART });
+    let result = suspend::enter(
+        mct,
+        Wake {
+            eints: (1 << power.number()) | (1 << pmic_irq.number()),
+            soc_rtc: true,
+            restart: RESTART,
+            overrides: DEPTHS[n as usize - 1].1,
+        },
+    );
+    wdt::start(WDT_SETUP_MS);
     let tick_pending = register(RTC_INTP);
+    if EARLY {
+        Gic::new().disable(RTC_TIC_IRQ);
+    }
     soc_tick(0);
 
     // Awake: the PMIC's bus first.
@@ -397,7 +598,11 @@ fn main(_args: BootArgs) -> ! {
     let mct = Mct::new();
     mct.start();
     mmu::enable();
-    storage::init();
+    pmu::set_boot_mode(BootMode::Normal);
+    wdt::start(WDT_SETUP_MS);
+    if SAVE {
+        storage::init();
+    }
     console::flush();
     say!(
         "
@@ -430,7 +635,9 @@ suspend_test: RST_STAT {:#x}, INFORM0 {:#x}, INFORM1 {:#x}",
     let rtc = Rtc::new();
 
     say!("display off: {:?}", display::power_off());
-    say!("CPU1 to watch the sleep: {:?}", smp::start_cpu(1, watcher));
+    if WATCH {
+        say!("CPU1 to watch the sleep: {:?}", smp::start_cpu(1, watcher));
+    }
     domains_off(mct);
     // The GPIO banks the sleep saves, read one by one: one in a block that is off stops the bus.
     for (name, base, banks) in [("LB", soc::GPIO_LB_BASE, 9), ("RT", soc::GPIO_RT_BASE, 31)] {
@@ -448,6 +655,7 @@ suspend_test: RST_STAT {:#x}, INFORM0 {:#x}, INFORM1 {:#x}",
 
     let mut resumed = 0;
     for n in 1..=ROUNDS {
+        wdt::feed();
         let back = round(n, mct, &pmic, &rtc);
         keep_log("");
         if back {
@@ -457,7 +665,12 @@ suspend_test: RST_STAT {:#x}, INFORM0 {:#x}, INFORM1 {:#x}",
         }
         mct.delay_ms(2000);
     }
-    say!("\nsuspend_test: {} of {} sleeps came back: {}", resumed, ROUNDS, if resumed == ROUNDS { "PASS" } else { "FAIL" });
+    say!(
+        "\nsuspend_test: {} of {} sleeps came back: {}",
+        resumed,
+        ROUNDS,
+        if resumed == ROUNDS { "PASS" } else { "FAIL" }
+    );
     keep_log("");
     console::flush();
     pmu::restart(BootMode::Normal)

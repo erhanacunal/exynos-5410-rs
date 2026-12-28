@@ -207,12 +207,26 @@ impl Rtc {
             time.month | ALARM_ENABLE,
             (time.year - 2000) as u8 | ALARM_ENABLE,
         ];
+        self.refresh_time(mct)?;
         self.bus.write(ADDRESS, &data)?;
         self.write_update(mct, true)
     }
 
+    /// Copies the counters to the time registers and writes those back as read, as
+    /// `s2mps11_rtc_stop_alarm` does before it touches the alarm: `WUDR` copies the time
+    /// registers to the counters along with the alarm's, and old ones there set the clock back.
+    fn refresh_time(&self, mct: Mct) -> Result<(), Error> {
+        let reading = self.read(mct)?;
+        let mut data = [0; 8];
+        data[0] = SEC;
+        data[1..].copy_from_slice(&reading.raw);
+        self.bus.write(ADDRESS, &data)?;
+        Ok(())
+    }
+
     /// Turns alarm 0 off (`s2mps11_rtc_stop_alarm`): its fields out of the comparison.
     pub fn stop_alarm(&self, mct: Mct) -> Result<Option<u64>, Error> {
+        self.refresh_time(mct)?;
         let mut data = [0; 8];
         data[0] = ALARM0_SEC;
         self.bus.write_read(ADDRESS, &[ALARM0_SEC], &mut data[1..])?;

@@ -406,9 +406,10 @@ GPUs took teams years). Phases, each a stopping point:
 - Suspend to RAM (`suspend`, `suspend_test`, README, 2026-12-05): the phone goes to sleep
   and nothing wakes it (power key, PMIC alarm, SoC RTC tick). 2026-12-28, with the monitor's
   code read: the way to its `wfi` and back works, the wake-up is lost after it, even with the
-  `SYS_AFTR` column (only the cores off). Next: Linux's own AFTR (`SMC_CMD_SAVE`,
-  `SMC_CMD_SHUTDOWN`, `C2_STATE`), whose wake-up skips the full boot; the boot ROM read, for
-  what it does on a wake-up. Also `suspend_test`'s USERDATA write (`SAVE`), which hangs.
+  `SYS_AFTR` column (only the cores off). Linux's idle way down (`Wake::idle`) does wake, from
+  AFTR and from LPA. Next: LPA repeated and woken by an EINT, its saving measured, then
+  `standby` on it; for the full sleep, the boot ROM read. The alarm's clock fix
+  (`rtc::refresh_time`) to be checked on the phone. Also `suspend_test`'s USERDATA write (`SAVE`), which hangs.
   Parked: standby stays the light one (`wfi`).
 
 - Heap, Embassy, RTC, standby (done, README): next for them, async drivers (the UART's

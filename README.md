@@ -843,6 +843,13 @@ not wake.
     needed for the failure. Not a test of Linux's own AFTR, which goes through
     `SMC_CMD_SAVE` and `SMC_CMD_SHUTDOWN` and sets the core's `C2_STATE`.
   - The watchdog did not reset the chip in any of these.
+- **The kernel's idle way down wakes** (`Wake::idle`, 2026-12-28): `SMC_CMD_SAVE` and
+  `SMC_CMD_SHUTDOWN` with `SMC_POWERSTATE_IDLE`, core 0's state word `C2_STATE`, the resume
+  address at `SYSRAM_NS + 0x24` (`exynos_enter_core0_aftr`, `_lpa`). One run each, woken by
+  the SoC RTC's tick after 3 s (`WAKEUP_STAT` 0x80000004): with the `SYS_AFTR` column, and
+  with `SYS_LPA` (TOP kept, the pads and most clocks down), back in the program each time with
+  the MMU, the clocks and the GIC as before. With the `SYS_SLEEP` column and the supplies kept
+  it did not come back, and the watchdog reset the chip. What LPA saves is not measured.
 - Unused bits of the PMU's `SYS_PWR` registers read as ones.
 - The test no longer writes its report to USERDATA (`SAVE`): that hung, before the sleep, on
   2026-12-28 (the watchdog brought the phone back). Not looked into.

@@ -5,7 +5,8 @@
 //! README). The power key, the PMIC's alarm and the SoC RTC's tick all fail; with `INFORM1`
 //! left clear ([`Wake::restart`]) S-Boot's banner never shows either. The way to the secure
 //! monitor's `wfi` and back works (2026-12-28, a wake-up source already pending); the wake-up
-//! is lost after it, even with only the cores powered down ([`Wake::overrides`]). What was
+//! is lost after it, even with only the cores powered down ([`Wake::overrides`]). The kernel's
+//! idle way down ([`Wake::idle`]) does wake, from its AFTR and LPA states. What was
 //! measured is in the README. Everything but the alive block, the PMU and
 //! DRAM (in self-refresh) loses its power; the secure firmware brings DRAM back on a wake-up
 //! and sends the core to [`resume`](self) at `INFORM0` of the Non-secure SYSRAM page.
@@ -280,6 +281,18 @@ const NS_CPU_STATE: usize = soc::SYSRAM_NS_BASE + 0x28;
 /// `exynos_pmu_init`'s (5410 and 5420): serialized wake-up of the A15s, `ARM_INTR_SPREAD_ENABLE`,
 /// `ARM_INTR_SPREAD_USE_STANDBYWFI`, and `UP_SCHEDULER`.
 const SPREAD: [(usize, u32); 3] = [(PMU + 0x0100, 0xF), (PMU + 0x0104, 0xF), (PMU + 0x0120, 1)];
+/// `REG_DIRECTGO_FLAG`, `REG_DIRECTGO_ADDR` and `EXYNOS_CHECK_DIRECTGO` (`cpuidle.c`).
+const NS_DIRECTGO_FLAG: usize = soc::SYSRAM_NS_BASE + 0x20;
+const NS_DIRECTGO_ADDR: usize = soc::SYSRAM_NS_BASE + 0x24;
+const CHECK_DIRECTGO: u32 = 0xFCBA_0D10;
+/// A core's boot mode in its state word (`plat/cpu.h`): idle, back to `NS_DIRECTGO_ADDR`.
+const C2_STATE: u32 = 1 << 3;
+/// `SMC_CMD_SAVE`, `SMC_CMD_SHUTDOWN` and their arguments (`mach/smc.h`).
+const SMC_CMD_SAVE: u32 = -6i32 as u32;
+const SMC_CMD_SHUTDOWN: u32 = -7i32 as u32;
+const OP_TYPE_CORE: u32 = 0;
+const OP_TYPE_CLUSTER: u32 = 1;
+const SMC_POWERSTATE_IDLE: u32 = 1;
 /// `EXYNOS_CHECK_SLEEP`.
 const CHECK_SLEEP: u32 = 0xBAD;
 
@@ -298,6 +311,11 @@ pub struct Wake {
     /// A test of the sleep's depth: PMU registers (offset, value) written over the
     /// `SYS_SLEEP` column, to keep some blocks powered. Empty for the real sleep.
     pub overrides: &'static [(u16, u8)],
+    /// The kernel's idle way down (`cpuidle.c`, `exynos_enter_core0_aftr` and `_lpa`) instead of
+    /// its suspend's: `SMC_CMD_SAVE` and `SMC_CMD_SHUTDOWN`, the core's boot mode `C2_STATE`,
+    /// which sends the waking core straight to the resume address. With `overrides` giving the
+    /// `SYS_AFTR` or `SYS_LPA` column.
+    pub idle: bool,
 }
 
 /// At most this many differences are kept by a [`Diffs`].
@@ -527,11 +545,12 @@ pub fn enter(mct: Mct, wake: Wake) -> Result<Report, Error> {
     }
     let pmu_set = prepare(wake);
 
+    let last = if wake.idle { finish_idle } else { finish };
     report.mct_before = mct.count();
     // SAFETY: the context is this module's; `finish` either never returns (the chip sleeps and
     // the call comes back through `__exynos_sleep_resume`, the callee-saved state and the MMU's
     // restored, as a call would return) or returns normally.
-    let resumed = unsafe { __exynos_sleep_suspend(&raw mut saved.context, finish) } == 1;
+    let resumed = unsafe { __exynos_sleep_suspend(&raw mut saved.context, last) } == 1;
 
     // Awake (or never asleep). Nothing but registers and this stack is used until the clocks
     // and the UART are back.
@@ -542,9 +561,11 @@ pub fn enter(mct: Mct, wake: Wake) -> Result<Report, Error> {
         mmio::write(CENTRAL_SEQ_CONFIGURATION, sequence | CENTRAL_LOWPWR_CFG);
     }
     report.resumed = resumed;
+    if !resumed && !wake.idle {
+        lpi_mask(false);
+    }
     if !resumed {
         report.smc_answer = Some(saved.smc_answer);
-        lpi_mask(false);
     }
     report.wakeup_stat = mmio::read(WAKEUP_STAT);
     report.eint_pending = core::array::from_fn(|bank| mmio::read(soc::GPIO_RT_BASE + 0xF40 + 4 * bank));
@@ -632,7 +653,7 @@ fn touched() -> impl Iterator<Item = usize> {
         .chain((0..8).map(core_option))
         .chain(FEED_OPTIONS)
         .chain([CENTRAL_SEQ_OPTION, IROM_DATA2, XXTI_SYS_PWR, NS_INFORM0, NS_INFORM1, WAKEUP_MASK, EINT_WAKEUP_MASK])
-        .chain([NS_CPU_STATE, PMU_INFORM0, PMU_INFORM1])
+        .chain([NS_CPU_STATE, PMU_INFORM0, PMU_INFORM1, NS_DIRECTGO_FLAG, NS_DIRECTGO_ADDR])
         .chain(SPREAD.into_iter().map(|(address, _)| address))
         .chain(SLEEP_CONFIG.into_iter().map(|(offset, _)| PMU + offset as usize))
         .chain((0..3).flat_map(|n| [SEQ_TRANSITION + 4 * n, SEQ_COREBLK_TRANSITION + 4 * n]))
@@ -641,7 +662,7 @@ fn touched() -> impl Iterator<Item = usize> {
 }
 
 /// How many [`touched`] gives, at most.
-const TOUCHED: usize = 3 + 2 + 3 + 3 + 8 + 11 + 7 + 3 + SPREAD.len() + SLEEP_CONFIG.len() + 6 + CLKSRC_UNMASK.len() + 1;
+const TOUCHED: usize = 3 + 2 + 3 + 3 + 8 + 11 + 7 + 5 + SPREAD.len() + SLEEP_CONFIG.len() + 6 + CLKSRC_UNMASK.len() + 1;
 
 /// Programs the PMU and the clocks for the sleep. Returns the PMU registers it set and their
 /// values, to compare on waking.
@@ -701,6 +722,15 @@ fn prepare(wake: Wake) -> PmuSet {
     mmio::write(NS_CPU_STATE, 0);
     mmio::write(PMU_INFORM0, resume_address());
     mmio::write(PMU_INFORM1, if wake.restart { 0 } else { CHECK_SLEEP });
+    if wake.idle {
+        mmio::write(CENTRAL_SEQ_OPTION, USE_STANDBY_WFI_ALL);
+        for address in [NS_INFORM0, NS_INFORM1, PMU_INFORM0, PMU_INFORM1] {
+            mmio::write(address, 0);
+        }
+        mmio::write(NS_DIRECTGO_ADDR, resume_address());
+        mmio::write(NS_DIRECTGO_FLAG, CHECK_DIRECTGO);
+        mmio::write(NS_CPU_STATE, C2_STATE);
+    }
     for address in CLKSRC_UNMASK {
         mmio::write(address, u32::MAX);
     }
@@ -758,6 +788,19 @@ extern "C" fn finish(_context: *mut Context) {
     // SAFETY: `exynos_cpu_suspend`'s call; the firmware puts the chip to sleep and does not
     // return, or returns at once on an early wake-up.
     let answer = unsafe { smc::call(SMC_CMD_SLEEP, [0, 0, 0]) };
+    // SAFETY: IRQs masked, the one user of the state (`enter`).
+    unsafe { (*STATE.0.get()).smc_answer = answer };
+}
+
+/// The last steps of the idle way down (`idle_finisher`). Returns only if the firmware does.
+extern "C" fn finish_idle(_context: *mut Context) {
+    mmu::flush_dcache_all();
+    // SAFETY: `idle_finisher`'s calls: the firmware keeps this core's secure state, then takes
+    // the cluster down and does not return, or returns on an early wake-up.
+    let answer = unsafe {
+        smc::call(SMC_CMD_SAVE, [OP_TYPE_CORE, SMC_POWERSTATE_IDLE, 0]);
+        smc::call(SMC_CMD_SHUTDOWN, [OP_TYPE_CLUSTER, SMC_POWERSTATE_IDLE, 0])
+    };
     // SAFETY: IRQs masked, the one user of the state (`enter`).
     unsafe { (*STATE.0.get()).smc_answer = answer };
 }

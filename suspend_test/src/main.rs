@@ -48,7 +48,7 @@ use exynos_5410_rs::{BootArgs, chipid, console, cpu, cpufreq, mmu, println, psto
 exynos_5410_rs::entry!(main);
 
 /// The alarm wakes the chip this many seconds after it goes to sleep.
-const ALARM_S: i64 = 20;
+const ALARM_S: i64 = 6;
 /// The wake-up alone: the bootloader boots on waking instead of resuming here
 /// ([`Wake::restart`]).
 const RESTART: bool = false;
@@ -60,14 +60,14 @@ const DUMP_ONLY: bool = false;
 const WATCH: bool = false;
 /// The watchdog, armed just before the sleep, shorter than the wake-up sources: a chip that
 /// really sleeps stops it, one that hangs on the way to the sleep is reset by it. 0: not armed.
-const WDT_MS: u32 = 5000;
+const WDT_MS: u32 = 12_000;
 /// The watchdog outside the sleep: a hang on the way there restarts the phone too.
 const WDT_SETUP_MS: u32 = 25_000;
 /// The report to USERDATA too, not only to the pstore. Off: it hung the test here before the
 /// sleep (2026-12-28, after the move to ext4_rs 3.0), and the console has everything.
 const SAVE: bool = false;
 /// The eMMC's supply cut before the sleep ([`emmc_off`]), as Linux does.
-const EMMC_OFF: bool = true;
+const EMMC_OFF: bool = false;
 /// The SoC RTC's tick already pending as the chip goes to sleep, at the PMU and at the GIC: the
 /// sequencer must give the sleep up, the monitor's `wfi` fall through and the SMC return. If it
 /// does, the way to the `wfi` works; if the watchdog resets the chip, it hung before it.
@@ -179,10 +179,15 @@ const LPA: &[(u16, u8)] = &[
     (0x1598, 1),
 ];
 /// The sleep with the supplies kept: `XUSBXTI`, `XXTI`, `EXT_REGULATOR` (the PMIC's `PWREN`).
+#[allow(dead_code)]
 const SUPPLIES_ON: &[(u16, u8)] = &[(0x1280, 1), (0x1284, 1), (0x12C0, 1)];
-/// One sleep each, the lightest first: the last one started is where the wake-up is lost.
-const DEPTHS: [(&str, &[(u16, u8)]); 4] =
-    [("AFTR", AFTR), ("LPA", LPA), ("sleep, supplies on", SUPPLIES_ON), ("sleep", &[])];
+/// The kernel's idle way down for each ([`Wake::idle`]), or its suspend's.
+const IDLE: bool = true;
+/// One sleep each: its name, the registers over the `SYS_SLEEP` column, and whether the SoC
+/// RTC's tick wakes it (else only the PMIC's alarm, an EINT, or the power key). `AFTR`, `LPA`
+/// and `SUPPLIES_ON` or none (`&[]`) for the depth.
+const DEPTHS: [(&str, &[(u16, u8)], bool); 5] =
+    [("AFTR", AFTR, true), ("LPA", LPA, true), ("LPA", LPA, true), ("LPA", LPA, true), ("LPA, alarm", LPA, false)];
 /// Sleeps in a row.
 const ROUNDS: u32 = DEPTHS.len() as u32;
 
@@ -462,7 +467,8 @@ fn round(n: u32, mct: Mct, pmic: &S2mps11, rtc: &Rtc) -> bool {
     let sysram: [u32; 24] = core::array::from_fn(|n| register(0x0207_3000 + 4 * n));
     say!("  SYSRAM NS 0x00-0x5c: {:08x?}", sysram);
     // The SoC RTC's tick: does its count move (the 32 kHz clock there)?
-    soc_tick(TICK_S);
+    let ticks = DEPTHS[n as usize - 1].2;
+    soc_tick(if ticks { TICK_S } else { 0 });
     let count = register(RTC_CURTICCNT);
     mct.delay_ms(100);
     say!(
@@ -480,7 +486,7 @@ fn round(n: u32, mct: Mct, pmic: &S2mps11, rtc: &Rtc) -> bool {
         ALARM_S,
         if RESTART { "; and boots then (INFORM1 left clear): S-Boot's banner means the chip woke" } else { "" }
     );
-    println!("  depth: {}", DEPTHS[n as usize - 1].0);
+    println!("  depth: {}, idle way {}", DEPTHS[n as usize - 1].0, IDLE);
     println!("  keeping the report");
     console::flush();
     keep_log("asleep, the report ends here: the chip did not come back\n");
@@ -514,9 +520,10 @@ fn round(n: u32, mct: Mct, pmic: &S2mps11, rtc: &Rtc) -> bool {
         mct,
         Wake {
             eints: (1 << power.number()) | (1 << pmic_irq.number()),
-            soc_rtc: true,
+            soc_rtc: ticks,
             restart: RESTART,
             overrides: DEPTHS[n as usize - 1].1,
+            idle: IDLE,
         },
     );
     wdt::start(WDT_SETUP_MS);
